@@ -16,7 +16,7 @@ import type { PublicKey } from "@solana/web3.js";
 import type { Disclosure, DisclosureInput, Fact, FactCode, FactGroup, FactValue, KeyKind, KeyRole, KeyRow, PlatformRole, RoleClause } from "@bop/sdk";
 import type { LaunchInput } from "./launch";
 import { devHolderBps, mergeMilestones, splitOut, type TeamMember } from "./launch-extras";
-import { networkFromCluster, previewLabel, previewSentence } from "./network";
+import { CLUSTER_NAME, networkFromCluster, previewLabel, previewSentence } from "./network";
 
 export type { Disclosure, Fact, FactCode, FactGroup, KeyKind, KeyRole, KeyRow };
 
@@ -167,11 +167,11 @@ export const FINE = {
 /** The JSON GET /api/disclosure answers with: the panel's codes and values, with the cluster and the fixed notice beside them. */
 export type DisclosureEnvelope = { cluster: string; notice: typeof NOTICE; preview?: string; disclosure: Disclosure };
 export const disclosureEnvelope = (cluster: string | null, disclosure: Disclosure): DisclosureEnvelope => {
-  const on = cluster ?? "devnet";
+  const on = cluster ?? CLUSTER_NAME;
   return { cluster: on, notice: NOTICE, ...previewOf(on), disclosure };
 };
 export const disclosureError = (cluster: string | null, error: string): { cluster: string; notice: typeof NOTICE; preview?: string; error: string } => {
-  const on = cluster ?? "devnet";
+  const on = cluster ?? CLUSTER_NAME;
   return { cluster: on, notice: NOTICE, ...previewOf(on), error };
 };
 /** Where the JSON of a coin's panel is served. A mint in a query string is public chain data. */

@@ -55,7 +55,7 @@ export const DEFAULT_EXCLUDED_OWNERS: readonly string[] = KNOWN_VENUE_OWNERS.map
  *  - `platform`: the coin's own curve, pool, pool authority, vault or inbox, or another coin's inbox;
  *  - `burn`: a burn address;
  *  - `venue`: a known pool, lending or locker authority (`KNOWN_VENUE_OWNERS`);
- *  - `configured`: named by the operator (`EXTRA_EXCLUDED_OWNERS`);
+ *  - `configured`: named by the operator (the keeper's `EXCLUDED_HOLDERS`);
  *  - `program-owned`: its account is executable or owned by a program other than the System Program;
  *  - `off-curve`: no private key can exist for it and it is on no allowlist.
  */

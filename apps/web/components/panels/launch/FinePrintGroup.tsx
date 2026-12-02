@@ -4,6 +4,7 @@ import f from "@/components/coin-dialog/fineprint.module.css";
 import { CONFIG } from "@/lib/config";
 import { FINE, fromForm, panelView } from "@/lib/disclosure";
 import { toInput, type FormValues } from "@/lib/launch";
+import { CLUSTER_NAME } from "@/lib/network";
 import { PAIR_UNIT } from "@/lib/launch-extras";
 import s from "./launch.module.css";
 
@@ -16,7 +17,7 @@ import s from "./launch.module.css";
  * "Fee to confirm". `launcher` is the connected wallet, when there is one.
  */
 export function FinePrintGroup({ values, open, feeBps = null, launcher = null }: { values: FormValues; open: boolean; feeBps?: number | null; launcher?: string | null }) {
-  const disclosure = fromForm(toInput(values), { platformFeeBps: feeBps, launcher, cluster: CONFIG.cluster ?? "devnet", preview: CONFIG.cluster !== "mainnet-beta", now: 0 });
+  const disclosure = fromForm(toInput(values), { platformFeeBps: feeBps, launcher, cluster: CLUSTER_NAME, preview: CONFIG.cluster !== "mainnet-beta", now: 0 });
   const panel = panelView(disclosure, { symbol: values.symbol.trim() || null, unit: PAIR_UNIT[values.pair], crank: CONFIG.crank });
   return (
     <details className={s.group} open={open || undefined} data-fineprint="form">

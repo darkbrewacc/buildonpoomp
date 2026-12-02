@@ -67,3 +67,10 @@ export const networkFromCluster = (cluster: unknown): Network => (cluster === "d
 
 /** This build's network. */
 export const NETWORK: Network = networkOf(process.env.NEXT_PUBLIC_CLUSTER, CONFIG.cluster);
+
+/**
+ * The name this build prints where a cluster must be named (the fine print's facts, the JSON routes): the cluster
+ * lib/config accepted, else the network the wording speaks of. So a build with nothing configured is "devnet" as it
+ * always was, and a refused mainnet build is "none": nothing it prints calls itself devnet.
+ */
+export const CLUSTER_NAME: Network = CONFIG.cluster ?? NETWORK;

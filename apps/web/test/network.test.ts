@@ -5,8 +5,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MAINNET_APPROVAL_PHRASE, resolveConfig } from "../lib/config";
-import { MAINNET_WORDING_TO_CONFIRM, NETWORK, networkFromCluster, networkOf, notEnabledMessage, previewLabel, previewSentence, statusLabel, statusSentence, type Network } from "../lib/network";
-import { SAY_DISCLOSURE } from "../lib/disclosure";
+import { CLUSTER_NAME, MAINNET_WORDING_TO_CONFIRM, NETWORK, networkFromCluster, networkOf, notEnabledMessage, previewLabel, previewSentence, statusLabel, statusSentence, type Network } from "../lib/network";
+import { SAY_DISCLOSURE, disclosureError } from "../lib/disclosure";
+import { fileError } from "../lib/holders";
 import { copyProblems } from "./copy-rules.test";
 
 const say = (code: "preview_network", values: Record<string, string>) => SAY_DISCLOSURE[code](values, {} as Parameters<(typeof SAY_DISCLOSURE)["preview_network"]>[1]);
@@ -77,5 +78,28 @@ test("no page or component writes the devnet label by hand", () => {
     }
   };
   for (const d of ["app", "components"]) walk(path.join(web, d));
+  assert.deepEqual(offenders, []);
+});
+
+test("a build whose configuration was refused never falls back to calling itself devnet", () => {
+  // nothing configured in this run: the name is the devnet preview the site has always been
+  assert.equal(CLUSTER_NAME, NETWORK);
+  assert.equal(disclosureError(null, "x").cluster, CLUSTER_NAME);
+  assert.equal(fileError(null, "x").cluster, CLUSTER_NAME);
+  // the only literal devnet fallbacks left build explorer links, which need a real cluster name
+  const allowed = new Set(["components/coin-dialog/format.ts", "components/coin/format.ts"]);
+  const offenders: string[] = [];
+  const walk = (dir: string) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (/\.tsx?$/.test(e.name) && !allowed.has(path.relative(web, p))) {
+        fs.readFileSync(p, "utf8").split("\n").forEach((line, i) => {
+          if (/\?\?\s*"devnet"/.test(line)) offenders.push(`${path.relative(web, p)}:${i + 1}`);
+        });
+      }
+    }
+  };
+  for (const d of ["app", "components", "lib"]) walk(path.join(web, d));
   assert.deepEqual(offenders, []);
 });

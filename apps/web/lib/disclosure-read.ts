@@ -15,6 +15,7 @@ import { buildDisclosure, classifyKeys, type Disclosure, type DisclosureInput, t
 import { isAddress } from "./base58";
 import { CONFIG } from "./config";
 import { coinAddresses, inputFromRows, type CoinDisclosureRow, type HeldDisclosureRow, type PlatformDisclosureRow, type TeamDisclosureRow } from "./disclosure";
+import { CLUSTER_NAME } from "./network";
 import { EXAMPLE_COIN } from "./platform-shared";
 import { databaseConfigured, query } from "./server/db";
 
@@ -83,7 +84,7 @@ export async function readDisclosure(mint: string): Promise<Disclosure | null> {
       keeper: keeper && (keeperAddress || keeper.last_ok_at) ? { address: keeperAddress, lastOkAt: keeper.last_ok_at } : null,
       rewardFilesPublished: round?.published === true,
       coinKeyKinds,
-      cluster: CONFIG.cluster ?? "devnet",
+      cluster: CLUSTER_NAME,
       preview: CONFIG.cluster !== "mainnet-beta",
       now: Math.floor(Date.now() / 1000),
     });
