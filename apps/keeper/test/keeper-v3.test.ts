@@ -192,8 +192,9 @@ class FakeConn {
   async getBalance() {
     return 10_000_000_000;
   }
+  rent = 890_880;
   async getMinimumBalanceForRentExemption() {
-    return 890_880;
+    return this.rent;
   }
   async getSignaturesForAddress(key: PublicKey, o: { until?: string; before?: string } = {}) {
     // newest first, like a node; `until` is exclusive
@@ -1446,4 +1447,31 @@ test("SR-13: one claim that cannot pass no longer blocks its batch: the others a
   repo.unclaimed = [...repo.unclaimed, { leafIndex: 2, holder: k().toBase58(), amount: 1_000_000n, proof: [] }];
   await keeper.runTask("claims");
   assert.deepEqual(attempts, [[2]]);
+});
+
+// ---- SR-19: rent is the cluster's, read on every pass --------------------------------------------------
+test("SR-19: the smallest reward leaf is the cluster's rent as read on that pass, not a constant and not a cached figure", async () => {
+  const conn = await cluster();
+  // a third holder whose share (0.05% of 0.05 SOL = 25,000 lamports) is under any rent floor
+  const { mint } = await rewardsCoin(conn, (r) => Object.assign(r, { nextEpoch: bn(0), nextDevEpoch: bn(0), rewardsAmount: bn(100_000_000) }));
+  const small = k();
+  conn.put(k(), tokenAccount(mint, small, 8_000_000n)); // 0.79% of supply: 0.79 of 50,000,000 = 396,825 lamports this round
+  const post = async () => {
+    const repo = new MemRepo();
+    const keeper = new Keeper(loadConfig(env), fakeChain(conn), asRepo(repo), quiet);
+    await keeper.runTask("discover");
+    await keeper.runTask("rewards");
+    return { keeper, repo, f: JSON.parse((repo.of("createPendingEpoch")[0] as Pending)[3].body) };
+  };
+  conn.rent = 650_240; // what mainnet read on 2026-12-02
+  const low = await post();
+  assert.equal(low.f.minLeaf, "650240");
+  assert.equal(low.f.leaves.some((l: { holder: string }) => l.holder === small.toBase58()), false, "396,825 is under 650,240: owed, not paid");
+  conn.rent = 300_000;
+  assert.equal((await post()).f.minLeaf, "300000");
+  // the same keeper sees a change between two passes: nothing is cached
+  conn.rent = 1_000_000;
+  await low.keeper.runTask("rewards");
+  const again = JSON.parse((low.repo.of("createPendingEpoch")[1] as Pending)[3].body);
+  assert.equal(again.minLeaf, "1000000");
 });

@@ -21,6 +21,7 @@ import { PUMP_SDK } from "@pump-fun/pump-sdk";
 import {
   EPOCH_FILE_VERSION,
   HELD_STATUS,
+  INBOX_RESERVE_LAMPORTS,
   MAX_REWARD_LEAVES,
   PUMP_AMM_PROGRAM_ID,
   PUMP_PROGRAM_ID,
@@ -1159,7 +1160,12 @@ export class Keeper {
     const platform = this.platform;
     if (!platform) return;
     if (!this.mayPost) this.log.warn("this keeper's rewards key is not the platform's rewards authority: epochs will not be posted", { rewardsKey: this.cfg.rewardsKey.publicKey.toBase58(), rewardsAuthority: platform.rewardsAuthority.toBase58() });
-    this.minLeafLamports ??= BigInt(await conn.getMinimumBalanceForRentExemption(0));
+    // SR-19: read on every pass, never kept. Rent is the cluster's own setting (mainnet's is not the figure the
+    // SDK carries as a constant, and it has changed before). A leaf planned from an old, lower figure could never
+    // be claimed by a wallet with no account; the program reads rent live, and so does this.
+    const rent = BigInt(await conn.getMinimumBalanceForRentExemption(0));
+    if (rent !== this.minLeafLamports && (this.minLeafLamports !== null || rent !== INBOX_RESERVE_LAMPORTS)) this.log.warn("the cluster's rent for an empty account is not the figure in use until now; rounds are planned from the cluster's", { rent, was: this.minLeafLamports ?? INBOX_RESERVE_LAMPORTS });
+    this.minLeafLamports = rent;
     const now = await this.chain.now();
     const claimWindowSecs = Math.max(this.cfg.rewardsClaimWindowSecs, Number(platform.minClaimWindowSecs));
     await this.eachCoin("rewards", this.usable, async (c) => {

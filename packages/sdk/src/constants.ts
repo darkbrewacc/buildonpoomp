@@ -33,7 +33,13 @@ export const RENT_CUSHION_LAMPORTS = 10_000_000n;
 export const MIN_CLAIM_WINDOW_SECS = 3 * 24 * 60 * 60;
 export const REWARDS_CLAIM_DELAY_SECS = 24 * 60 * 60;
 export const REWARDS_AUTHORITY_TIMELOCK_SECS = 48 * 60 * 60;
-/** Rent-exempt minimum of an account with no data: the inbox reserve and the smallest reward leaf. */
+/**
+ * Rent-exempt minimum of an account with no data on a cluster with the long-standing rent setting: the inbox
+ * reserve and the smallest reward leaf. SR-19: this is a DEFAULT for estimates, not a fact about every cluster.
+ * Mainnet read 650,240 lamports on 2026-12-02. The program reads rent live; anything that plans money from it
+ * (the keeper's reward leaves) must read `getMinimumBalanceForRentExemption(0)` and pass it in (`rentReserve`,
+ * the third argument of `unbookedAmount`).
+ */
 export const INBOX_RESERVE_LAMPORTS = 890_880n;
 /** Market-cap scale pump.fun's fee tiers use for a bonding curve (1e9 tokens * 1e6 decimals). */
 export const CURVE_MARKET_CAP_SUPPLY = 1_000_000_000_000_000n;

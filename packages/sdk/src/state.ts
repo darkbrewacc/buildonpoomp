@@ -871,7 +871,8 @@ export function pendingCreatorFeesFrom(p: {
   const inPool = p.pool && p.pool.coinCreator?.equals(inbox) ? p.pool.creatorFeesWaiting : 0n;
   const inPumpCreatorVault = p.pumpCreatorVaultQuote + (isSol ? aboveRent : 0n);
   const inAmmCreatorVault = p.ammCreatorVaultQuote;
-  const unbookedOnInbox = unbookedAmount(p.held, p.vault);
+  // SR-19: the same reserve as two lines up, not the constant, so a caller that read rent from the cluster gets one answer
+  const unbookedOnInbox = unbookedAmount(p.held, p.vault, reserve);
   return { onCurve, inPool, inPumpCreatorVault, inAmmCreatorVault, unbookedOnInbox, total: onCurve + inPool + inPumpCreatorVault + inAmmCreatorVault + unbookedOnInbox };
 }
 
