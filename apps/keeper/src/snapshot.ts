@@ -1,7 +1,8 @@
 // Holder snapshot: every Token-2022 account of the coin, read in one call.
 import { type Connection, PublicKey, SystemProgram } from "@solana/web3.js";
 import { TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
-import { BURN_ADDRESSES, bondingCurvePda, canonicalPoolPda, devLockPda, inboxPda, pumpPoolAuthorityPda, tokenAta, vaultPda, type CoinMarket } from "@bop/sdk";
+import { BURN_ADDRESSES, DEFAULT_EXCLUDED_OWNERS, bondingCurvePda, canonicalPoolPda, devLockPda, inboxPda, pumpPoolAuthorityPda, tokenAta, vaultPda, type CoinMarket } from "@bop/sdk";
+import type { OwnerExclusionReason } from "@bop/sdk";
 import type { ExclusionSet, TokenAccountRow } from "./rewards-plan.js";
 
 /** Owner (offset 32) and amount (offset 64) of every token account of `mint`, plus the slot they were read at. */
@@ -35,16 +36,25 @@ export async function findProgramOwned(connection: Connection, owners: readonly 
 }
 
 /**
- * Addresses that hold the coin but are not holders: pump's curve and pool, the vault's own accounts, burn addresses.
- * Pass every inbox PDA of the program in `extraOwners`: they are system-owned, so the program-owned test does not catch
- * them, and an inbox can hold another platform coin when that coin is its quote.
+ * Addresses that hold the coin but are not holders: pump's curve and pool, the vault's own accounts, burn addresses,
+ * the known venue authorities (SR-02) and whatever the operator configured. `reasons` says which is which, for the
+ * round file. Pass every inbox PDA of the program in `platformOwners`: they are system-owned, so the program-owned
+ * test does not catch them, and an inbox can hold another platform coin when that coin is its quote.
  */
-export function exclusionsFor(programId: PublicKey, mint: PublicKey, market: (Pick<CoinMarket, "pool"> & { quoteMint?: PublicKey | null }) | null, extraOwners: readonly string[] = []): ExclusionSet {
+export function exclusionsFor(programId: PublicKey, mint: PublicKey, market: (Pick<CoinMarket, "pool"> & { quoteMint?: PublicKey | null }) | null, configuredOwners: readonly string[] = [], platformOwners: readonly string[] = []): ExclusionSet {
   const curve = bondingCurvePda(mint);
   const pool = canonicalPoolPda(mint, market?.quoteMint ?? undefined);
   const inbox = inboxPda(programId, mint);
-  const owners = new Set<string>([curve.toBase58(), pool.toBase58(), pumpPoolAuthorityPda(mint).toBase58(), vaultPda(programId, mint).toBase58(), inbox.toBase58(), ...BURN_ADDRESSES, ...extraOwners]);
+  const reasons = new Map<string, OwnerExclusionReason>();
+  // later lines never overwrite earlier ones: the most specific reason is kept
+  const add = (owners: readonly string[], why: OwnerExclusionReason) => {
+    for (const o of owners) if (!reasons.has(o)) reasons.set(o, why);
+  };
+  add([curve.toBase58(), pool.toBase58(), pumpPoolAuthorityPda(mint).toBase58(), vaultPda(programId, mint).toBase58(), inbox.toBase58(), ...platformOwners], "platform");
+  add(BURN_ADDRESSES, "burn");
+  add(DEFAULT_EXCLUDED_OWNERS, "venue");
+  add(configuredOwners, "configured");
   const tokenAccounts = new Set<string>([tokenAta(mint, curve).toBase58(), tokenAta(mint, pool).toBase58(), tokenAta(mint, inbox).toBase58(), devLockPda(programId, mint).toBase58()]);
   if (market?.pool) tokenAccounts.add(market.pool.poolBaseTokenAccount.toBase58());
-  return { owners, tokenAccounts };
+  return { owners: new Set(reasons.keys()), tokenAccounts, reasons };
 }

@@ -81,10 +81,15 @@ export interface EpochFileWeight {
   countable?: string;
 }
 
-/** One reward round's published inputs: version 1 is version 2's build, version 2 adds the early rule and the reset marker. */
+/**
+ * One reward round's published inputs. Version 1 is version 2 of the
+ * program's build; version 2 adds the early rule and the reset marker;
+ * version 3 is what every round is written as from 2026-12 on: version 2's
+ * fields, plus who was kept out and why (SR-02).
+ */
 export interface EpochFile {
-  /** 1 a coin with no early rule (and every file version 2 of the program wrote), 2 a coin with one. */
-  version: 1 | 2;
+  /** 3 for every file this build writes. 1 and 2 are still read: 1 a coin with no early rule, 2 a coin with one or a round after a stall release. */
+  version: 1 | 2 | 3;
   programId: string;
   mint: string;
   vault: string;
@@ -120,22 +125,36 @@ export interface EpochFile {
   merkleRoot: string;
   /** Version 2 only, and only on a coin with the early rule. */
   early?: EpochFileEarly;
-  /** Version 2 only: what emptied the bucket since the last round, if anything. */
+  /** Version 2 and later: what emptied the bucket since the last round, if anything. */
   resets?: EpochFileReset[];
+  /**
+   * Version 3: why each entry of `excludedOwners` is not a holder, one reason
+   * per owner (`OwnerExclusionReason`). Required in version 3.
+   */
+  excludedReasons?: Record<string, string>;
+  /**
+   * Version 3: owners that are off the ed25519 curve (no private key can
+   * exist for them) and count as holders anyway, because the operator named
+   * them. Empty unless somebody decided so; a verifier lists them for a
+   * person to judge. Required in version 3.
+   */
+  offCurveAllowed?: string[];
 }
 
 /** Every version this build writes and reads. */
-export const EPOCH_FILE_VERSIONS: readonly [1, 2] = [1, 2];
+export const EPOCH_FILE_VERSIONS: readonly [1, 2, 3] = [1, 2, 3];
+/** The version this build writes. */
+export const EPOCH_FILE_VERSION = 3;
 
-/** True when the file carries version 2's fields (the early rule and the reset marker may be read). */
-export const isEpochFileV2 = (f: Pick<EpochFile, "version">): boolean => f.version === 2;
+/** True when the file carries version 2's fields (the early rule and the reset marker may be read): versions 2 and 3. */
+export const isEpochFileV2 = (f: Pick<EpochFile, "version">): boolean => f.version === 2 || f.version === 3;
 
 /**
  * The version a parsed object claims, or null when it claims one this build
  * does not know. A caller that gets null must refuse the file rather than
  * guess: a later version could mean a rule this code does not apply.
  */
-export function epochFileVersion(value: unknown): 1 | 2 | null {
+export function epochFileVersion(value: unknown): 1 | 2 | 3 | null {
   const v = (value as { version?: unknown } | null)?.version;
-  return v === 1 || v === 2 ? v : null;
+  return v === 1 || v === 2 || v === 3 ? v : null;
 }

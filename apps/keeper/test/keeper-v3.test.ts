@@ -685,7 +685,7 @@ test("accruals present, stall release indexed: the next round plans from zero an
   const [epoch, claims, accrualsAfter, file] = repo.of("createPendingEpoch")[0] as Pending;
   assert.equal(epoch.resetSignature, "RELEASE-SIG-2", "the row names the newest release");
   const f = JSON.parse(file.body);
-  assert.equal(f.version, 2, "a marker needs version 2");
+  assert.equal(f.version, 3, "every round is written as version 3, which carries version 2's marker");
   assert.deepEqual(f.resets, [{ kind: "stall_release", signature: "RELEASE-SIG-1" }, { kind: "stall_release", signature: "RELEASE-SIG-2" }]);
   assert.deepEqual(f.accrualsBefore, {}, "planned from zero");
   assert.equal(f.early, undefined);
@@ -705,9 +705,9 @@ test("accruals present, stall release indexed: the next round plans from zero an
   await keeper2.runTask("rewards");
   const [epoch2, , , file2] = repo2.of("createPendingEpoch")[0] as Pending;
   const f2 = JSON.parse(file2.body);
-  assert.deepEqual([f2.version, "resets" in f2, "early" in f2, epoch2.resetSignature ?? null], [1, false, false, null]);
+  assert.deepEqual([f2.version, "resets" in f2, "early" in f2, epoch2.resetSignature ?? null], [3, false, false, null]);
   assert.deepEqual(f2.accrualsBefore, { [c2.alice]: "10000000" });
-  assert.deepEqual(Object.keys(f2).sort(), ["accrualsBefore", "asset", "bucket", "epoch", "epochId", "excludedOwners", "excludedTokenAccounts", "leaves", "lookback", "loyaltyBoostBps", "loyaltyLookbackSecs", "loyaltyMode", "merkleRoot", "milestoneIndex", "minEligibleBalance", "minLeaf", "mint", "periods", "programId", "quoteMint", "samples", "vault", "version", "weights", "window", "windowStartSlot"], "a version 1 file has the version 1 keys and no others");
+  assert.deepEqual(Object.keys(f2).sort(), ["accrualsBefore", "asset", "bucket", "epoch", "epochId", "excludedOwners", "excludedReasons", "excludedTokenAccounts", "leaves", "lookback", "loyaltyBoostBps", "loyaltyLookbackSecs", "loyaltyMode", "merkleRoot", "milestoneIndex", "minEligibleBalance", "minLeaf", "mint", "offCurveAllowed", "periods", "programId", "quoteMint", "samples", "vault", "version", "weights", "window", "windowStartSlot"], "a plain round has these keys and no others");
 });
 
 test("rewards on a stall-rule coin first brings the event index up to now, so a release that just landed is seen before the round is planned", async () => {
@@ -1037,4 +1037,39 @@ test("SQL: the epoch file index lists every published file of a coin, and the ea
     await db.query("INSERT INTO early_files (mint, commitment, body) VALUES ($1, $2, '{\"a\":1}')", [mint, hex("e")]);
     assert.deepEqual(await repo.getEarlyFile(mint), { commitment: hex("e"), body: '{"a":1}' });
   });
+});
+
+// ---- SR-02: owners no key can spend from are never holders ----------------------------------------
+test("SR-02: a pool authority with no account of its own is kept out of the round, the file says why, and an allowed one is paid", async () => {
+  const venue = "GpMZbSM2GgvTKHJirzeGfMFoaZ8UR2X7F4v8vHTvxFbL"; // Raydium CPMM's authority: off the curve, System-owned on mainnet
+  const derived = PublicKey.findProgramAddressSync([Buffer.from("some-locker")], k())[0]; // any other program-derived owner, with no account
+  const run = async (extraEnv: Record<string, string>) => {
+    const conn = await cluster();
+    const { mint, alice, bob } = await rewardsCoin(conn);
+    // neither owner has an account, so the old "is its account owned by a program" test let both through
+    conn.put(k(), tokenAccount(mint, new PublicKey(venue), 5_000_000_000n)).put(k(), tokenAccount(mint, derived, 3_000_000_000n));
+    const repo = new MemRepo();
+    const chain = fakeChain(conn);
+    const keeper = new Keeper(loadConfig({ ...env, ...extraEnv }), chain, asRepo(repo), quiet);
+    await keeper.runTask("discover");
+    assert.equal(await keeper.runTask("rewards"), true);
+    const [, claims, , file] = repo.of("createPendingEpoch")[0] as Pending;
+    return { f: JSON.parse(file.body), claims, alice, bob };
+  };
+  const plain = await run({});
+  assert.equal(plain.f.version, 3);
+  assert.deepEqual(plain.claims.map((c) => c.holder).sort(), [plain.alice, plain.bob].sort(), "only the two wallets are paid");
+  assert.deepEqual(plain.claims.map((c) => c.amount).sort(), [20_000_000n, 30_000_000n], "and they share the round 60 / 40, as if the pool were not there");
+  assert.equal(plain.f.excludedReasons[venue], "venue");
+  assert.equal(plain.f.excludedReasons[derived.toBase58()], "off-curve");
+  assert.deepEqual(Object.keys(plain.f.excludedReasons).sort(), [...plain.f.excludedOwners].sort(), "one reason per excluded owner");
+  assert.deepEqual(plain.f.offCurveAllowed, []);
+  // the operator can let a derived owner in by name (a multisig vault a team really controls), and the file says so
+  const allowed = await run({ ALLOWED_OFFCURVE_HOLDERS: derived.toBase58() });
+  assert.ok(allowed.claims.some((c) => c.holder === derived.toBase58()));
+  assert.deepEqual(allowed.f.offCurveAllowed, [derived.toBase58()]);
+  assert.equal(allowed.f.excludedReasons[derived.toBase58()], undefined);
+  // a wallet address needs no allowance, and one address cannot be both excluded and allowed
+  assert.throws(() => loadConfig({ ...env, ALLOWED_OFFCURVE_HOLDERS: plain.alice }), /ordinary wallet address/);
+  assert.throws(() => loadConfig({ ...env, ALLOWED_OFFCURVE_HOLDERS: derived.toBase58(), EXCLUDED_HOLDERS: derived.toBase58() }), /both/);
 });

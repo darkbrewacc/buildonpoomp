@@ -49,6 +49,8 @@ export interface Config {
   priorityFeeMicroLamports: number;
   /** Extra token owners never paid holder rewards. */
   extraExcludedOwners: string[];
+  /** SR-02: off-curve owners that count as holders anyway (`ALLOWED_OFFCURVE_HOLDERS`). Empty by default. */
+  allowedOffCurveOwners: string[];
   /**
    * Below this the keeper logs a warning at start, for its fee wallet and for
    * the rewards key when that is another wallet (the rewards key pays the rent
@@ -223,6 +225,19 @@ export function loadConfig(env: Env = process.env): Config {
       throw new Error(`EXCLUDED_HOLDERS contains an invalid address: ${e}`);
     }
   }
+  // SR-02: owners off the ed25519 curve (no private key can exist) are never holders, unless named here.
+  // The usual reason is a multisig vault that a real team controls and can sign for.
+  const allowedOffCurve = (env.ALLOWED_OFFCURVE_HOLDERS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  for (const a of allowedOffCurve) {
+    let key: PublicKey;
+    try {
+      key = new PublicKey(a);
+    } catch {
+      throw new Error(`ALLOWED_OFFCURVE_HOLDERS contains an invalid address: ${a}`);
+    }
+    if (PublicKey.isOnCurve(key.toBytes())) throw new Error(`ALLOWED_OFFCURVE_HOLDERS names ${a}, which is an ordinary wallet address and needs no allowance`);
+    if (extra.includes(a)) throw new Error(`${a} is in both EXCLUDED_HOLDERS and ALLOWED_OFFCURVE_HOLDERS`);
+  }
   return {
     rpcUrl,
     databaseUrl,
@@ -262,6 +277,7 @@ export function loadConfig(env: Env = process.env): Config {
     migrateGraduated: bool(env, "MIGRATE_GRADUATED", true),
     priorityFeeMicroLamports: int(env, "PRIORITY_FEE_MICROLAMPORTS", 0, 0),
     extraExcludedOwners: extra,
+    allowedOffCurveOwners: allowedOffCurve,
     minKeeperBalanceLamports: big(env, "MIN_KEEPER_BALANCE_LAMPORTS", 50_000_000n, 0n),
     tokenQuoteThresholdDivisor,
     latchFallbackSecs: int(env, "LATCH_FALLBACK_SECS", LATCH_FALLBACK_SECS, 1),

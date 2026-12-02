@@ -24,6 +24,7 @@ export {
 export type { DevEpochPlan, EpochPlan, EpochPlanInput, HolderWeight, PlannedLeaf, VerifyEpochFileOptions } from "./rewards.js";
 export * from "./epoch-file.js";
 export * from "./held.js";
+export * from "./holders.js";
 export * from "./crank.js";
 export * from "./disclosure.js";
 export * from "./early.js";

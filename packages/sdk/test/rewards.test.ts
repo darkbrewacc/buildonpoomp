@@ -5,6 +5,10 @@ import { BorshCoder, type Idl } from "@coral-xyz/anchor";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import { keccak_256 } from "@noble/hashes/sha3";
 import {
+  DEFAULT_EXCLUDED_OWNERS,
+  KNOWN_VENUE_OWNERS,
+  isOnCurveAddress,
+  offCurveOwners,
   bopVaultIdl,
   buildRewardTree,
   canonicalJson,
@@ -207,7 +211,7 @@ test("published epoch files: canonical bytes, and an epoch that recomputes from 
 
 // ---- version 2 (WP15): the early rule and the reset marker -------------------------------------------------
 /** A fee round of a coin, version 1 or 2, built the way the keeper builds one. */
-function buildRound(o: { counted?: Map<string, CountedBuys>; resets?: { kind: "stall_release"; signature: string }[]; version?: 1 | 2; accruals?: Record<string, bigint>; asset?: 0 | 1 } = {}) {
+function buildRound(o: { counted?: Map<string, CountedBuys>; resets?: { kind: "stall_release"; signature: string }[]; version?: 1 | 2 | 3; accruals?: Record<string, bigint>; asset?: 0 | 1 } = {}) {
   const programId = Keypair.generate().publicKey;
   const mint = Keypair.generate().publicKey;
   const vault = Keypair.generate().publicKey;
@@ -347,7 +351,7 @@ test("verifyEpochFile: version 1 files are unchanged, and a version it does not 
   assert.deepEqual(await change((x) => (x.early = { windowSlots: 10, createdSlot: "40", createdSlotSource: "curve", lastSlot: "200", tradesThroughSlot: "200" })), ["a version 1 file carries version 2 fields"]);
   assert.deepEqual(await change((x) => (x.resets = [])), ["a version 1 file carries version 2 fields"]);
   assert.deepEqual(await change((x) => (x.weights[0]!.countable = x.weights[0]!.avg)), ["a version 1 file carries version 2 fields"]);
-  assert.deepEqual(await change((x) => ((x as { version: number }).version = 3)), ["the file is a version this build does not know"]);
+  assert.deepEqual(await change((x) => ((x as { version: number }).version = 4)), ["the file is a version this build does not know"]);
   assert.deepEqual(await change((x) => delete (x as { version?: number }).version), ["the file is a version this build does not know"]);
   // version 2 without the rule (a coin with no window): weighed exactly as version 1
   const plainV2 = buildRound({ version: 2 });
@@ -423,4 +427,48 @@ test("verifyEpochFile: a reset marker is accepted only when the chain holds the 
   const idle = node({});
   assert.deepEqual(await verifyEpochFile(none.text, { fetchSample: none.fetchSample, connection: idle.connection }), { ok: true, problems: [] });
   assert.deepEqual(idle.asked, []);
+});
+
+// ---- SR-02: owners no key can spend from, and file version 3 ---------------------------------------
+test("SR-02: an off-curve owner is never a holder, in a file of any version, unless the file and the caller allow it", async () => {
+  const pda = PublicKey.findProgramAddressSync([Buffer.from("pool_authority")], Keypair.generate().publicKey)[0].toBase58();
+  assert.equal(isOnCurveAddress(A), true);
+  assert.equal(isOnCurveAddress(pda), false);
+  assert.equal(isOnCurveAddress("not an address"), false);
+  assert.deepEqual(offCurveOwners([A, pda, B]), [pda]);
+  assert.deepEqual(offCurveOwners([A, pda, B], new Set([pda])), []);
+  // the shipped venue list: every address re-derives from its program and seed, and none is a wallet
+  assert.ok(KNOWN_VENUE_OWNERS.length >= 4);
+  for (const v of KNOWN_VENUE_OWNERS) {
+    assert.equal(PublicKey.findProgramAddressSync([Buffer.from(v.seed)], new PublicKey(v.program))[0].toBase58(), v.address, v.what);
+    assert.equal(isOnCurveAddress(v.address), false, v.what);
+  }
+  assert.deepEqual([...DEFAULT_EXCLUDED_OWNERS], KNOWN_VENUE_OWNERS.map((v) => v.address));
+
+  const v1 = buildRound();
+  const change = async (f: (x: EpochFile) => void, opts: Partial<Parameters<typeof verifyEpochFile>[1]> = {}) => {
+    const x = JSON.parse(v1.text) as EpochFile;
+    f(x);
+    return (await verifyEpochFile(canonicalJson(x), { fetchSample: v1.fetchSample, ...opts })).problems;
+  };
+  const offCurve = (p: string[]) => p.filter((x) => /off the ed25519 curve/.test(x));
+  // a leaf that pays a derived address is named, whatever else is wrong with the file
+  assert.deepEqual(offCurve(await change((x) => (x.leaves[0]!.holder = pda))), [`leaf 0: ${pda} is off the ed25519 curve, so no key can spend what it is paid`]);
+  // version 3 is version 1 or 2 plus two required fields
+  const toV3 = (x: EpochFile) => Object.assign(x, { version: 3, excludedReasons: {}, offCurveAllowed: [] });
+  assert.deepEqual(await change(toV3), []);
+  assert.deepEqual(await change((x) => { toV3(x); delete x.offCurveAllowed; }), ["a version 3 file has no list of allowed off-curve owners"]);
+  assert.deepEqual(await change((x) => { toV3(x); delete x.excludedReasons; }), ["a version 3 file does not say why its excluded owners are excluded"]);
+  assert.deepEqual(await change((x) => (x.offCurveAllowed = [])), ["a version 1 file carries version 3 fields"]);
+  const other = Keypair.generate().publicKey.toBase58();
+  assert.deepEqual(await change((x) => { toV3(x); x.excludedOwners = [other]; }), [`excluded owner ${other} has no reason this build knows`]);
+  assert.deepEqual(await change((x) => { toV3(x); x.excludedOwners = [other]; x.excludedReasons = { [other]: "because" }; }), [`excluded owner ${other} has no reason this build knows`]);
+  assert.deepEqual(await change((x) => { toV3(x); x.excludedOwners = [other]; x.excludedReasons = { [other]: "venue" }; }), []);
+  assert.deepEqual(await change((x) => { toV3(x); x.excludedReasons = { [other]: "venue" }; }), [`a reason is given for ${other}, which is not an excluded owner`]);
+  // the file's own allowlist: a wallet does not belong on it, and the caller's list decides what is accepted
+  assert.deepEqual(await change((x) => { toV3(x); x.offCurveAllowed = [A]; }), [`${A} is on the allowed off-curve list and is an ordinary wallet address`]);
+  assert.deepEqual(await change((x) => { toV3(x); x.offCurveAllowed = [pda]; }), []);
+  assert.deepEqual(await change((x) => { toV3(x); x.offCurveAllowed = [pda]; }, { offCurveAllowed: new Set() }), [`the file counts the off-curve owner ${pda} as a holder and the caller did not allow it`]);
+  assert.deepEqual(await change((x) => { toV3(x); x.offCurveAllowed = [pda]; }, { offCurveAllowed: new Set([pda]) }), []);
+  assert.deepEqual(offCurve(await change((x) => { toV3(x); x.offCurveAllowed = [pda]; x.leaves[0]!.holder = pda; })), [], "an allowed owner's leaf is not reported as unspendable");
 });

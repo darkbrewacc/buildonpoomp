@@ -19,6 +19,7 @@ import { type Keypair, PublicKey, type TransactionInstruction } from "@solana/we
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { PUMP_SDK } from "@pump-fun/pump-sdk";
 import {
+  EPOCH_FILE_VERSION,
   HELD_STATUS,
   MAX_REWARD_LEAVES,
   PUMP_AMM_PROGRAM_ID,
@@ -70,6 +71,7 @@ import {
   getVaultState,
   heldSharePda,
   isCustomQuote,
+  isOnCurveAddress,
   isRewardClaimed,
   isSolQuote,
   isUnsupportedTransactionVersion,
@@ -107,6 +109,7 @@ import {
   type EpochAsset,
   type EpochFile,
   type EpochFileEarly,
+  type OwnerExclusionReason,
   type EpochFilePeriod,
   type EpochFileSample,
   type HolderWeight,
@@ -120,7 +123,7 @@ import type { Config } from "./config.js";
 import type { FileLookup } from "./health.js";
 import { errorMessage, type Logger } from "./log.js";
 import type { ClaimRow, EventKind, EventRow, HeldShareRow, Repo, SamplePeriodRow, SampleRow } from "./repo.js";
-import { applyMinimumBalance, eligibleBalances, planDevShares, planEpoch, type PlannedLeaf } from "./rewards-plan.js";
+import { applyMinimumBalance, eligibleBalances, planDevShares, planEpoch, unspendableOwners, type ExclusionSet, type PlannedLeaf } from "./rewards-plan.js";
 import { exclusionsFor, fetchTokenAccounts, findProgramOwned } from "./snapshot.js";
 import { early as earlyTask, earlyRound } from "./tasks/early.js";
 import { holders as holdersTask } from "./tasks/holders.js";
@@ -723,24 +726,39 @@ export class Keeper {
 
   // ---- F2: sampling ---------------------------------------------------------------------
   /** Eligible wallets and balances right now: token accounts summed per owner, exclusions, program-owned owners and the vault's minimum balance applied. */
-  private async snapshot(c: Coin): Promise<{ balances: Map<string, bigint>; slot: number; excludedOwners: string[]; excludedTokenAccounts: string[] }> {
+  private async snapshot(c: Coin): Promise<{ balances: Map<string, bigint>; slot: number; excluded: Map<string, OwnerExclusionReason>; excludedTokenAccounts: string[] }> {
     const conn = this.chain.connection;
     c.market = await this.market(c);
     const snap = await fetchTokenAccounts(conn, c.mint);
-    // every inbox of this program is system-owned and can hold a coin that is another coin's quote
-    const inboxes = [...this.coins.values()].map((x) => x.vault.inbox.toBase58());
-    const exclude = exclusionsFor(this.cfg.programId, c.mint, c.market, [...this.cfg.extraExcludedOwners, ...inboxes]);
-    const candidates = [...eligibleBalances(snap.rows, exclude).keys()];
-    const programOwned = await findProgramOwned(conn, candidates);
-    const balances = applyMinimumBalance(eligibleBalances(snap.rows, exclude, programOwned), c.vault.minEligibleBalance);
-    return { balances, slot: snap.slot, excludedOwners: [...exclude.owners, ...programOwned].sort(), excludedTokenAccounts: [...exclude.tokenAccounts].sort() };
+    const exclude = this.exclusions(c);
+    const excluded = new Map(exclude.reasons);
+    // SR-14: the tests that cost nothing run first (fixed exclusions, the vault's minimum balance, the curve
+    // test), so the one that costs RPC calls is asked only about owners that could still be paid.
+    const summed = applyMinimumBalance(eligibleBalances(snap.rows, exclude), c.vault.minEligibleBalance);
+    // SR-02: an owner no private key exists for can never spend a reward
+    const offCurve = unspendableOwners(summed, this.allowedOffCurve);
+    for (const o of offCurve) excluded.set(o, "off-curve");
+    const programOwned = await findProgramOwned(conn, [...summed.keys()].filter((o) => !offCurve.has(o)));
+    for (const o of programOwned) excluded.set(o, "program-owned");
+    const balances = new Map([...summed].filter(([o]) => !offCurve.has(o) && !programOwned.has(o)));
+    if (offCurve.size > 0) this.log.info("owners off the ed25519 curve hold this coin and are not counted as holders", { mint: c.mint.toBase58(), owners: offCurve.size, sample: [...offCurve].slice(0, 5) });
+    return { balances, slot: snap.slot, excluded, excludedTokenAccounts: [...exclude.tokenAccounts].sort() };
   }
-  private async storeSample(c: Coin, id: string, periodIdx: bigint | null, i: number | null, targetSlot: bigint, taken?: Awaited<ReturnType<Keeper["snapshot"]>>): Promise<{ row: SampleRow; balances: Map<string, bigint>; excludedOwners: string[]; excludedTokenAccounts: string[] }> {
+  /** The fixed exclusions of one coin, with the reason for each (SR-02). Every inbox of this program is system-owned and can hold a coin that is another coin's quote. */
+  private exclusions(c: Coin): ExclusionSet & { reasons: ReadonlyMap<string, OwnerExclusionReason> } {
+    const ex = exclusionsFor(this.cfg.programId, c.mint, c.market, this.cfg.extraExcludedOwners, [...this.coins.values()].map((x) => x.vault.inbox.toBase58()));
+    return { ...ex, reasons: ex.reasons ?? new Map() };
+  }
+  private get allowedOffCurve(): ReadonlySet<string> {
+    return (this.allowedOffCurveSet ??= new Set(this.cfg.allowedOffCurveOwners));
+  }
+  private allowedOffCurveSet: Set<string> | null = null;
+  private async storeSample(c: Coin, id: string, periodIdx: bigint | null, i: number | null, targetSlot: bigint, taken?: Awaited<ReturnType<Keeper["snapshot"]>>): Promise<{ row: SampleRow; balances: Map<string, bigint>; excluded: Map<string, OwnerExclusionReason>; excludedTokenAccounts: string[] }> {
     const snap = taken ?? (await this.snapshot(c));
     const body = encodeSampleFile(snap.balances);
     const row: SampleRow = { mint: c.mint.toBase58(), id, periodIdx, i, targetSlot, actualSlot: BigInt(snap.slot), takenAt: await this.chain.now(), late: BigInt(snap.slot) - targetSlot > BigInt(this.cfg.sampleLateSlots), wallets: snap.balances.size, root: toHex(sampleFileRoot(body)) };
     await this.repo.insertSample(row, body);
-    return { row, balances: snap.balances, excludedOwners: snap.excludedOwners, excludedTokenAccounts: snap.excludedTokenAccounts };
+    return { row, balances: snap.balances, excluded: snap.excluded, excludedTokenAccounts: snap.excludedTokenAccounts };
   }
   /** A vault is sampled when its holder rewards are loyalty weighted, or when a milestone still has dev tokens to hand out. */
   private needsSampling(c: Coin): boolean {
@@ -936,19 +954,19 @@ export class Keeper {
   }
 
   /** Builds the published file of an epoch and the claim rows for its leaves. */
-  private buildEpoch(c: Coin, asset: EpochAsset, epochId: bigint, o: { bucket: bigint; minLeaf: bigint; leaves: PlannedLeaf[]; weights: Map<string, RoundWeight>; window: SampleRow[]; lookback: SampleRow[]; periods: SamplePeriodRow[]; accrualsBefore: ReadonlyMap<string, bigint>; excludedOwners: string[]; excludedTokenAccounts: string[]; milestoneIndex: number | null; windowStartSlot: bigint | null; early?: EpochFileEarly | null; resets?: readonly string[] }) {
+  private buildEpoch(c: Coin, asset: EpochAsset, epochId: bigint, o: { bucket: bigint; minLeaf: bigint; leaves: PlannedLeaf[]; weights: Map<string, RoundWeight>; window: SampleRow[]; lookback: SampleRow[]; periods: SamplePeriodRow[]; accrualsBefore: ReadonlyMap<string, bigint>; excluded: ReadonlyMap<string, OwnerExclusionReason>; excludedTokenAccounts: string[]; milestoneIndex: number | null; windowStartSlot: bigint | null; early?: EpochFileEarly | null; resets?: readonly string[] }) {
     const v = c.vault;
     const key = c.mint.toBase58();
     const epoch = epochAddress(this.cfg.programId, c.mint, epochId, asset);
     const tree = buildRewardTree(epoch, o.leaves.map((l) => ({ index: l.index, holder: new PublicKey(l.holder), amount: l.amount })));
     const all = [...new Map([...o.lookback, ...o.window].map((s) => [s.id, s])).values()].sort((a, b) => (a.actualSlot < b.actualSlot ? -1 : a.actualSlot > b.actualSlot ? 1 : a.id < b.id ? -1 : 1));
-    // Version 2 only when there is something version 1 cannot say: the early
-    // rule, or a stall release since the last round. Every other file is
-    // written exactly as before, byte for byte.
+    // Every file is written as version 3: version 2's fields, plus who was kept out of the round and why.
     const resets = o.resets ?? [];
-    const v2 = !!o.early || resets.length > 0;
+    const excludedOwners = [...o.excluded.keys()].sort();
+    // SR-02: an allowed off-curve owner is named in the file only when it is actually paid or weighed in this round
+    const offCurveAllowed = [...this.allowedOffCurve].filter((a) => o.weights.has(a) || o.leaves.some((l) => l.holder === a)).sort();
     const file: EpochFile = {
-      version: v2 ? 2 : 1,
+      version: EPOCH_FILE_VERSION,
       programId: this.cfg.programId.toBase58(),
       mint: key,
       vault: v.address.toBase58(),
@@ -965,7 +983,9 @@ export class Keeper {
       milestoneIndex: o.milestoneIndex,
       windowStartSlot: o.windowStartSlot?.toString() ?? null,
       periods: this.filePeriods(o.periods, all),
-      excludedOwners: o.excludedOwners,
+      excludedOwners,
+      excludedReasons: Object.fromEntries(excludedOwners.map((w) => [w, o.excluded.get(w)!])),
+      offCurveAllowed,
       excludedTokenAccounts: o.excludedTokenAccounts,
       samples: all.map((s) => this.fileSample(key, s)),
       window: o.window.map((s) => s.id),
@@ -1014,7 +1034,7 @@ export class Keeper {
         const epochId = v.nextEpoch;
         // the smallest leaf: SOL must be able to open an empty account; a token leaf must be worth a claim and satisfy the program's floor
         const minLeaf = sol ? this.minLeafLamports! : maxBig(maxBig(this.threshold(v, 0n) / 10n, v.rewardsAmount / 2n / BigInt(MAX_REWARD_LEAVES) + 1n), 1n);
-        let input: { weights: Map<string, RoundWeight>; window: SampleRow[]; lookback: SampleRow[]; excludedOwners: string[]; excludedTokenAccounts: string[]; snapshotSlot: number; early: EpochFileEarly | null } | null = null;
+        let input: { weights: Map<string, RoundWeight>; window: SampleRow[]; lookback: SampleRow[]; excluded: ReadonlyMap<string, OwnerExclusionReason>; excludedTokenAccounts: string[]; snapshotSlot: number; early: EpochFileEarly | null } | null = null;
         if (v.loyaltyMode === 0) {
           if (this.repo.writable && v.sniperWindowSlots > 0) {
             // the early rule: look first, and keep the snapshot only when the round can be cut from it
@@ -1025,11 +1045,11 @@ export class Keeper {
             const rule = await this.earlyRule(c, [one], [one], 0);
             if (rule && rule !== "wait") {
               const s = await this.storeSample(c, id, null, null, target, taken);
-              input = { weights: rule.weights, window: [s.row], lookback: [s.row], excludedOwners: s.excludedOwners, excludedTokenAccounts: s.excludedTokenAccounts, snapshotSlot: Number(s.row.actualSlot), early: rule.early };
+              input = { weights: rule.weights, window: [s.row], lookback: [s.row], excluded: s.excluded, excludedTokenAccounts: s.excludedTokenAccounts, snapshotSlot: Number(s.row.actualSlot), early: rule.early };
             }
           } else if (this.repo.writable) {
             const s = await this.storeSample(c, `cut-0-${epochId}`, null, null, BigInt(await conn.getSlot("confirmed")));
-            input = { weights: computeLoyaltyWeights([s.balances], [s.balances], 0), window: [s.row], lookback: [s.row], excludedOwners: s.excludedOwners, excludedTokenAccounts: s.excludedTokenAccounts, snapshotSlot: Number(s.row.actualSlot), early: null };
+            input = { weights: computeLoyaltyWeights([s.balances], [s.balances], 0), window: [s.row], lookback: [s.row], excluded: s.excluded, excludedTokenAccounts: s.excludedTokenAccounts, snapshotSlot: Number(s.row.actualSlot), early: null };
           } else {
             const s = await this.snapshot(c);
             this.log.info("would post a fee epoch", { mint: key, holders: s.balances.size, bucket: v.rewardsAmount });
@@ -1045,11 +1065,11 @@ export class Keeper {
             const from = BigInt(end.takenAt) - v.loyaltyLookbackSecs;
             const inWindow = new Set(window.map((s) => s.row.id));
             const lookback = all.filter((s) => inWindow.has(s.row.id) || (BigInt(s.row.takenAt) >= from && s.row.actualSlot <= end.actualSlot));
-            const ex = exclusionsFor(this.cfg.programId, c.mint, c.market, [...this.cfg.extraExcludedOwners, ...[...this.coins.values()].map((x) => x.vault.inbox.toBase58())]);
+            const ex = this.exclusions(c);
             const rule = await this.earlyRule(c, window, lookback, v.loyaltyBoostBps);
             if (rule !== "wait") {
               const weights = rule ? rule.weights : computeLoyaltyWeights(window.map((s) => s.balances), lookback.map((s) => s.balances), v.loyaltyBoostBps);
-              input = { weights, window: window.map((s) => s.row), lookback: lookback.map((s) => s.row), excludedOwners: [...ex.owners].sort(), excludedTokenAccounts: [...ex.tokenAccounts].sort(), snapshotSlot: Number(end.actualSlot), early: rule?.early ?? null };
+              input = { weights, window: window.map((s) => s.row), lookback: lookback.map((s) => s.row), excluded: ex.reasons, excludedTokenAccounts: [...ex.tokenAccounts].sort(), snapshotSlot: Number(end.actualSlot), early: rule?.early ?? null };
             }
           }
         }
@@ -1064,7 +1084,7 @@ export class Keeper {
           if (plan.accrualsReset) this.log.warn("stored accruals exceeded the holder bucket and were discarded", { mint: key });
           if (plan.leaves.length === 0 || plan.total < minLeaf) this.log.debug("no holder is owed a payable amount yet", { mint: key, holders: plain.size, bucket: v.rewardsAmount });
           else {
-            const built = this.buildEpoch(c, 0, epochId, { bucket: v.rewardsAmount, minLeaf, leaves: plan.leaves, weights: input.weights, window: input.window, lookback: input.lookback, periods, accrualsBefore: plan.accrualsReset ? new Map() : accruals, excludedOwners: input.excludedOwners, excludedTokenAccounts: input.excludedTokenAccounts, milestoneIndex: null, windowStartSlot: null, early: input.early, resets });
+            const built = this.buildEpoch(c, 0, epochId, { bucket: v.rewardsAmount, minLeaf, leaves: plan.leaves, weights: input.weights, window: input.window, lookback: input.lookback, periods, accrualsBefore: plan.accrualsReset ? new Map() : accruals, excluded: input.excluded, excludedTokenAccounts: input.excludedTokenAccounts, milestoneIndex: null, windowStartSlot: null, early: input.early, resets });
             const root = toHex(built.tree.root);
             const detail = { epochId, leaves: plan.leaves.length, totalAmount: plan.total, holders: plain.size, weighting: v.loyaltyMode, samples: input.window.length, forfeited: plan.forfeited, root, commitment: toHex(built.commitment), ...(resets.length > 0 ? { resets } : {}), ...(input.early ? { earlyWindowSlots: input.early.windowSlots } : {}) };
             // written before sending: if the process dies mid-send, the next run finds this row and checks the chain
@@ -1104,9 +1124,9 @@ export class Keeper {
           if (plan.leaves.length === 0) this.log.error("ALERT: no eligible holder for a fired dev-token milestone; its tokens stay locked", { mint: key, milestone: due.index });
           else {
             const epochId = vNow.nextDevEpoch;
-            const ex = exclusionsFor(this.cfg.programId, c.mint, c.market, [...this.cfg.extraExcludedOwners, ...[...this.coins.values()].map((x) => x.vault.inbox.toBase58())]);
+            const ex = this.exclusions(c);
             const rows = chosen.map((s) => s.row);
-            const built = this.buildEpoch(c, 1, epochId, { bucket: plan.total, minLeaf: plan.minLeaf, leaves: plan.leaves, weights, window: rows, lookback: rows, periods, accrualsBefore: new Map(), excludedOwners: [...ex.owners].sort(), excludedTokenAccounts: [...ex.tokenAccounts].sort(), milestoneIndex: due.index, windowStartSlot: due.windowStartSlotAtFire, early: rule?.early ?? null });
+            const built = this.buildEpoch(c, 1, epochId, { bucket: plan.total, minLeaf: plan.minLeaf, leaves: plan.leaves, weights, window: rows, lookback: rows, periods, accrualsBefore: new Map(), excluded: ex.reasons, excludedTokenAccounts: [...ex.tokenAccounts].sort(), milestoneIndex: due.index, windowStartSlot: due.windowStartSlotAtFire, early: rule?.early ?? null });
             const root = toHex(built.tree.root);
             await this.repo.createPendingEpoch(
               { mint: key, asset: 1, epochId, epochAddress: built.epoch.toBase58(), merkleRoot: root, totalAmount: plan.total, numLeaves: plan.leaves.length, claimWindowSecs, snapshotSlot: Number(rows[rows.length - 1]!.actualSlot), commitment: toHex(built.commitment), weighting: vNow.loyaltyMode, minLeafAmount: plan.minLeaf, milestoneIdx: due.index },
@@ -1160,6 +1180,13 @@ export class Keeper {
         const rows = await this.repo.listUnclaimed(key, e.asset, e.epochId, budget);
         await this.repo.markClaimed(key, e.asset, e.epochId, rows.filter((x) => isRewardClaimed(onchain, x.leafIndex)).map((x) => x.leafIndex));
         let open = rows.filter((x) => !isRewardClaimed(onchain, x.leafIndex));
+        // SR-02: never push money to an address no key can spend from. Such a leaf stays unclaimed and goes
+        // back to the bucket when the round expires (or the guardian cancels it).
+        const unspendable = open.filter((x) => !this.allowedOffCurve.has(x.holder) && !isOnCurveAddress(x.holder));
+        if (unspendable.length > 0) {
+          this.log.error("ALERT: a posted round holds leaves for owners off the ed25519 curve; they are not cranked", { mint: key, asset: e.asset, epochId: e.epochId, leaves: unspendable.map((x) => x.leafIndex).slice(0, 20), holders: unspendable.map((x) => x.holder).slice(0, 5) });
+          open = open.filter((x) => !unspendable.includes(x));
+        }
         const inToken = e.asset === 1 || !isSolQuote(q);
         if (inToken && open.length) {
           const accounts = open.map((x) => (e.asset === 1 ? tokenAta(c.mint, new PublicKey(x.holder)) : tokenAta(q.mint, new PublicKey(x.holder), q.tokenProgram)));

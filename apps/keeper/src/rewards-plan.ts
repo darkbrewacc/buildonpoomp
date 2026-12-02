@@ -1,6 +1,6 @@
 // Pure logic of the holder-rewards task: who counts as a holder, and how one
 // epoch is cut from the bucket. No network, no database.
-import { planDevShares, planEpoch, type DevEpochPlan, type EpochPlan, type EpochPlanInput, type PlannedLeaf } from "@bop/sdk";
+import { offCurveOwners, planDevShares, planEpoch, type OwnerExclusionReason, type DevEpochPlan, type EpochPlan, type EpochPlanInput, type PlannedLeaf } from "@bop/sdk";
 
 // the epoch arithmetic lives in @bop/sdk so that anyone can recompute a published epoch
 export { planDevShares, planEpoch };
@@ -19,6 +19,8 @@ export interface ExclusionSet {
   owners: ReadonlySet<string>;
   /** Token accounts that never count whatever their owner field says (pool vaults, the dev lock). */
   tokenAccounts: ReadonlySet<string>;
+  /** SR-02: why each owner is excluded, for the round file. Absent on a hand-built set. */
+  reasons?: ReadonlyMap<string, OwnerExclusionReason>;
 }
 
 /**
@@ -37,6 +39,16 @@ export function eligibleBalances(rows: readonly TokenAccountRow[], exclude: Excl
   return out;
 }
 
+
+/**
+ * SR-02: the owners in `balances` that can never spend a reward because no
+ * private key exists for them (off the ed25519 curve) and that the operator
+ * did not allow. Pure: no network. Run it BEFORE the program-owned lookup, so
+ * that lookup is not spent on addresses that are out anyway.
+ */
+export function unspendableOwners(balances: ReadonlyMap<string, bigint>, allowedOffCurve: ReadonlySet<string>): Set<string> {
+  return new Set(offCurveOwners(balances.keys(), allowedOffCurve));
+}
 
 /** F2: drops every wallet under the vault's minimum eligible balance (0 = no minimum). */
 export function applyMinimumBalance(balances: ReadonlyMap<string, bigint>, minEligibleBalance: bigint): Map<string, bigint> {

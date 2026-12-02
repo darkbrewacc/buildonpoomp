@@ -14,6 +14,7 @@ import { keccak_256 } from "@noble/hashes/sha3";
 import { type Connection, PublicKey } from "@solana/web3.js";
 import { DEV_MIN_LEAF_DIVISOR, MAX_DEV_LEAVES, MAX_SUPPORTED_TRANSACTION_VERSION, MAX_EPOCH_BUCKET_BPS, MAX_REWARD_LEAVES, MAX_SNIPER_WINDOW_SLOTS, SAMPLES_PER_PERIOD } from "./constants.js";
 import { computeEarlyWeights, type CountedBuys } from "./early.js";
+import { OWNER_EXCLUSION_REASONS, isOnCurveAddress } from "./holders.js";
 import { epochFileVersion, type EpochFile, type EpochFileEarly, type EpochFileSample } from "./epoch-file.js";
 import { parseVaultEvents } from "./events.js";
 import { buildRewardTree, fromHex, nodeHash, toHex } from "./merkle.js";
@@ -328,6 +329,14 @@ export interface VerifyEpochFileOptions {
    * no more than the sampled average.
    */
   countedBuys?: ReadonlyMap<string, CountedBuys>;
+  /**
+   * SR-02: the off-curve owners the CALLER accepts as holders (a multisig
+   * vault a real team controls, say). A file may name its own
+   * `offCurveAllowed`; with this option every name there that the caller did
+   * not also allow is reported. Without it the file's own list is accepted
+   * and nothing else: an off-curve owner outside it is always a problem.
+   */
+  offCurveAllowed?: ReadonlySet<string>;
 }
 
 const isCount = (v: unknown): v is string => typeof v === "string" && /^(0|[1-9]\d{0,38})$/.test(v);
@@ -393,8 +402,8 @@ export async function verifyEpochFile(text: string, opts: VerifyEpochFileOptions
     if (toHex(opts.onChain.merkleRoot) !== f.merkleRoot) problems.push("the on-chain merkle root is not the file's root");
   }
   if (opts.programId && opts.programId.toBase58() !== f.programId) problems.push("the file is for another program");
-  const early = version === 2 && f.early ? f.early : null;
-  const resets = version === 2 && f.resets ? f.resets : [];
+  const early = version >= 2 && f.early ? f.early : null;
+  const resets = version >= 2 && f.resets ? f.resets : [];
   if (version === 1 && (f.early !== undefined || f.resets !== undefined || f.weights.some((w) => w.countable !== undefined))) problems.push("a version 1 file carries version 2 fields");
   if (opts.onChain?.sniperWindowSlots !== undefined) {
     const want = opts.onChain.sniperWindowSlots;
@@ -403,6 +412,24 @@ export async function verifyEpochFile(text: string, opts: VerifyEpochFileOptions
     else if (early && early.windowSlots !== want) problems.push("the file's early window is not the vault's");
   }
   if (!Array.isArray(resets)) return { ok: false, problems: [...problems, "the reset marker is not a list"] };
+  // SR-02: who may be a holder at all. An owner off the ed25519 curve has no private key, so money sent to it is
+  // lost; it counts only when the file names it, and a version 3 file must say why every excluded owner is excluded.
+  if (version < 3 && (f.excludedReasons !== undefined || f.offCurveAllowed !== undefined)) problems.push(`a version ${version} file carries version 3 fields`);
+  let fileAllowed = new Set<string>();
+  if (version === 3) {
+    if (!Array.isArray(f.offCurveAllowed) || f.offCurveAllowed.some((a) => typeof a !== "string")) return { ok: false, problems: [...problems, "a version 3 file has no list of allowed off-curve owners"] };
+    fileAllowed = new Set(f.offCurveAllowed);
+    const reasons = f.excludedReasons;
+    if (!reasons || typeof reasons !== "object" || Array.isArray(reasons)) return { ok: false, problems: [...problems, "a version 3 file does not say why its excluded owners are excluded"] };
+    for (const o of f.excludedOwners) if (!(OWNER_EXCLUSION_REASONS as readonly string[]).includes(reasons[o] ?? "")) problems.push(`excluded owner ${o} has no reason this build knows`);
+    for (const o of Object.keys(reasons)) if (!f.excludedOwners.includes(o)) problems.push(`a reason is given for ${o}, which is not an excluded owner`);
+    for (const a of fileAllowed) {
+      if (isOnCurveAddress(a)) problems.push(`${a} is on the allowed off-curve list and is an ordinary wallet address`);
+      else if (opts.offCurveAllowed && !opts.offCurveAllowed.has(a)) problems.push(`the file counts the off-curve owner ${a} as a holder and the caller did not allow it`);
+      if (f.excludedOwners.includes(a)) problems.push(`${a} is both excluded and allowed`);
+    }
+  }
+  const notAWallet = (w: string): boolean => !fileAllowed.has(w) && !isOnCurveAddress(w);
   for (const r of resets) {
     if (!r || r.kind !== "stall_release" || typeof r.signature !== "string" || r.signature.length === 0) problems.push("the file carries a reset marker of a kind this build does not know");
     else if (!opts.connection) problems.push(`reset ${r.signature}: no connection was given, so the stall release cannot be confirmed`);
@@ -424,6 +451,7 @@ export async function verifyEpochFile(text: string, opts: VerifyEpochFileOptions
     for (const [w, b] of balances) {
       if (b < min) problems.push(`sample ${s.id}: ${w} is under the minimum eligible balance`);
       if (f.excludedOwners.includes(w)) problems.push(`sample ${s.id}: ${w} is an excluded owner`);
+      if (notAWallet(w)) problems.push(`sample ${s.id}: ${w} is off the ed25519 curve, so no key can spend what it is paid`);
     }
     byId.set(s.id, balances);
     const m = /^p(\d+)-(\d+)$/.exec(s.id);
@@ -450,7 +478,7 @@ export async function verifyEpochFile(text: string, opts: VerifyEpochFileOptions
     for (const [w, x] of sampled) {
       const l = listed.get(w);
       if (!l || l.avg !== x.avg.toString() || l.floor !== x.floor.toString() || l.weight !== x.weight.toString()) problems.push(`weight of ${w} differs`);
-      else if (version === 2 && l.countable !== undefined && l.countable !== l.avg) problems.push(`weight of ${w}: a countable part on a coin with no early rule`);
+      else if (version >= 2 && l.countable !== undefined && l.countable !== l.avg) problems.push(`weight of ${w}: a countable part on a coin with no early rule`);
     }
     plain = new Map([...sampled].map(([w, x]) => [w, x.weight]));
   } else {
@@ -490,6 +518,7 @@ export async function verifyEpochFile(text: string, opts: VerifyEpochFileOptions
   if (f.asset === 1) leaves = planDevShares(BigInt(f.bucket), plain).leaves;
   else leaves = planEpoch({ bucket: BigInt(f.bucket), balances: plain, accruals: new Map(Object.entries(f.accrualsBefore).map(([w, a]) => [w, BigInt(a)])), minLeaf: BigInt(f.minLeaf) }).leaves;
   if (leaves.length !== f.leaves.length || leaves.some((l, i) => l.holder !== f.leaves[i]!.holder || l.amount.toString() !== f.leaves[i]!.amount || f.leaves[i]!.index !== i)) problems.push("the leaves are not what the weights give");
+  for (const l of f.leaves) if (typeof l.holder === "string" && notAWallet(l.holder)) problems.push(`leaf ${l.index}: ${l.holder} is off the ed25519 curve, so no key can spend what it is paid`);
   if (f.leaves.length > 0) {
     const tree = buildRewardTree(new PublicKey(f.epoch), f.leaves.map((l) => ({ index: l.index, holder: new PublicKey(l.holder), amount: BigInt(l.amount) })));
     if (toHex(tree.root) !== f.merkleRoot) problems.push("the merkle root is not the root of the listed leaves");

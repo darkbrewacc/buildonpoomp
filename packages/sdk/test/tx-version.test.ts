@@ -81,7 +81,7 @@ test("the SDK's ceiling reads the real version 1 transaction and decodes its tra
   // version 1 messages carry no lookup tables: every key is static
   assert.equal(tx.transaction.message.addressTableLookups.length, 0);
   assert.equal(tx.transaction.message.staticAccountKeys.length, 18);
-  const rows = parseTradeEvents(tx, fixture.signature, { mint: MINT, pool: null });
+  const rows = parseTradeEvents(tx, fixture.signature, { mint: MINT });
   assert.deepEqual(
     rows.map((r) => [r.venue, r.side, r.trader?.toBase58(), r.tokenAmount, r.quoteAmount, r.feeCreator, r.feeProtocol, r.slot]),
     [
@@ -94,7 +94,7 @@ test("the SDK's ceiling reads the real version 1 transaction and decodes its tra
 test("fetchRecentTrades asks for version 1 and returns the trades of a version 1 transaction", async () => {
   const calls: { method: string; params: unknown[] }[] = [];
   const conn = fixtureConnection(calls);
-  const out = await fetchRecentTrades(conn, { mint: MINT, pool: null });
+  const out = await fetchRecentTrades(conn, { mint: MINT });
   assert.equal(out.newest, fixture.signature);
   assert.equal(out.trades.length, 2);
   const read = calls.find((c) => c.method === "getTransaction");

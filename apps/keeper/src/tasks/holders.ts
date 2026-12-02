@@ -114,7 +114,7 @@ export async function holders(deps: TaskDeps, opts: HoldersTaskOptions = {}): Pr
       const mint = new PublicKey(key);
       const snap = await fetchTokenAccounts(conn, mint);
       const supply = BigInt((await conn.getTokenSupply(mint, "confirmed")).value.amount);
-      const exclude = exclusionsFor(programId, mint, { pool: coin.market?.pool ?? null, quoteMint: coin.market?.quoteMint ?? coin.vault.quote.mint }, [...deps.cfg.extraExcludedOwners, ...inboxes]);
+      const exclude = exclusionsFor(programId, mint, { pool: coin.market?.pool ?? null, quoteMint: coin.market?.quoteMint ?? coin.vault.quote.mint }, deps.cfg.extraExcludedOwners, inboxes);
       const v = coin.vault;
       // the launching wallet, the wallet the dev lock vests to, and the team wallets
       const insiders = new Set<string>([v.authority.toBase58(), v.creatorWallet.toBase58(), ...v.team.map((t) => t.wallet.toBase58())]);
