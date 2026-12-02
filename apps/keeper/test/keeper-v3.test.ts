@@ -225,7 +225,7 @@ function memcmpBs58(data: Buffer, f: { offset: number; bytes: string }): boolean
 
 // ---- the chain: records what was simulated and what was sent -----------------------------
 const ixName = (ix: TransactionInstruction): string => (ix.programId.equals(PROGRAM) ? ((anchor.coder.instruction as unknown as { decode(d: Buffer): { name: string } | null }).decode(ix.data)?.name ?? "?") : ix.programId.toBase58());
-function fakeChain(conn: FakeConn, o: { failSim?: string[]; simLogs?: string[]; dryRun?: boolean; onSend?: (label: string) => void | Promise<void>; sendResult?: (label: string, names: string[]) => Partial<TxResult> | undefined } = {}) {
+function fakeChain(conn: FakeConn, o: { failSim?: string[]; simLogs?: string[]; dryRun?: boolean; onSend?: (label: string) => void | Promise<void>; sendResult?: (label: string, names: string[], ixs: TransactionInstruction[]) => Partial<TxResult> | undefined } = {}) {
   const sent: { label: string; names: string[] }[] = [];
   const simulated: string[][] = [];
   let n = 0;
@@ -249,7 +249,7 @@ function fakeChain(conn: FakeConn, o: { failSim?: string[]; simLogs?: string[]; 
       const names = ixs.map(ixName);
       sent.push({ label, names });
       await o.onSend?.(label);
-      const over = o.sendResult?.(label, names);
+      const over = o.sendResult?.(label, names, ixs);
       return over ? { ...result(over.ok ?? false, false), ...over } : result(true, false);
     },
   };
@@ -321,6 +321,11 @@ class MemRepo {
   async createPendingEpoch(e: NewEpoch, claims: ClaimRow[], accrualsAfter: Map<string, bigint> | null, file: { commitment: string; body: string } | null) {
     this.note("createPendingEpoch", e, claims, accrualsAfter, file);
   }
+  unclaimed: ClaimRow[] = [];
+  async listUnclaimed() {
+    return this.unclaimed;
+  }
+  async markClaimed() {}
   async confirmEpoch(mint: string, asset: number, epochId: bigint) {
     this.note("confirmEpoch", mint, asset, epochId);
   }
@@ -1403,4 +1408,42 @@ test("SR-15: a sample of a sampling period is served only once its period is rev
   assert.equal(await get("p3-0"), null);
   repo.periodRows = [{ idx: 2n, status: "revealed" }, { idx: 3n, status: "revealed" }];
   assert.ok(await get("p3-0"), "and it appears with the reveal");
+});
+
+// ---- SR-13: one failing claim --------------------------------------------------------------------------
+test("SR-13: one claim that cannot pass no longer blocks its batch: the others are paid one by one and the bad one waits", async () => {
+  const conn = await cluster();
+  const { mint } = await rewardsCoin(conn, (r) => Object.assign(r, { nextEpoch: bn(1), nextDevEpoch: bn(0) }));
+  const ep = await epochAccount(mint, 0n);
+  const raw = coder.decode("rewardEpoch", ep.acc.data);
+  Object.assign(raw, { numLeaves: 3, claimStart: bn(NOW - 10), claimedBitmap: Buffer.alloc(1) });
+  conn.put(ep.address, await encoded("rewardEpoch", raw));
+  const repo = new MemRepo();
+  repo.epochFiles = [{ asset: 0, epochId: 0n, commitment: "03".repeat(32) }];
+  repo.openEpochs = [{ mint: mint.toBase58(), asset: 0, epochId: 0n, status: "posted", claimStart: NOW - 10, expiresAt: NOW + 86_400, merkleRoot: "09".repeat(32) }];
+  repo.unclaimed = [0, 1, 2].map((leafIndex) => ({ leafIndex, holder: k().toBase58(), amount: 1_000_000n, proof: [] }));
+  const leavesOf = (ixs: TransactionInstruction[]) => ixs.map((ix) => (anchor.coder.instruction as unknown as { decode(d: Buffer): { data: { index: number } } | null }).decode(ix.data)!.data.index);
+  const attempts: number[][] = [];
+  // leaf 1 can never pass (say its wallet was closed and the amount is under the rent floor): any transaction holding it fails
+  const chain = fakeChain(conn, {
+    sendResult: (label, _names, ixs) => {
+      if (label !== "claim_reward") return undefined;
+      const leaves = leavesOf(ixs);
+      attempts.push(leaves);
+      return leaves.includes(1) ? { ok: false, signature: null, error: "Simulation failed. " } : undefined;
+    },
+  });
+  const keeper = new Keeper(loadConfig(env), chain, asRepo(repo), quiet);
+  await keeper.runTask("discover");
+  assert.equal(await keeper.runTask("claims"), true);
+  assert.deepEqual(attempts, [[0, 1, 2], [0], [1], [2]], "the batch fails once, then every claim goes on its own");
+  // the next pass leaves the bad leaf alone and does not pay for its failure again
+  repo.unclaimed = repo.unclaimed.filter((x) => x.leafIndex === 1);
+  attempts.length = 0;
+  await keeper.runTask("claims");
+  assert.deepEqual(attempts, [], "the failing claim is backing off; nothing is sent for it this pass");
+  // a new unclaimed leaf beside it is still paid at once
+  repo.unclaimed = [...repo.unclaimed, { leafIndex: 2, holder: k().toBase58(), amount: 1_000_000n, proof: [] }];
+  await keeper.runTask("claims");
+  assert.deepEqual(attempts, [[2]]);
 });

@@ -187,6 +187,9 @@ type Sampled = { row: SampleRow; balances: Map<string, bigint> };
 
 /** How long a `pending` epoch row may wait for its transaction before it is given up (seconds). */
 const PENDING_EPOCH_GRACE_SECS = 180;
+/** SR-13: a claim that failed on its own is tried again after this long, doubling each time, up to the maximum. */
+const CLAIM_BACKOFF_BASE_SECS = 300;
+const CLAIM_BACKOFF_MAX_SECS = 6 * 60 * 60;
 const ZERO32 = new Uint8Array(32);
 const maxBig = (a: bigint, b: bigint) => (a > b ? a : b);
 
@@ -1361,11 +1364,38 @@ export class Keeper {
           open = open.filter((_x, i) => exists[i]);
         }
         const label = e.asset === 1 ? "claim_dev_tokens" : inToken ? "claim_reward_token" : "claim_reward";
+        // SR-13: a leaf that failed on its own waits its turn again, so one bad claim cannot hold the rest back
+        const backoffKey = (leaf: number) => `${key}|${e.asset}|${e.epochId}|${leaf}`;
+        const waitingLeaves = open.filter((x) => (this.claimBackoff.get(backoffKey(x.leafIndex))?.until ?? 0) > Date.now());
+        if (waitingLeaves.length > 0) {
+          this.log.debug("claims that failed on their own are left for later", { mint: key, asset: e.asset, epochId: e.epochId, leaves: waitingLeaves.map((x) => x.leafIndex).slice(0, 20) });
+          open = open.filter((x) => !waitingLeaves.includes(x));
+        }
         let batch: { ix: TransactionInstruction; leaf: number }[] = [];
+        const sendClaims = (b: { ix: TransactionInstruction; leaf: number }[]) => this.act("claims", c.mint, label, b.map((x) => x.ix), { cu: Math.min(1_000_000, 90_000 * b.length + 50_000), detail: { epochId: e.epochId, asset: e.asset, leaves: b.map((x) => x.leaf) } });
+        const settle = (leaf: number, ok: boolean) => {
+          const id = backoffKey(leaf);
+          if (ok) return void this.claimBackoff.delete(id);
+          const fails = (this.claimBackoff.get(id)?.fails ?? 0) + 1;
+          const waitSecs = Math.min(CLAIM_BACKOFF_BASE_SECS * 2 ** (fails - 1), CLAIM_BACKOFF_MAX_SECS);
+          this.claimBackoff.set(id, { until: Date.now() + waitSecs * 1000, fails });
+          this.log.warn("a claim fails on its own; it is tried again later and no longer holds its batch back (the holder can still claim it themselves)", { mint: key, asset: e.asset, epochId: e.epochId, leaf, fails, retryInSecs: waitSecs });
+        };
         const flush = async () => {
           if (batch.length === 0) return;
-          await this.act("claims", c.mint, label, batch.map((b) => b.ix), { cu: Math.min(1_000_000, 90_000 * batch.length + 50_000), detail: { epochId: e.epochId, asset: e.asset, leaves: batch.map((b) => b.leaf) } });
+          const sending = batch;
           batch = [];
+          const r = await sendClaims(sending);
+          if (r.simulated) return;
+          if (r.ok) return sending.forEach((b) => settle(b.leaf, true));
+          if (sending.length === 1) return settle(sending[0]!.leaf, false);
+          // SR-13: one claim that cannot pass fails the whole transaction, and the same batch would form again on
+          // every pass. Send each claim on its own: the good ones are paid now, and only the bad one waits.
+          for (const b of sending) {
+            if (this.stopping) return;
+            const one = await sendClaims([b]);
+            if (!one.simulated) settle(b.leaf, one.ok);
+          }
         };
         for (const row of open) {
           const base = { mint: c.mint, epochId: e.epochId, index: row.leafIndex, holder: new PublicKey(row.holder), amount: row.amount, proof: row.proof.map(fromHex) };
