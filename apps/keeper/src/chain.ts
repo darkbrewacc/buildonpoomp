@@ -13,6 +13,7 @@ import { TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction } f
 import { PUMP_SDK } from "@pump-fun/pump-sdk";
 import {
   BPF_UPGRADEABLE_LOADER_ID,
+  MAX_SUPPORTED_TRANSACTION_VERSION,
   MAX_TRANSACTION_BYTES,
   PUMP_AMM_PROGRAM_ID,
   PUMP_DISCRIMINATORS,
@@ -123,7 +124,7 @@ export async function readCreatedSlot(connection: Connection, mint: PublicKey, c
   // oldest first; the create is the first one, or close to it when somebody sent dust to the address beforehand
   const candidates = oldestPage.filter((x) => !x.err).reverse().slice(0, 25);
   for (const c of candidates) {
-    const t = await connection.getTransaction(c.signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+    const t = await connection.getTransaction(c.signature, { commitment: "confirmed", maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION });
     if (!t || t.meta?.err) continue;
     const msg = t.transaction.message as unknown as { staticAccountKeys?: PublicKey[]; accountKeys?: PublicKey[]; header: { numRequiredSignatures: number } };
     const keys = msg.staticAccountKeys ?? msg.accountKeys ?? [];
@@ -291,14 +292,14 @@ export class Chain {
       try {
         const st = (await this.connection.getSignatureStatuses([signature])).value[0];
         if (st?.err) {
-          const t = await this.connection.getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 }).catch(() => null);
+          const t = await this.connection.getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION }).catch(() => null);
           return fail(JSON.stringify(st.err), t?.meta?.logMessages ?? [], signature);
         }
         if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) {
           let logs: string[] = [];
           let slot: number | null = st.slot;
           for (let i = 0; i < 10; i++) {
-            const t = await this.connection.getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 }).catch(() => null);
+            const t = await this.connection.getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION }).catch(() => null);
             if (t) {
               logs = t.meta?.logMessages ?? [];
               slot = t.slot;

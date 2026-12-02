@@ -8,7 +8,7 @@ import {
   TransactionExpiredBlockheightExceededError, TransactionMessage, VersionedTransaction,
 } from "@solana/web3.js";
 import {
-  BOP_VAULT_IDL_JSON, FIXED_SUPPLY, PUMP_AMM_PROGRAM_ID, PUMP_FEE_PROGRAM_ID, PUMP_PROGRAM_ID, QUOTE_USDC, SOL_QUOTE, USDC_QUOTE,
+  BOP_VAULT_IDL_JSON, FIXED_SUPPLY, MAX_SUPPORTED_TRANSACTION_VERSION, PUMP_AMM_PROGRAM_ID, PUMP_FEE_PROGRAM_ID, PUMP_PROGRAM_ID, QUOTE_USDC, SOL_QUOTE, USDC_QUOTE,
   bondingCurvePda, buildLaunchTransaction, buildUnsignedTransaction, cancelDevBuyInstruction, claimLink, claimRewardInstruction, closeUnboundVaultInstruction,
   curveMarketCap, devBuyInstruction, estimateLaunchCost, fetchPumpFees, fromHex, getCoinMarket, getLaunchLookupAddresses, getPlatformState, getVaultState, gradCapOf,
   isCustomQuote, isQuoteKindAllowed, isSolQuote, milestoneFloors, minOutFloor, newClaimKey, resolveLaunchQuote, tokenAccountAmount, tokenAta, totalFeeBps,
@@ -607,7 +607,7 @@ async function sendSigned(connection: Connection, built: Built, { signed, signat
   const pending: Pending = { signature, lastValidBlockHeight: bound.lastValidBlockHeight };
   const look = () => lookUp(connection, signature);
   const onChainFailure = async (err: unknown): Promise<Sent> => {
-    const tx = await connection.getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 }).catch(() => null);
+    const tx = await connection.getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION }).catch(() => null);
     return fail({ ...failureFromChain(err, tx?.meta?.logMessages, { ...decodeOpts(), stage: `${what} reached the chain and failed there. Only the network fee was spent` }), detail: `signature ${signature}` });
   };
   // From here on the transaction may be on its way. Nothing below may say "nothing happened" unless the network

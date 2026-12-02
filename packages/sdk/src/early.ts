@@ -34,7 +34,7 @@
 // the other while loading, so the cycle is harmless.
 import { TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
 import { type Connection, type Finality, PublicKey, type VersionedTransactionResponse } from "@solana/web3.js";
-import { BURN_ADDRESSES, LAUNCH_SLOT_SPAN, MAX_SNIPER_WINDOW_SLOTS, PUMP_PROGRAM_ID, SNIPER_DISPLAY_SLOTS, WSOL_MINT } from "./constants.js";
+import { BURN_ADDRESSES, LAUNCH_SLOT_SPAN, MAX_SNIPER_WINDOW_SLOTS, MAX_SUPPORTED_TRANSACTION_VERSION, PUMP_PROGRAM_ID, SNIPER_DISPLAY_SLOTS, WSOL_MINT } from "./constants.js";
 import { toHex } from "./merkle.js";
 import { bondingCurvePda, boostVaultAuthorityPda, canonicalPoolPda, devLockPda, inboxPda, pumpPoolAuthorityPda, vaultPda } from "./pda.js";
 import { tokenAta } from "./pump.js";
@@ -274,7 +274,7 @@ export async function fetchEarlyBuyers(connection: EarlyConnection, o: FetchEarl
   }
   const txs: { signature: string; tx: VersionedTransactionResponse | null }[] = [];
   for (const signature of signatures) {
-    const tx = await connection.getTransaction(signature, { commitment, maxSupportedTransactionVersion: 0 });
+    const tx = await connection.getTransaction(signature, { commitment, maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION });
     if (!tx) throw new Error(`the node no longer serves transaction ${signature}: the window cannot be read from it`);
     txs.push({ signature, tx });
   }
@@ -330,7 +330,7 @@ export async function createdSlotOf(connection: EarlyConnection, mint: PublicKey
     const s = oldest[i]!;
     if (s.failed) continue;
     looked += 1;
-    const tx = await connection.getTransaction(s.signature, { commitment, maxSupportedTransactionVersion: 0 });
+    const tx = await connection.getTransaction(s.signature, { commitment, maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION });
     if (!tx || tx.meta?.err) continue;
     const message = tx.transaction.message;
     const signers = message.staticAccountKeys.slice(0, message.header.numRequiredSignatures);
@@ -671,7 +671,7 @@ export async function fetchCountedBuys(
     for (const signature of await signaturesBetween(connection, account, lastSlot + 1n, through, commitment, max)) {
       if (seen.has(signature)) continue;
       seen.add(signature);
-      const tx = await connection.getTransaction(signature, { commitment, maxSupportedTransactionVersion: 0 });
+      const tx = await connection.getTransaction(signature, { commitment, maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION });
       for (const row of parseTradeEvents(tx, signature, { mint, pool, quoteMint })) {
         if (!row.trader?.equals(wallet) || row.side === "boost") continue;
         if (row.side === "buy") bought += row.tokenAmount;

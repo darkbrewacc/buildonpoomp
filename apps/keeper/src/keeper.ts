@@ -72,7 +72,9 @@ import {
   isCustomQuote,
   isRewardClaimed,
   isSolQuote,
+  isUnsupportedTransactionVersion,
   latchGraduationInstruction,
+  MAX_SUPPORTED_TRANSACTION_VERSION,
   listVaults,
   noteCompletionInstruction,
   observeMarketInstruction,
@@ -293,6 +295,9 @@ export class Keeper {
       try {
         await fn(c);
       } catch (e) {
+        // KF1: a reader stopped at a transaction newer than this build can ask for. It will stop there on every
+        // pass until MAX_SUPPORTED_TRANSACTION_VERSION (and web3.js) are raised, so say it loudly, not as one more failure.
+        if (isUnsupportedTransactionVersion(e)) this.log.error("ALERT: the node refused a transaction as newer than this build reads; this coin's task is stuck there until the keeper is updated", { task, mint: c.mint.toBase58(), maxSupported: MAX_SUPPORTED_TRANSACTION_VERSION });
         this.log.error("task failed for coin", { task, mint: c.mint.toBase58(), error: errorMessage(e) });
         await this.repo.recordRun({ task, mint: c.mint.toBase58(), status: "error", error: errorMessage(e), startedAt }).catch(() => {});
       }
@@ -1264,7 +1269,7 @@ export class Keeper {
       let last: { signature: string; slot: number } | null = null;
       for (const sg of chunk) {
         if (!sg.err) {
-          const t = await conn.getTransaction(sg.signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+          const t = await conn.getTransaction(sg.signature, { commitment: "confirmed", maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION });
           if (!t) break; // not served yet: stop here and pick it up next tick, never skip it
           const feePayer = feePayerOf(t);
           for (const e of parseVaultEvents(this.cfg.programId, t.meta?.logMessages ?? [])) {
@@ -1322,7 +1327,7 @@ export class Keeper {
           let last: { signature: string; slot: number } | null = null;
           for (const sg of chunk) {
             if (!sg.err) {
-              const t = await conn.getTransaction(sg.signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+              const t = await conn.getTransaction(sg.signature, { commitment: "confirmed", maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION });
               if (!t) break; // not served yet: pick it up next tick, never skip it
               rows.push(...parseTradeEvents(t, sg.signature, { mint: c.mint, pool, quoteMint }));
             }

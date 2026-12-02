@@ -36,6 +36,7 @@ import {
   DEFAULT_POOL_SLIPPAGE_BPS,
   FIXED_SUPPLY,
   HIGH_TRADE_SLIPPAGE_BPS,
+  MAX_SUPPORTED_TRANSACTION_VERSION,
   MAX_TRANSACTION_BYTES,
   MAX_TRADE_SLIPPAGE_BPS,
   MIN_TRADE_SLIPPAGE_BPS,
@@ -1041,7 +1042,7 @@ export async function fetchRecentTrades(connection: Connection, filter: ParseTra
   const trades: TradeRecord[] = [];
   for (const s of [...sigs].reverse()) {
     if (s.err) continue;
-    const tx = await connection.getTransaction(s.signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+    const tx = await connection.getTransaction(s.signature, { commitment: "confirmed", maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION });
     trades.push(...parseTradeEvents(tx, s.signature, filter));
   }
   return { trades, newest: sigs[0]?.signature ?? null };

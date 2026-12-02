@@ -12,7 +12,7 @@ import { hmac } from "@noble/hashes/hmac";
 import { sha256 } from "@noble/hashes/sha256";
 import { keccak_256 } from "@noble/hashes/sha3";
 import { type Connection, PublicKey } from "@solana/web3.js";
-import { DEV_MIN_LEAF_DIVISOR, MAX_DEV_LEAVES, MAX_EPOCH_BUCKET_BPS, MAX_REWARD_LEAVES, MAX_SNIPER_WINDOW_SLOTS, SAMPLES_PER_PERIOD } from "./constants.js";
+import { DEV_MIN_LEAF_DIVISOR, MAX_DEV_LEAVES, MAX_SUPPORTED_TRANSACTION_VERSION, MAX_EPOCH_BUCKET_BPS, MAX_REWARD_LEAVES, MAX_SNIPER_WINDOW_SLOTS, SAMPLES_PER_PERIOD } from "./constants.js";
 import { computeEarlyWeights, type CountedBuys } from "./early.js";
 import { epochFileVersion, type EpochFile, type EpochFileEarly, type EpochFileSample } from "./epoch-file.js";
 import { parseVaultEvents } from "./events.js";
@@ -348,7 +348,7 @@ function earlyBlockProblems(e: EpochFileEarly, newestSampleSlot: bigint | null):
 async function stallReleaseConfirmed(connection: Pick<Connection, "getTransaction">, programId: PublicKey, mint: string, signature: string): Promise<boolean> {
   let tx;
   try {
-    tx = await connection.getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+    tx = await connection.getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION });
   } catch {
     return false;
   }

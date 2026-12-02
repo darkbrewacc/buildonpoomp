@@ -47,6 +47,26 @@ export const CURVE_FEE_SUPPLY = 1_000_000_000_000_000n;
 export const LAMPORTS_PER_SOL = 1_000_000_000n;
 /** Largest serialized transaction a Solana node accepts. */
 export const MAX_TRANSACTION_BYTES = 1232;
+/**
+ * Newest transaction message version every reader asks a node for. A node
+ * refuses to serve a transaction newer than the version the caller names
+ * (JSON-RPC error -32015), and a reader that only moves its cursor past
+ * transactions it read then stops at that transaction for good. Mainnet
+ * carries version 1 transactions since late 2026; @solana/web3.js 1.99.0
+ * decodes legacy, 0 and 1. Raise this only together with a web3.js that
+ * decodes the next version, and keep `isUnsupportedTransactionVersion` wired
+ * to an alert so the next version is noticed the day it appears.
+ */
+export const MAX_SUPPORTED_TRANSACTION_VERSION = 1;
+/** JSON-RPC error code a node answers with when a transaction is newer than the version the caller asked for. */
+export const UNSUPPORTED_TRANSACTION_VERSION_RPC_CODE = -32015;
+/** True when `error` is a node refusing to serve a transaction because its version is newer than `MAX_SUPPORTED_TRANSACTION_VERSION`. */
+export function isUnsupportedTransactionVersion(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const e = error as { code?: unknown; message?: unknown };
+  if (e.code === UNSUPPORTED_TRANSACTION_VERSION_RPC_CODE) return true;
+  return typeof e.message === "string" && /Transaction version \(\d+\) is not supported by the requesting client/.test(e.message);
+}
 
 // ---- pump.fun coin text limits ------------------------------------------------
 // pump.fun's `create_v2` refuses longer values (its errors NameTooLong 6043,
