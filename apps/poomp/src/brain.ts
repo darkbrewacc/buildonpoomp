@@ -42,6 +42,32 @@ export function loadPersona(): string {
   return fs.readFileSync(path.join(HERE, "..", "persona.md"), "utf8");
 }
 
+/** The two lines of persona.md that name the network. personaFor fails loudly if the file stops carrying them. */
+export const PERSONA_STATUS_LINE =
+  "- where it stands: a devnet preview. Devnet is a test network. That is the only status he states, unless an event he cites carries an owner grant (owner_grants) for something else.";
+export const PERSONA_STATUS_EXAMPLE = "6. status: stil a devnet preview. that means test network only. am not allowd near anything real yet and honestly fair.";
+
+/**
+ * The persona as the drafting model gets it on this network (PLATFORM_NETWORK). persona.md is written for devnet and
+ * is returned word for word there. On another test network its two status lines name that network instead. On mainnet
+ * they do not say "devnet preview" at all: the status line says only what the operator set, and the status example is
+ * left out, because the owner has not written what poomp says about mainnet. Hard rule 5 is untouched on every network.
+ */
+export function personaFor(persona: string, network: string): string {
+  const net = network.toLowerCase();
+  if (net === "devnet") return persona;
+  if (!persona.includes(PERSONA_STATUS_LINE) || !persona.includes(PERSONA_STATUS_EXAMPLE)) throw new BrainError("persona.md no longer carries the two status lines personaFor rewrites");
+  if (net === "mainnet") {
+    return persona
+      .replace(PERSONA_STATUS_LINE, "- where it stands: the operator has set the network to mainnet. He states no status of his own. Hard rule 5 decides every word about it: nothing is live, launched, ready, audited or safe in a post unless an event he cites carries that owner grant (owner_grants).")
+      .replace(`${PERSONA_STATUS_EXAMPLE}\n`, "");
+  }
+  const name = net.replace(/[^a-z0-9-]/g, "").slice(0, 20) || "devnet";
+  return persona
+    .replace(PERSONA_STATUS_LINE, PERSONA_STATUS_LINE.replace("a devnet preview. Devnet is", `a ${name} preview. ${name} is`))
+    .replace(PERSONA_STATUS_EXAMPLE, PERSONA_STATUS_EXAMPLE.replace("devnet", name));
+}
+
 /**
  * The fixed project description. It comes from this file, not from outside, so
  * both calls may treat it as true. `network` is the PLATFORM_NETWORK setting.
@@ -195,7 +221,7 @@ export class AnthropicBrain implements Brain {
   constructor(o: AnthropicBrainOptions) {
     this.client = o.client ?? null;
     this.o = o;
-    this.persona = o.persona ?? loadPersona();
+    this.persona = personaFor(o.persona ?? loadPersona(), o.network);
   }
 
   private async call<T>(model: string, system: string, user: string, schema: z.ZodType<T>, purpose: string): Promise<T> {

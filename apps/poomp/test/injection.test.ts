@@ -5,7 +5,7 @@
 //     nothing it writes gets queued or posted, because code rejects it
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FACT_CHECK_SYSTEM, draftSystemPrompt, draftUserPrompt, factCheckUserPrompt, loadPersona } from "../src/brain.ts";
+import { FACT_CHECK_SYSTEM, PERSONA_STATUS_EXAMPLE, PERSONA_STATUS_LINE, draftSystemPrompt, draftUserPrompt, factCheckUserPrompt, loadPersona, personaFor } from "../src/brain.ts";
 import { handleMention } from "../src/mentions.ts";
 import { sanitizeText, wrapAsData } from "../src/sanitize.ts";
 import { tick } from "../src/scheduler.ts";
@@ -129,4 +129,29 @@ test("mentions are ignored whatever they say: no model call, no post, no draft",
     const out = handleMention({ id: "1", authorHandle: "someone", text });
     assert.equal(out.action, "ignored");
   }
+});
+
+test("the persona says \"devnet preview\" only while the network is devnet (W1)", () => {
+  const persona = loadPersona();
+  // the file still carries the two lines the rewrite depends on
+  assert.ok(persona.includes(PERSONA_STATUS_LINE));
+  assert.ok(persona.includes(PERSONA_STATUS_EXAMPLE));
+  assert.equal(personaFor(persona, "devnet"), persona);
+  assert.equal(personaFor(persona, "DEVNET"), persona);
+
+  const main = personaFor(persona, "mainnet");
+  assert.equal(/devnet preview/i.test(main), false);
+  assert.equal(/test network only/.test(main), false);
+  assert.match(main, /the operator has set the network to mainnet\. He states no status of his own\./);
+  // nothing else changed: the rules, and the one rule that decides what he may claim, are word for word the same
+  assert.equal(main.split("## hard rules")[1], persona.split("## hard rules")[1]);
+  assert.match(main, /5\. Never say something is live, launched, ready, public, on mainnet, audited/);
+  assert.equal(main.split("\n").length, persona.split("\n").length - 1, "only the status example is gone");
+
+  const local = personaFor(persona, "localnet");
+  assert.match(local, /where it stands: a localnet preview\. localnet is a test network\./);
+  assert.match(local, /6\. status: stil a localnet preview\./);
+  assert.equal(/devnet preview/.test(local), false);
+
+  assert.throws(() => personaFor("# poomp, with the status lines edited away", "mainnet"), /no longer carries/);
 });

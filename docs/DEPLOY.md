@@ -497,7 +497,7 @@ From the site wiring report (2026-11-28), still open:
 - [ ] Whether pump.fun fetches metadata and pictures from this site correctly. Needs mainnet.
 - [ ] An unknown but valid mint on `/coins/<mint>` answers 200 with the not-found content.
 - [ ] The board shows at most 200 coins and a coin page at most 100 events; no paging.
-- [ ] The landing page, FAQ and footer say "devnet preview" whatever the cluster.
+- [x] The landing page, FAQ and footer said "devnet preview" whatever the cluster. Done on the `claude/mainnet-prep-fixes` branch: the site's network words come from `apps/web/lib/network.ts`, explorer links included, and poomp's persona follows `PLATFORM_NETWORK` (`personaFor` in `apps/poomp/src/brain.ts`): word for word as written on devnet, the network's own name on another test network, and on mainnet no "devnet preview" and no status example. What poomp says about mainnet is the owner's to write; until then his status line there says only that the operator set the network, and hard rule 5 still needs an owner grant for every claim.
 - [ ] No Lighthouse run, screen reader pass or reduced-motion check on the new wallet and claim controls.
 
 From poomp: the "Not verified" list at the end of `apps/poomp/README.md` (no request has ever been made to X or Anthropic; the two workflows have never run).
