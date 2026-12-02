@@ -16,6 +16,7 @@
     "dev": "tsx src/main.ts",
     "ack-upstream": "tsx src/ack-upstream.ts",
     "crank": "tsx src/crank-main.ts",
+    "watch-rounds": "tsx src/watch-rounds.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsx --test test/*.test.ts",
     "test:e2e": "bash ../../scripts/test-keeper.sh",

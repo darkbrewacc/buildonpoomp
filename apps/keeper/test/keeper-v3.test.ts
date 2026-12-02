@@ -707,7 +707,7 @@ test("accruals present, stall release indexed: the next round plans from zero an
   const f2 = JSON.parse(file2.body);
   assert.deepEqual([f2.version, "resets" in f2, "early" in f2, epoch2.resetSignature ?? null], [3, false, false, null]);
   assert.deepEqual(f2.accrualsBefore, { [c2.alice]: "10000000" });
-  assert.deepEqual(Object.keys(f2).sort(), ["accrualsBefore", "asset", "bucket", "epoch", "epochId", "excludedOwners", "excludedReasons", "excludedTokenAccounts", "leaves", "lookback", "loyaltyBoostBps", "loyaltyLookbackSecs", "loyaltyMode", "merkleRoot", "milestoneIndex", "minEligibleBalance", "minLeaf", "mint", "offCurveAllowed", "periods", "programId", "quoteMint", "samples", "vault", "version", "weights", "window", "windowStartSlot"], "a plain round has these keys and no others");
+  assert.deepEqual(Object.keys(f2).sort(), ["accrualsAfter", "accrualsBefore", "asset", "bucket", "epoch", "epochId", "excludedOwners", "excludedReasons", "excludedTokenAccounts", "leaves", "lookback", "loyaltyBoostBps", "loyaltyLookbackSecs", "loyaltyMode", "merkleRoot", "milestoneIndex", "minEligibleBalance", "minLeaf", "mint", "offCurveAllowed", "periods", "previous", "programId", "quoteMint", "samples", "vault", "version", "weights", "window", "windowStartSlot"], "a plain round has these keys and no others");
 });
 
 test("rewards on a stall-rule coin first brings the event index up to now, so a release that just landed is seen before the round is planned", async () => {
@@ -1072,4 +1072,70 @@ test("SR-02: a pool authority with no account of its own is kept out of the roun
   // a wallet address needs no allowance, and one address cannot be both excluded and allowed
   assert.throws(() => loadConfig({ ...env, ALLOWED_OFFCURVE_HOLDERS: plain.alice }), /ordinary wallet address/);
   assert.throws(() => loadConfig({ ...env, ALLOWED_OFFCURVE_HOLDERS: derived.toBase58(), EXCLUDED_HOLDERS: derived.toBase58() }), /both/);
+});
+
+// ---- SR-04 / SR-16 / M2: the independent round watcher ---------------------------------------------
+test("the round watcher passes a round the keeper posted, and names a forged file, a missing file and a broken chain", async () => {
+  const { watchRounds, formatReport, loadWatchConfig } = await import("../src/watch-rounds.js");
+  const { encodeSampleFile, epochFileCommitment, fromHex, canonicalJson } = await import("@bop/sdk");
+  const conn = await cluster();
+  const { mint, alice, bob } = await rewardsCoin(conn, (r) => Object.assign(r, { nextEpoch: bn(0) }));
+  const repo = new MemRepo();
+  const keeper = new Keeper(loadConfig(env), fakeChain(conn), asRepo(repo), quiet);
+  await keeper.runTask("discover");
+  await keeper.runTask("rewards");
+  const [row, , , file] = repo.of("createPendingEpoch")[0] as Pending;
+  const f = JSON.parse(file.body);
+  assert.equal(f.epochId, "0");
+  assert.deepEqual([f.version, f.previous, f.accrualsAfter], [3, null, { [alice]: "30000000", [bob]: "20000000" }], "a coin's first round: nothing before it; a round pays at most half the bucket, so the other half stays owed");
+  // what the keeper's public routes would serve, and what the chain would hold once the round landed
+  const sample = encodeSampleFile(new Map([[alice, 600_000_000n], [bob, 400_000_000n]]));
+  const published = new Map<string, string>([[`/epoch-files/${mint.toBase58()}/0/0.json`, file.body]]);
+  const onChain = new Map<string, { commitment: Uint8Array; merkleRoot: Uint8Array }>([["0", { commitment: fromHex(row.commitment!), merkleRoot: fromHex(row.merkleRoot) }]]);
+  const deps = (over: Partial<Parameters<typeof watchRounds>[0]> = {}) => ({
+    programId: PROGRAM,
+    vaults: async () => [{ mint, nextEpoch: BigInt(onChain.size), nextDevEpoch: 0n, sniperWindowSlots: 0 }],
+    epoch: async (_m: PublicKey, asset: 0 | 1, id: bigint) => (asset === 0 ? onChain.get(id.toString()) ?? null : null),
+    fetchText: async (p: string) => published.get(p) ?? null,
+    fetchBytes: async () => sample,
+    ...over,
+  });
+  const clean = await watchRounds(deps());
+  assert.deepEqual([clean.coins, clean.roundsChecked, clean.findings, clean.notes], [1, 1, [], []]);
+  assert.deepEqual(formatReport(clean), ["1 coins, 1 rounds checked, 0 with problems"]);
+
+  // a round on chain that nobody published a file for: what a round posted with a stolen key looks like
+  onChain.set("1", { commitment: new Uint8Array(32).fill(7), merkleRoot: new Uint8Array(32).fill(8) });
+  const foreign = await watchRounds(deps());
+  assert.equal(foreign.roundsChecked, 2);
+  assert.deepEqual(foreign.findings.map((x) => [x.epochId, x.problems.length]), [["1", 1]]);
+  assert.match(formatReport(foreign)[1]!, /^ALERT \S+ fee round 1: this round is on chain and has no published file/);
+
+  // a published file that pays somebody the samples do not: it no longer hashes to the chain's commitment, and does not recompute
+  const forged = { ...f, leaves: f.leaves.map((l: { amount: string }, i: number) => (i === 0 ? { ...l, amount: "1" } : l)) };
+  published.set(`/epoch-files/${mint.toBase58()}/0/1.json`, canonicalJson(forged));
+  const bad = (await watchRounds(deps())).findings.find((x) => x.epochId === "1")!;
+  assert.ok(bad.problems.includes("the published file does not hash to the commitment the round carries on chain"));
+  assert.ok(bad.problems.includes("the leaves are not what the weights give"));
+
+  // a round 1 that is internally sound but claims accruals round 0 never closed with (SR-04's forgery)
+  const next = { ...f, epochId: "1", previous: { epochId: "0", commitment: row.commitment }, accrualsBefore: { [alice]: "5" } };
+  const nextText = canonicalJson(next);
+  published.set(`/epoch-files/${mint.toBase58()}/0/1.json`, nextText);
+  onChain.set("1", { commitment: epochFileCommitment(nextText), merkleRoot: fromHex(f.merkleRoot) });
+  const chained = (await watchRounds(deps())).findings.find((x) => x.epochId === "1")!;
+  assert.ok(chained.problems.some((p) => /^the opening accruals are not what round 0 closed with/.test(p)), chained.problems.join(" | "));
+
+  // the files being unreachable is a finding, never a quiet pass
+  const down = await watchRounds(deps({ fetchText: async () => { throw new Error("connection refused"); } }));
+  assert.equal(down.findings.length, 2);
+  assert.match(down.findings[0]!.problems[0]!, /could not be fetched: connection refused/);
+
+  // the watcher's own configuration: read-only, https, and never a key
+  const base = { WATCH_RPC_URL: "https://rpc.example", WATCH_FILES_URL: "https://files.example/", BOP_VAULT_PROGRAM_ID: PROGRAM.toBase58() };
+  assert.equal(loadWatchConfig(base).filesUrl, "https://files.example");
+  assert.equal(loadWatchConfig({ ...base, WATCH_RPC_URL: "http://127.0.0.1:8999" }).lookback, 8);
+  assert.throws(() => loadWatchConfig({ ...base, WATCH_RPC_URL: "http://rpc.example" }), /must be https/);
+  assert.throws(() => loadWatchConfig({ ...base, REWARDS_KEYPAIR: "[1,2,3]" }), /must never hold a key/);
+  assert.throws(() => loadWatchConfig({ ...base, WATCH_FILES_URL: "" }), /WATCH_FILES_URL is not set/);
 });

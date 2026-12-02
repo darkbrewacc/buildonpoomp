@@ -211,9 +211,9 @@ test("published epoch files: canonical bytes, and an epoch that recomputes from 
 
 // ---- version 2 (WP15): the early rule and the reset marker -------------------------------------------------
 /** A fee round of a coin, version 1 or 2, built the way the keeper builds one. */
-function buildRound(o: { counted?: Map<string, CountedBuys>; resets?: { kind: "stall_release"; signature: string }[]; version?: 1 | 2 | 3; accruals?: Record<string, bigint>; asset?: 0 | 1 } = {}) {
-  const programId = Keypair.generate().publicKey;
-  const mint = Keypair.generate().publicKey;
+function buildRound(o: { counted?: Map<string, CountedBuys>; resets?: { kind: "stall_release"; signature: string }[]; version?: 1 | 2 | 3; accruals?: Record<string, bigint>; asset?: 0 | 1; epochId?: string; previous?: { epochId: string; commitment: string } | null; programId?: PublicKey; mint?: PublicKey; bucket?: bigint } = {}) {
+  const programId = o.programId ?? Keypair.generate().publicKey;
+  const mint = o.mint ?? Keypair.generate().publicKey;
   const vault = Keypair.generate().publicKey;
   const epoch = Keypair.generate().publicKey;
   const seed = new Uint8Array(32).fill(4);
@@ -229,7 +229,9 @@ function buildRound(o: { counted?: Map<string, CountedBuys>; resets?: { kind: "s
   lines.sort((x, y) => (x.wallet < y.wallet ? -1 : 1));
   const plain = new Map(lines.map((l) => [l.wallet, BigInt(l.weight)]));
   const accruals = new Map(Object.entries(o.accruals ?? {}));
-  const leaves = o.asset === 1 ? planDevShares(5_000n, plain).leaves : planEpoch({ bucket: 1_000_000n, balances: plain, accruals, minLeaf: 10n }).leaves;
+  const bucket = o.bucket ?? 1_000_000n;
+  const feePlan = planEpoch({ bucket, balances: plain, accruals, minLeaf: 10n });
+  const leaves = o.asset === 1 ? planDevShares(5_000n, plain).leaves : feePlan.leaves;
   const tree = buildRewardTree(epoch, leaves.map((l) => ({ index: l.index, holder: new PublicKey(l.holder), amount: l.amount })));
   const lastSlot = samples[1]!.slot;
   const file: EpochFile = {
@@ -238,14 +240,14 @@ function buildRound(o: { counted?: Map<string, CountedBuys>; resets?: { kind: "s
     mint: mint.toBase58(),
     vault: vault.toBase58(),
     epoch: epoch.toBase58(),
-    epochId: "3",
+    epochId: o.epochId ?? "3",
     asset: o.asset ?? 0,
     quoteMint: "So11111111111111111111111111111111111111112",
     loyaltyMode: 1,
     loyaltyBoostBps: boost,
     loyaltyLookbackSecs: "86400",
     minEligibleBalance: "50",
-    bucket: o.asset === 1 ? "5000" : "1000000",
+    bucket: o.asset === 1 ? "5000" : bucket.toString(),
     minLeaf: o.asset === 1 ? planDevShares(5_000n, plain).minLeaf.toString() : "10",
     milestoneIndex: o.asset === 1 ? 1 : null,
     windowStartSlot: o.asset === 1 ? "100000" : null,
@@ -261,9 +263,17 @@ function buildRound(o: { counted?: Map<string, CountedBuys>; resets?: { kind: "s
     merkleRoot: toHex(tree.root),
     ...(o.counted ? { early: { windowSlots: 10, createdSlot: "40", createdSlotSource: "curve" as const, lastSlot, tradesThroughSlot: lastSlot } } : {}),
     ...(o.resets ? { resets: o.resets } : {}),
+    ...(o.version === 3
+      ? {
+          excludedReasons: {},
+          offCurveAllowed: [],
+          accrualsAfter: o.asset === 1 ? {} : Object.fromEntries([...feePlan.accrualsAfter].map(([k, v]) => [k, v.toString()])),
+          previous: o.previous === undefined ? null : o.previous,
+        }
+      : {}),
   };
   const fetchSample = async (s: { id: string }) => bodies[Number(s.id.split("-")[1])]!;
-  return { file, text: canonicalJson(file), fetchSample, programId, mint, tree, balances };
+  return { file, text: canonicalJson(file), fetchSample, programId, mint, tree, balances, feePlan };
 }
 
 test("verifyEpochFile version 2: a round on a coin with the early rule recomputes from its countable figures", async () => {
@@ -446,20 +456,23 @@ test("SR-02: an off-curve owner is never a holder, in a file of any version, unl
   assert.deepEqual([...DEFAULT_EXCLUDED_OWNERS], KNOWN_VENUE_OWNERS.map((v) => v.address));
 
   const v1 = buildRound();
-  const change = async (f: (x: EpochFile) => void, opts: Partial<Parameters<typeof verifyEpochFile>[1]> = {}) => {
-    const x = JSON.parse(v1.text) as EpochFile;
+  const v3 = buildRound({ version: 3, epochId: "0" });
+  const changeOf = (base: typeof v1) => async (f: (x: EpochFile) => void, opts: Partial<Parameters<typeof verifyEpochFile>[1]> = {}) => {
+    const x = JSON.parse(base.text) as EpochFile;
     f(x);
-    return (await verifyEpochFile(canonicalJson(x), { fetchSample: v1.fetchSample, ...opts })).problems;
+    return (await verifyEpochFile(canonicalJson(x), { fetchSample: base.fetchSample, ...opts })).problems;
   };
+  const change = changeOf(v3);
+  assert.deepEqual(await changeOf(v1)((x) => (x.leaves[0]!.holder = pda)).then((p) => p.filter((x) => /off the ed25519 curve/.test(x))), [`leaf 0: ${pda} is off the ed25519 curve, so no key can spend what it is paid`], "a version 1 file is held to the same test");
+  assert.deepEqual(await changeOf(v1)((x) => (x.offCurveAllowed = [])), ["a version 1 file carries version 3 fields"]);
   const offCurve = (p: string[]) => p.filter((x) => /off the ed25519 curve/.test(x));
   // a leaf that pays a derived address is named, whatever else is wrong with the file
   assert.deepEqual(offCurve(await change((x) => (x.leaves[0]!.holder = pda))), [`leaf 0: ${pda} is off the ed25519 curve, so no key can spend what it is paid`]);
-  // version 3 is version 1 or 2 plus two required fields
-  const toV3 = (x: EpochFile) => Object.assign(x, { version: 3, excludedReasons: {}, offCurveAllowed: [] });
+  // version 3 says who was kept out and why
+  const toV3 = (_x: EpochFile) => {};
   assert.deepEqual(await change(toV3), []);
   assert.deepEqual(await change((x) => { toV3(x); delete x.offCurveAllowed; }), ["a version 3 file has no list of allowed off-curve owners"]);
   assert.deepEqual(await change((x) => { toV3(x); delete x.excludedReasons; }), ["a version 3 file does not say why its excluded owners are excluded"]);
-  assert.deepEqual(await change((x) => (x.offCurveAllowed = [])), ["a version 1 file carries version 3 fields"]);
   const other = Keypair.generate().publicKey.toBase58();
   assert.deepEqual(await change((x) => { toV3(x); x.excludedOwners = [other]; }), [`excluded owner ${other} has no reason this build knows`]);
   assert.deepEqual(await change((x) => { toV3(x); x.excludedOwners = [other]; x.excludedReasons = { [other]: "because" }; }), [`excluded owner ${other} has no reason this build knows`]);
@@ -471,4 +484,80 @@ test("SR-02: an off-curve owner is never a holder, in a file of any version, unl
   assert.deepEqual(await change((x) => { toV3(x); x.offCurveAllowed = [pda]; }, { offCurveAllowed: new Set() }), [`the file counts the off-curve owner ${pda} as a holder and the caller did not allow it`]);
   assert.deepEqual(await change((x) => { toV3(x); x.offCurveAllowed = [pda]; }, { offCurveAllowed: new Set([pda]) }), []);
   assert.deepEqual(offCurve(await change((x) => { toV3(x); x.offCurveAllowed = [pda]; x.leaves[0]!.holder = pda; })), [], "an allowed owner's leaf is not reported as unspendable");
+});
+
+// ---- SR-04: rounds form a chain ---------------------------------------------------------------------
+test("SR-04: a round's opening accruals must be what the round before it closed with", async () => {
+  const programId = Keypair.generate().publicKey;
+  const mint = Keypair.generate().publicKey;
+  // round 0: a small bucket, so most wallets are owed less than a leaf and close with accruals
+  const r0 = buildRound({ version: 3, epochId: "0", programId, mint, bucket: 60n });
+  assert.ok(r0.feePlan.accrualsAfter.size > 0, "round 0 leaves something owed");
+  assert.deepEqual(await verifyEpochFile(r0.text, { fetchSample: r0.fetchSample }), { ok: true, problems: [] });
+  const ref = { epochId: "0", commitment: toHex(epochFileCommitment(r0.text)) };
+  const closed = Object.fromEntries([...r0.feePlan.accrualsAfter]);
+  const files = new Map([[ref.commitment, r0.text]]);
+  const previous = { fetchFile: async (p: { commitment: string }) => files.get(p.commitment) ?? null, onChainCommitment: async () => epochFileCommitment(r0.text) };
+
+  // the honest round 1 starts from exactly what round 0 closed with
+  const r1 = buildRound({ version: 3, epochId: "1", programId, mint, accruals: closed, previous: ref });
+  assert.deepEqual(await verifyEpochFile(r1.text, { fetchSample: r1.fetchSample, previous }), { ok: true, problems: [] });
+  // without a way to fetch round 0 the file still checks against itself, and the result says what was left out
+  const alone = await verifyEpochFile(r1.text, { fetchSample: r1.fetchSample });
+  assert.equal(alone.ok, true);
+  assert.deepEqual(alone.notChecked, ["the opening accruals were not checked against the previous round's file: no way to fetch it was given"]);
+  const noChain = await verifyEpochFile(r1.text, { fetchSample: r1.fetchSample, previous: { fetchFile: previous.fetchFile } });
+  assert.deepEqual([noChain.ok, noChain.notChecked], [true, ["round 0's file was not tied to the chain: no on-chain commitment was given"]]);
+
+  // a round that states opening accruals round 0 never closed with is refused, though it is consistent with itself
+  const inflated = buildRound({ version: 3, epochId: "1", programId, mint, accruals: { ...closed, [D]: 900_000n }, previous: ref });
+  assert.deepEqual(await verifyEpochFile(inflated.text, { fetchSample: inflated.fetchSample }).then((r) => r.problems), [], "self-consistent: this is why the chain is needed");
+  assert.deepEqual((await verifyEpochFile(inflated.text, { fetchSample: inflated.fetchSample, previous })).problems, [`the opening accruals are not what round 0 closed with (1 wallets differ, first ${D})`]);
+  // dropping what somebody was owed is refused the same way
+  const dropped = buildRound({ version: 3, epochId: "1", programId, mint, accruals: {}, previous: ref });
+  assert.match((await verifyEpochFile(dropped.text, { fetchSample: dropped.fetchSample, previous })).problems.join("|"), /^the opening accruals are not what round 0 closed with \(\d+ wallets differ/);
+
+  // the previous file must be the one named, and the one the chain carries
+  assert.deepEqual((await verifyEpochFile(r1.text, { fetchSample: r1.fetchSample, previous: { fetchFile: async () => null } })).problems, ["the previous round's file (round 0) could not be fetched, so the opening accruals are unproven"]);
+  assert.deepEqual((await verifyEpochFile(r1.text, { fetchSample: r1.fetchSample, previous: { fetchFile: async () => inflated.text } })).problems, ["the previous round's file does not hash to the commitment this file names"]);
+  assert.deepEqual((await verifyEpochFile(r1.text, { fetchSample: r1.fetchSample, previous: { ...previous, onChainCommitment: async () => new Uint8Array(32).fill(9) } })).problems, ["round 0 on chain does not carry the commitment this file names for it"]);
+  const gone = await verifyEpochFile(r1.text, { fetchSample: r1.fetchSample, previous: { ...previous, onChainCommitment: async () => null } });
+  assert.deepEqual([gone.ok, gone.notChecked], [true, ["round 0's epoch account could not be read, so its file was not tied to the chain"]]);
+  // a file of another coin cannot stand in as the previous round
+  const elsewhere = buildRound({ version: 3, epochId: "0", bucket: 60n });
+  const wrongRef = { epochId: "0", commitment: toHex(epochFileCommitment(elsewhere.text)) };
+  const r1wrong = buildRound({ version: 3, epochId: "1", programId, mint, accruals: Object.fromEntries([...elsewhere.feePlan.accrualsAfter]), previous: wrongRef });
+  assert.deepEqual((await verifyEpochFile(r1wrong.text, { fetchSample: r1wrong.fetchSample, previous: { fetchFile: async () => elsewhere.text } })).problems, ["the previous round's file is not the fee round of this coin that this file names"]);
+  // an older file has no closing accruals to chain to
+  const old = buildRound({ programId, mint, epochId: "0" });
+  const r1old = buildRound({ version: 3, epochId: "1", programId, mint, previous: { epochId: "0", commitment: toHex(epochFileCommitment(old.text)) } });
+  assert.deepEqual((await verifyEpochFile(r1old.text, { fetchSample: r1old.fetchSample, previous: { fetchFile: async () => old.text } })).problems, ["the previous round's file states no closing accruals, so this round cannot be chained to it"]);
+
+  // the shape of the chain: ids count up one by one, and only round 0 has nothing before it
+  const change = async (base: ReturnType<typeof buildRound>, f: (x: EpochFile) => void) => {
+    const x = JSON.parse(base.text) as EpochFile;
+    f(x);
+    return (await verifyEpochFile(canonicalJson(x), { fetchSample: base.fetchSample, previous })).problems;
+  };
+  assert.deepEqual(await change(r1, (x) => (x.previous = null)), ["round 1 names no previous round, and only a coin's first round has none"]);
+  assert.deepEqual(await change(r1, (x) => (x.previous = { epochId: "5", commitment: ref.commitment })), ["round 1 names round 5 as the one before it"]);
+  assert.deepEqual(await change(r1, (x) => delete x.previous), ["a version 3 file does not say which round came before it"]);
+  assert.deepEqual(await change(r1, (x) => (x.previous = { epochId: "0", commitment: "xyz" })), ["a version 3 file does not say which round came before it"]);
+  assert.deepEqual(await change(r1, (x) => delete x.accrualsAfter), ["a version 3 fee file does not state its closing accruals"]);
+  const first = Object.keys(r1.file.accrualsAfter!)[0] ?? A;
+  assert.match((await change(r1, (x) => (x.accrualsAfter = { ...x.accrualsAfter, [first]: "999999" }))).join("|"), /^the closing accruals are not what the round leaves owed \(1 wallets differ/);
+  assert.deepEqual(await change(buildRound({ version: 3, epochId: "0", accruals: { [A]: 5n } }), () => {}), ["a coin's first round starts from no accruals"]);
+  assert.deepEqual(await change(buildRound(), (x) => (x.accrualsAfter = {})), ["a version 1 file carries version 3 fields"]);
+
+  // the plan's own start from nothing: closing accruals of weighted wallets above the bucket (the plan discards them)
+  const tiny = buildRound({ version: 3, epochId: "1", programId, mint, accruals: {}, previous: ref, bucket: 20n });
+  let owed = 0n;
+  for (const [w, a] of r0.feePlan.accrualsAfter) if (tiny.file.weights.some((l) => l.wallet === w)) owed += a;
+  assert.ok(owed > 20n, "what round 0 left owed is more than this bucket holds");
+  assert.deepEqual((await verifyEpochFile(tiny.text, { fetchSample: tiny.fetchSample, previous })).problems, []);
+
+  // a dev-token round stands outside the chain
+  const dev = buildRound({ version: 3, asset: 1 });
+  assert.deepEqual(await verifyEpochFile(dev.text, { fetchSample: dev.fetchSample, previous }), { ok: true, problems: [] });
+  assert.deepEqual(await change(dev, (x) => (x.previous = ref)), ["a dev-token round carries no accruals and follows no round"]);
 });

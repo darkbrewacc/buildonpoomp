@@ -15,7 +15,7 @@ import { type Connection, PublicKey } from "@solana/web3.js";
 import { DEV_MIN_LEAF_DIVISOR, MAX_DEV_LEAVES, MAX_SUPPORTED_TRANSACTION_VERSION, MAX_EPOCH_BUCKET_BPS, MAX_REWARD_LEAVES, MAX_SNIPER_WINDOW_SLOTS, SAMPLES_PER_PERIOD } from "./constants.js";
 import { computeEarlyWeights, type CountedBuys } from "./early.js";
 import { OWNER_EXCLUSION_REASONS, isOnCurveAddress } from "./holders.js";
-import { epochFileVersion, type EpochFile, type EpochFileEarly, type EpochFileSample } from "./epoch-file.js";
+import { epochFileVersion, type EpochFilePrevious, type EpochFile, type EpochFileEarly, type EpochFileSample } from "./epoch-file.js";
 import { parseVaultEvents } from "./events.js";
 import { buildRewardTree, fromHex, nodeHash, toHex } from "./merkle.js";
 
@@ -337,6 +337,28 @@ export interface VerifyEpochFileOptions {
    * and nothing else: an off-curve owner outside it is always a problem.
    */
   offCurveAllowed?: ReadonlySet<string>;
+  /**
+   * SR-04: the chain of rounds. A version 3 fee file names the round before
+   * it (`previous`). With this option the previous file is fetched and the
+   * round is refused unless its opening accruals are exactly what the
+   * previous one closed with. The only two exceptions are the ones the file
+   * can prove: a stall release (its `resets` marker, confirmed on chain) and
+   * closing accruals of wallets with a weight that add up to more than the
+   * bucket (the plan itself then starts from nothing).
+   *
+   * `fetchFile` returns the text of that file, or null when it cannot be
+   * had. `onChainCommitment` returns the commitment the previous epoch
+   * account carries, or null when the account is gone (closed after expiry):
+   * give it whenever you can, since without it the previous file is only as
+   * good as the place it was fetched from.
+   *
+   * Without this option a file is checked against itself only, and the
+   * result says so in `notChecked`.
+   */
+  previous?: {
+    fetchFile: (ref: EpochFilePrevious, file: Pick<EpochFile, "mint" | "programId">) => Promise<string | null>;
+    onChainCommitment?: (epochId: bigint) => Promise<Uint8Array | null>;
+  };
 }
 
 const isCount = (v: unknown): v is string => typeof v === "string" && /^(0|[1-9]\d{0,38})$/.test(v);
@@ -386,7 +408,8 @@ async function stallReleaseConfirmed(connection: Pick<Connection, "getTransactio
  * It cannot check that a sample's balances are what the chain held at that
  * slot: that needs an archive node.
  */
-export async function verifyEpochFile(text: string, opts: VerifyEpochFileOptions): Promise<{ ok: boolean; problems: string[] }> {
+export async function verifyEpochFile(text: string, opts: VerifyEpochFileOptions): Promise<{ ok: boolean; problems: string[]; notChecked?: string[] }> {
+  const notChecked: string[] = [];
   const problems: string[] = [];
   let f: EpochFile;
   try {
@@ -515,13 +538,74 @@ export async function verifyEpochFile(text: string, opts: VerifyEpochFileOptions
     }
   }
   let leaves: PlannedLeaf[];
+  const sameAmounts = (a: ReadonlyMap<string, bigint>, b: ReadonlyMap<string, bigint>): string[] => [...new Set([...a.keys(), ...b.keys()])].filter((w) => (a.get(w) ?? 0n) !== (b.get(w) ?? 0n)).sort();
+  const amounts = (r: Record<string, string>): Map<string, bigint> => new Map(Object.entries(r).map(([w, a]) => [w, BigInt(a)] as [string, bigint]).filter(([, a]) => a > 0n));
+  const isAmountRecord = (r: unknown): r is Record<string, string> => !!r && typeof r === "object" && !Array.isArray(r) && Object.values(r).every(isCount);
+  const before = amounts(f.accrualsBefore);
   if (f.asset === 1) leaves = planDevShares(BigInt(f.bucket), plain).leaves;
-  else leaves = planEpoch({ bucket: BigInt(f.bucket), balances: plain, accruals: new Map(Object.entries(f.accrualsBefore).map(([w, a]) => [w, BigInt(a)])), minLeaf: BigInt(f.minLeaf) }).leaves;
+  else {
+    const plan = planEpoch({ bucket: BigInt(f.bucket), balances: plain, accruals: before, minLeaf: BigInt(f.minLeaf) });
+    leaves = plan.leaves;
+    // SR-04: what the round closes with is part of the file, so the next round can be held to it
+    if (version === 3) {
+      if (!isAmountRecord(f.accrualsAfter)) problems.push("a version 3 fee file does not state its closing accruals");
+      else {
+        const off = sameAmounts(amounts(f.accrualsAfter), plan.accrualsAfter);
+        if (off.length > 0) problems.push(`the closing accruals are not what the round leaves owed (${off.length} wallets differ, first ${off[0]})`);
+      }
+    }
+  }
+  if (version < 3 && (f.accrualsAfter !== undefined || f.previous !== undefined)) problems.push(`a version ${version} file carries version 3 fields`);
+  if (version === 3) {
+    const prev = f.previous;
+    const wellFormed = prev === null || (!!prev && typeof prev === "object" && isCount(prev.epochId) && typeof prev.commitment === "string" && /^[0-9a-f]{64}$/.test(prev.commitment));
+    if (prev === undefined || !wellFormed) problems.push("a version 3 file does not say which round came before it");
+    else if (f.asset === 1) {
+      if (prev !== null || (f.accrualsAfter !== undefined && Object.keys(f.accrualsAfter).length > 0)) problems.push("a dev-token round carries no accruals and follows no round");
+    } else if (!isCount(f.epochId)) problems.push("the epoch id is not a number");
+    else if (prev === null) {
+      // fee epoch ids count up from 0 on chain, one per posted round: only round 0 has nothing before it
+      if (BigInt(f.epochId) !== 0n) problems.push(`round ${f.epochId} names no previous round, and only a coin's first round has none`);
+      else if (before.size > 0) problems.push("a coin's first round starts from no accruals");
+    } else if (BigInt(prev.epochId) + 1n !== BigInt(f.epochId)) problems.push(`round ${f.epochId} names round ${prev.epochId} as the one before it`);
+    else if (!opts.previous) notChecked.push("the opening accruals were not checked against the previous round's file: no way to fetch it was given");
+    else {
+      const prevText = await opts.previous.fetchFile(prev, f).catch(() => null);
+      if (prevText === null) problems.push(`the previous round's file (round ${prev.epochId}) could not be fetched, so the opening accruals are unproven`);
+      else if (toHex(epochFileCommitment(prevText)) !== prev.commitment) problems.push(`the previous round's file does not hash to the commitment this file names`);
+      else {
+        if (opts.previous.onChainCommitment) {
+          const onChainPrev = await opts.previous.onChainCommitment(BigInt(prev.epochId)).catch(() => null);
+          if (onChainPrev === null) notChecked.push(`round ${prev.epochId}'s epoch account could not be read, so its file was not tied to the chain`);
+          else if (toHex(onChainPrev) !== prev.commitment) problems.push(`round ${prev.epochId} on chain does not carry the commitment this file names for it`);
+        } else notChecked.push(`round ${prev.epochId}'s file was not tied to the chain: no on-chain commitment was given`);
+        let p: EpochFile | null = null;
+        try {
+          p = JSON.parse(prevText) as EpochFile;
+        } catch {
+          p = null;
+        }
+        if (!p || epochFileVersion(p) !== 3 || !isAmountRecord(p.accrualsAfter)) problems.push(`the previous round's file states no closing accruals, so this round cannot be chained to it`);
+        else if (p.mint !== f.mint || p.programId !== f.programId || p.asset !== 0 || p.epochId !== prev.epochId) problems.push("the previous round's file is not the fee round of this coin that this file names");
+        else {
+          const closed = amounts(p.accrualsAfter);
+          const off = sameAmounts(before, closed);
+          if (off.length > 0) {
+            // the two starts from nothing a file can prove
+            let owedToWeighted = 0n;
+            for (const [w, a] of closed) if ((plain.get(w) ?? 0n) > 0n) owedToWeighted += a;
+            const fromNothing = before.size === 0 && (resets.length > 0 || owedToWeighted > BigInt(f.bucket));
+            if (!fromNothing) problems.push(`the opening accruals are not what round ${prev.epochId} closed with (${off.length} wallets differ, first ${off[0]})`);
+          } else if (resets.length > 0 && before.size > 0) problems.push("a round that follows a stall release starts from no accruals");
+        }
+      }
+    }
+  }
   if (leaves.length !== f.leaves.length || leaves.some((l, i) => l.holder !== f.leaves[i]!.holder || l.amount.toString() !== f.leaves[i]!.amount || f.leaves[i]!.index !== i)) problems.push("the leaves are not what the weights give");
   for (const l of f.leaves) if (typeof l.holder === "string" && notAWallet(l.holder)) problems.push(`leaf ${l.index}: ${l.holder} is off the ed25519 curve, so no key can spend what it is paid`);
   if (f.leaves.length > 0) {
     const tree = buildRewardTree(new PublicKey(f.epoch), f.leaves.map((l) => ({ index: l.index, holder: new PublicKey(l.holder), amount: BigInt(l.amount) })));
     if (toHex(tree.root) !== f.merkleRoot) problems.push("the merkle root is not the root of the listed leaves");
   }
-  return { ok: problems.length === 0, problems };
+  return { ok: problems.length === 0, problems, ...(notChecked.length > 0 ? { notChecked } : {}) };
 }

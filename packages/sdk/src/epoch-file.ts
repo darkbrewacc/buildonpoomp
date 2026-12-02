@@ -85,7 +85,8 @@ export interface EpochFileWeight {
  * One reward round's published inputs. Version 1 is version 2 of the
  * program's build; version 2 adds the early rule and the reset marker;
  * version 3 is what every round is written as from 2026-12 on: version 2's
- * fields, plus who was kept out and why (SR-02).
+ * fields, plus who was kept out and why (SR-02), what the round closed with
+ * and which round came before it (SR-04).
  */
 export interface EpochFile {
   /** 3 for every file this build writes. 1 and 2 are still read: 1 a coin with no early rule, 2 a coin with one or a round after a stall release. */
@@ -139,6 +140,27 @@ export interface EpochFile {
    * person to judge. Required in version 3.
    */
   offCurveAllowed?: string[];
+  /**
+   * Version 3 (SR-04): what each wallet is still owed AFTER this round, which
+   * is what the next round must start from. Wallets at zero are left out.
+   * Always empty on a dev-token round. Required in version 3.
+   */
+  accrualsAfter?: Record<string, string>;
+  /**
+   * Version 3 (SR-04): the fee round before this one, by epoch id and by the
+   * keccak hash of its file (the commitment its epoch account carries). Null
+   * on a coin's first fee round and on every dev-token round. With it the
+   * rounds of a coin form a chain: a round cannot state opening accruals
+   * that the round before did not close with. Required in version 3.
+   */
+  previous?: EpochFilePrevious | null;
+}
+
+/** A pointer from one fee round to the one before it. */
+export interface EpochFilePrevious {
+  epochId: string;
+  /** Hex keccak-256 of the previous file's bytes. */
+  commitment: string;
 }
 
 /** Every version this build writes and reads. */

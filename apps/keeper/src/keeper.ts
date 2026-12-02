@@ -109,6 +109,7 @@ import {
   type EpochAsset,
   type EpochFile,
   type EpochFileEarly,
+  type EpochFilePrevious,
   type OwnerExclusionReason,
   type EpochFilePeriod,
   type EpochFileSample,
@@ -954,7 +955,7 @@ export class Keeper {
   }
 
   /** Builds the published file of an epoch and the claim rows for its leaves. */
-  private buildEpoch(c: Coin, asset: EpochAsset, epochId: bigint, o: { bucket: bigint; minLeaf: bigint; leaves: PlannedLeaf[]; weights: Map<string, RoundWeight>; window: SampleRow[]; lookback: SampleRow[]; periods: SamplePeriodRow[]; accrualsBefore: ReadonlyMap<string, bigint>; excluded: ReadonlyMap<string, OwnerExclusionReason>; excludedTokenAccounts: string[]; milestoneIndex: number | null; windowStartSlot: bigint | null; early?: EpochFileEarly | null; resets?: readonly string[] }) {
+  private buildEpoch(c: Coin, asset: EpochAsset, epochId: bigint, o: { bucket: bigint; minLeaf: bigint; leaves: PlannedLeaf[]; weights: Map<string, RoundWeight>; window: SampleRow[]; lookback: SampleRow[]; periods: SamplePeriodRow[]; accrualsBefore: ReadonlyMap<string, bigint>; accrualsAfter?: ReadonlyMap<string, bigint>; previous?: EpochFilePrevious | null; excluded: ReadonlyMap<string, OwnerExclusionReason>; excludedTokenAccounts: string[]; milestoneIndex: number | null; windowStartSlot: bigint | null; early?: EpochFileEarly | null; resets?: readonly string[] }) {
     const v = c.vault;
     const key = c.mint.toBase58();
     const epoch = epochAddress(this.cfg.programId, c.mint, epochId, asset);
@@ -986,6 +987,10 @@ export class Keeper {
       excludedOwners,
       excludedReasons: Object.fromEntries(excludedOwners.map((w) => [w, o.excluded.get(w)!])),
       offCurveAllowed,
+      // SR-04: what the round closes with and which round came before it, so a later round cannot start from
+      // accruals nobody was ever owed. A dev-token round carries neither.
+      accrualsAfter: Object.fromEntries([...(o.accrualsAfter ?? new Map<string, bigint>())].filter(([, a]) => a > 0n).map(([w, a]) => [w, a.toString()])),
+      previous: asset === 0 ? o.previous ?? null : null,
       excludedTokenAccounts: o.excludedTokenAccounts,
       samples: all.map((s) => this.fileSample(key, s)),
       window: o.window.map((s) => s.id),
@@ -1084,7 +1089,12 @@ export class Keeper {
           if (plan.accrualsReset) this.log.warn("stored accruals exceeded the holder bucket and were discarded", { mint: key });
           if (plan.leaves.length === 0 || plan.total < minLeaf) this.log.debug("no holder is owed a payable amount yet", { mint: key, holders: plain.size, bucket: v.rewardsAmount });
           else {
-            const built = this.buildEpoch(c, 0, epochId, { bucket: v.rewardsAmount, minLeaf, leaves: plan.leaves, weights: input.weights, window: input.window, lookback: input.lookback, periods, accrualsBefore: plan.accrualsReset ? new Map() : accruals, excluded: input.excluded, excludedTokenAccounts: input.excludedTokenAccounts, milestoneIndex: null, windowStartSlot: null, early: input.early, resets });
+            // SR-04: name the round before this one by the hash of its file. A round that never landed has no
+            // file here (abandoning deletes it), so a missing one means a round this keeper did not post.
+            const prevFile = epochId > 0n ? await this.repo.getEpochFile(key, 0, epochId - 1n) : null;
+            if (epochId > 0n && !prevFile) this.log.error("ALERT: this keeper holds no file for the fee round before the one it is about to post; the new file names no previous round and will not verify as part of the chain until a person has looked", { mint: key, epochId, missing: epochId - 1n });
+            const previous = prevFile ? { epochId: (epochId - 1n).toString(), commitment: prevFile.commitment } : null;
+            const built = this.buildEpoch(c, 0, epochId, { bucket: v.rewardsAmount, minLeaf, leaves: plan.leaves, weights: input.weights, window: input.window, lookback: input.lookback, periods, accrualsAfter: plan.accrualsAfter, previous, accrualsBefore: plan.accrualsReset ? new Map() : accruals, excluded: input.excluded, excludedTokenAccounts: input.excludedTokenAccounts, milestoneIndex: null, windowStartSlot: null, early: input.early, resets });
             const root = toHex(built.tree.root);
             const detail = { epochId, leaves: plan.leaves.length, totalAmount: plan.total, holders: plain.size, weighting: v.loyaltyMode, samples: input.window.length, forfeited: plan.forfeited, root, commitment: toHex(built.commitment), ...(resets.length > 0 ? { resets } : {}), ...(input.early ? { earlyWindowSlots: input.early.windowSlots } : {}) };
             // written before sending: if the process dies mid-send, the next run finds this row and checks the chain
