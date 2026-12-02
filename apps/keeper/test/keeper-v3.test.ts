@@ -1139,3 +1139,77 @@ test("the round watcher passes a round the keeper posted, and names a forged fil
   assert.throws(() => loadWatchConfig({ ...base, REWARDS_KEYPAIR: "[1,2,3]" }), /must never hold a key/);
   assert.throws(() => loadWatchConfig({ ...base, WATCH_FILES_URL: "" }), /WATCH_FILES_URL is not set/);
 });
+
+// ---- SR-06: cheap address spam cannot hold the loop -------------------------------------------------
+test("SR-06: the event index reads a bounded number of transactions per pass, and a round waits for an index that has not caught up", async () => {
+  const conn = await cluster();
+  const { mint } = await rewardsCoin(conn, (r) => Object.assign(r, { rewardsStallSecs: 30 * 86_400 }));
+  const vault = vaultPda(PROGRAM, mint).toBase58();
+  // 60 transactions that name the vault and carry no event of ours: what 0.0003 SOL of spam looks like
+  const spam = Array.from({ length: 60 }, (_x, i) => ({ signature: `spam-${String(i).padStart(2, "0")}`, slot: 100 + i, err: null, blockTime: NOW }));
+  conn.signatures.set(vault, spam);
+  const read: string[] = [];
+  for (const s of spam) conn.transactions.set(s.signature, { slot: s.slot, blockTime: NOW, meta: { logMessages: [] }, transaction: { message: { staticAccountKeys: [k()] } } });
+  const realGet = conn.getTransaction.bind(conn);
+  conn.getTransaction = async (signature: string) => {
+    read.push(signature);
+    return realGet(signature);
+  };
+  const repo = new MemRepo();
+  const chain = fakeChain(conn);
+  const keeper = new Keeper(loadConfig({ ...env, MAX_INDEX_TX_PER_TICK: "25" }), chain, asRepo(repo), quiet);
+  await keeper.runTask("discover");
+  await keeper.runTask("index");
+  assert.deepEqual(read, spam.slice(0, 25).map((s) => s.signature), "one pass reads the 25 oldest and stops");
+  // the rewards task brings a stall-rule coin's index up to now first; with a backlog left it posts nothing rather than plan from a stale index
+  read.length = 0;
+  assert.equal(await keeper.runTask("rewards"), true);
+  assert.equal(read.length, 25);
+  assert.deepEqual([labels(chain), repo.of("createPendingEpoch").length], [[], 0], "no round while the index is behind");
+  // with room for the whole history the same coin gets its round
+  const keeper2 = new Keeper(loadConfig(env), fakeChain(conn), asRepo(new MemRepo()), quiet);
+  await keeper2.runTask("discover");
+  const repo3 = new MemRepo();
+  const chain3 = fakeChain(conn);
+  const keeper3 = new Keeper(loadConfig(env), chain3, asRepo(repo3), quiet);
+  await keeper3.runTask("discover");
+  await keeper3.runTask("rewards");
+  assert.deepEqual(labels(chain3), ["post_rewards_epoch"]);
+});
+
+test("SR-06: a task that uses up its time budget stops, says so apart from liveness, and starts its next pass with the coins it did not reach", async () => {
+  const conn = await cluster();
+  const [a, b] = [k(), k()];
+  for (const m of [a, b]) conn.put(vaultPda(PROGRAM, m), await vaultAccount(m));
+  const repo = new MemRepo();
+  const keeper = new Keeper(loadConfig({ ...env, TASK_BUDGET_SECS: "1" }), fakeChain(conn), asRepo(repo), quiet);
+  await keeper.runTask("discover");
+  const order = [...repo.coinRows.keys()];
+  assert.equal(order.length, 2);
+  const visited: string[] = [];
+  let slow = true;
+  for (const m of [a, b]) {
+    conn.signatures.set(vaultPda(PROGRAM, m).toBase58(), [{ signature: `tx-${m.toBase58()}`, slot: 7, err: null, blockTime: NOW }]);
+    conn.transactions.set(`tx-${m.toBase58()}`, { slot: 7, blockTime: NOW, meta: { logMessages: [] }, transaction: { message: { staticAccountKeys: [k()] } } });
+  }
+  const realGet = conn.getTransaction.bind(conn);
+  conn.getTransaction = async (signature: string) => {
+    visited.push(signature.slice(3));
+    // the first coin of the first pass takes longer than the whole budget
+    if (slow) {
+      slow = false;
+      await new Promise((r) => setTimeout(r, 1_100));
+    }
+    return realGet(signature);
+  };
+  const before = keeper.lastLoopAt;
+  assert.equal(await keeper.runTask("index"), true, "running out of budget is not a failed task");
+  assert.equal(visited.length, 1, "the second coin was not reached");
+  assert.deepEqual([keeper.overruns.index?.count, keeper.overruns.index?.coinsLeft], [1, 1]);
+  assert.ok(keeper.lastLoopAt >= before, "the loop kept saying it is alive");
+  const first = visited[0]!;
+  await keeper.runTask("index");
+  assert.equal(visited[1] !== first, true, "the next pass starts with the coin the last one did not reach");
+  assert.equal(visited.length, 3, "and then goes round to the first again");
+  assert.equal(keeper.overruns.index?.count, 1, "a pass that fits its budget adds no overrun");
+});

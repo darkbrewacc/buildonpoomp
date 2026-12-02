@@ -81,6 +81,10 @@ export interface Config {
   confirmPollMs: number;
   /** Trades indexer: most transactions read per coin, venue and tick (the rest waits for the next tick). */
   maxTradeTxPerTick: number;
+  /** SR-06: most vault transactions the event index reads for one coin in one pass (`MAX_INDEX_TX_PER_TICK`). */
+  maxIndexTxPerTick: number;
+  /** SR-06: longest one pass of one task may run before the rest of its coins wait for the next pass (`TASK_BUDGET_SECS`). */
+  taskBudgetSecs: number;
   // ---- version 3 (P0) ----
   /** P0.7: coins whose fees waiting at pump.fun are read per `index` tick, longest-unrefreshed first. 0 turns the figure off. */
   maxPendingFeeCoinsPerTick: number;
@@ -291,6 +295,8 @@ export function loadConfig(env: Env = process.env): Config {
     trialCommitWindowSecs: int(env, "TRIAL_COMMIT_WINDOW_SECS", TRIAL_COMMIT_WINDOW_SECS, 1),
     confirmPollMs: int(env, "CONFIRM_POLL_MS", 400, 50, 10_000),
     maxTradeTxPerTick: int(env, "MAX_TRADE_TX_PER_TICK", 500, 1, 100_000),
+    maxIndexTxPerTick: int(env, "MAX_INDEX_TX_PER_TICK", 500, 1, 100_000),
+    taskBudgetSecs: int(env, "TASK_BUDGET_SECS", 120, 1, 86_400),
     maxPendingFeeCoinsPerTick: int(env, "MAX_PENDING_FEE_COINS_PER_TICK", 100, 0, 10_000),
     upstreamSampleMint: env.UPSTREAM_SAMPLE_MINT?.trim() ? pubkey(env, "UPSTREAM_SAMPLE_MINT") : null,
     earlyLimits: { maxCoinsPerTick: int(env, "EARLY_MAX_COINS_PER_TICK", 5, 1), maxSignatures: int(env, "EARLY_MAX_SIGNATURES", 20_000, 1000) },

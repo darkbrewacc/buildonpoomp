@@ -256,6 +256,10 @@ export class Keeper {
   private wake: (() => void) | null = null;
   private loop: Promise<void> | null = null;
   lastLoopAt = Date.now();
+  /** SR-06: where each task's next pass starts when its last one ran out of budget. */
+  private resumeAt = new Map<TaskName, number>();
+  /** SR-06: tasks that ran out of budget, for /healthz and the alert. Not a liveness signal. */
+  readonly overruns: Partial<Record<TaskName, { count: number; lastAt: string; coinsLeft: number }>> = {};
 
   constructor(
     private readonly cfg: Config,
@@ -292,8 +296,28 @@ export class Keeper {
   }
 
   private async eachCoin(task: TaskName, filter: (c: Coin) => boolean, fn: (c: Coin) => Promise<void>): Promise<void> {
-    for (const c of [...this.coins.values()]) {
+    // SR-06: one pass of one task may not hold the loop for longer than its budget, however much work a coin
+    // (or somebody spamming a coin's addresses) offers. When the budget runs out the pass stops, the next pass
+    // starts at the coin this one did not reach, and the overrun is reported apart from "is the loop alive".
+    const all = [...this.coins.values()];
+    const from = all.length > 0 ? (this.resumeAt.get(task) ?? 0) % all.length : 0;
+    const order = [...all.slice(from), ...all.slice(0, from)];
+    const deadline = Date.now() + this.cfg.taskBudgetSecs * 1000;
+    this.resumeAt.set(task, 0);
+    for (let i = 0; i < order.length; i++) {
+      const c = order[i]!;
       if (this.stopping) return;
+      if (i > 0 && Date.now() > deadline) {
+        const o = (this.overruns[task] ??= { count: 0, lastAt: "", coinsLeft: 0 });
+        o.count += 1;
+        o.lastAt = new Date().toISOString();
+        o.coinsLeft = order.length - i;
+        this.resumeAt.set(task, (from + i) % all.length);
+        this.log.error("ALERT: a task used up its time budget before it reached every coin; the rest wait for its next pass, which starts with them", { task, budgetSecs: this.cfg.taskBudgetSecs, coinsLeft: o.coinsLeft, overruns: o.count });
+        return;
+      }
+      // a long pass is still a live loop: /healthz must not have the keeper restarted in the middle of a backlog
+      this.lastLoopAt = Date.now();
       if (!filter(c)) continue;
       const startedAt = new Date();
       try {
@@ -1025,7 +1049,15 @@ export class Keeper {
       const key = c.mint.toBase58();
       // S5: on a coin with the stall rule, bring the event index up to now before anything is planned, so a
       // stall release that just landed has already emptied the accruals this round would otherwise start from.
-      if (c.vault.rewardsStallSecs > 0 && this.repo.writable) await this.indexCoin(c, (await this.repo.listCoins()).find((r) => r.mint === key)?.lastIndexedSignature ?? undefined);
+      if (c.vault.rewardsStallSecs > 0 && this.repo.writable) {
+        const caughtUp = await this.indexCoin(c, (await this.repo.listCoins()).find((r) => r.mint === key)?.lastIndexedSignature ?? undefined);
+        // SR-06: the inline index is bounded like every other. With a backlog left, a stall release may sit in
+        // the part not read yet, so the round waits for a pass that finds the index caught up, and never plans from stale accruals.
+        if (!caughtUp) {
+          this.log.warn("this coin's event index has a backlog; its reward round waits until the index has caught up", { mint: key });
+          return;
+        }
+      }
       const v = await this.refresh(c);
       const { waiting } = await this.reconcileEpochs(c, now);
       if (!this.mayPost || !this.repo.writable && !this.chain.dryRun) return;
@@ -1281,12 +1313,17 @@ export class Keeper {
   async index(): Promise<void> {
     if (!this.repo.writable) return;
     const cursors = new Map((await this.repo.listCoins()).map((r) => [r.mint, r.lastIndexedSignature]));
-    await this.eachCoin("index", (c) => cursors.has(c.mint.toBase58()), (c) => this.indexCoin(c, cursors.get(c.mint.toBase58()) ?? undefined));
+    await this.eachCoin("index", (c) => cursors.has(c.mint.toBase58()), async (c) => void (await this.indexCoin(c, cursors.get(c.mint.toBase58()) ?? undefined)));
     await this.writePendingFees();
   }
 
-  /** One coin's new events, from the transaction after `until` to now. A cursor moves only past transactions that were read. */
-  private async indexCoin(c: Coin, until: string | undefined): Promise<void> {
+  /**
+   * One coin's new events, from the transaction after `until` towards now. A cursor moves only past transactions
+   * that were read. SR-06: at most `maxIndexTxPerTick` transactions are read in one call, oldest first, so a
+   * flood of transactions naming the vault costs one bounded pass at a time. Returns true when the index has
+   * caught up with the chain, false when a backlog is left for the next call.
+   */
+  private async indexCoin(c: Coin, until: string | undefined): Promise<boolean> {
     const conn = this.chain.connection;
     const key = c.mint.toBase58();
     const sigs: { signature: string; slot: number; err: unknown; blockTime?: number | null }[] = [];
@@ -1294,14 +1331,24 @@ export class Keeper {
     for (;;) {
       const page = await conn.getSignaturesForAddress(c.vault.address, { until, before, limit: 1000 }, "confirmed");
       sigs.push(...page);
+      this.lastLoopAt = Date.now();
       if (page.length < 1000) break;
       before = page[page.length - 1]?.signature;
     }
-    if (sigs.length === 0) return;
+    if (sigs.length === 0) return true;
     sigs.reverse(); // oldest first
+    const todo = sigs.slice(0, this.cfg.maxIndexTxPerTick);
+    const backlog = sigs.length - todo.length;
+    if (backlog > 0) this.log.warn("more transactions name this vault than one pass reads; the rest are read on the next passes, oldest first", { mint: key, read: todo.length, backlog });
     let stored = 0;
-    for (let i = 0; i < sigs.length && !this.stopping; i += 25) {
-      const chunk = sigs.slice(i, i + 25);
+    let readAll = true;
+    for (let i = 0; i < todo.length; i += 25) {
+      if (this.stopping) {
+        readAll = false;
+        break;
+      }
+      this.lastLoopAt = Date.now();
+      const chunk = todo.slice(i, i + 25);
       const rows: EventRow[] = [];
       let last: { signature: string; slot: number } | null = null;
       for (const sg of chunk) {
@@ -1316,15 +1363,22 @@ export class Keeper {
         }
         last = { signature: sg.signature, slot: sg.slot };
       }
-      if (!last) break;
+      if (!last) {
+        readAll = false;
+        break;
+      }
       stored += await this.repo.indexBatch(key, rows, last);
       for (const r of rows) if (r.eventName === "StalledRewardsReleased") this.log.error("ALERT: a stall release moved this coin's holder bucket to buy and burn; its stored accruals are now zero and the next round will say so", { mint: key, signature: r.signature, amount: r.lamports, sentBy: r.feePayer });
-      if (last.signature !== chunk[chunk.length - 1]?.signature) break;
+      if (last.signature !== chunk[chunk.length - 1]?.signature) {
+        readAll = false;
+        break;
+      }
     }
     if (stored > 0) {
-      this.log.info("events indexed", { mint: key, events: stored, transactions: sigs.length });
+      this.log.info("events indexed", { mint: key, events: stored, transactions: todo.length, backlog });
       await this.refresh(c);
     }
+    return readAll && backlog === 0;
   }
 
   // ---- F8: trades -------------------------------------------------------------------------------

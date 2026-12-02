@@ -49,6 +49,9 @@ async function main(): Promise<void> {
         upstreamChanged: u?.changed ?? null,
         upstreamConfigChanged: u?.configChanged ?? null,
         upstream: u,
+        // SR-06: a task that ran out of its time budget. Reported apart from liveness: a keeper working through
+        // a backlog is alive, and restarting it would only start the backlog again.
+        overruns: keeper.overruns,
         tasks: keeper.status,
       },
     };

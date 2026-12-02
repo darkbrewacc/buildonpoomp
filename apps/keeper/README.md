@@ -118,6 +118,13 @@ bop-crank --rpc <url> --program <id> --keypair <file> [--mint <mint>]... [--once
 - Cost: the sender pays the network fee and, on a few first-time steps, the rent of an account the step has to open. Measured once on the local test build: 890,880 lamports on a coin's first `collect`, 3,918,480 on its first buyback.
 - `--help` and every run print "This build is a devnet preview." and "Not affiliated with pump.fun".
 
+## Hardening before mainnet (2026-12)
+
+Each item names the finding in `docs/MAINNET_READINESS.md` it answers.
+
+- **Version 1 transactions (KF1).** Every reader asks a node for transactions up to version 1 (`MAX_SUPPORTED_TRANSACTION_VERSION` in the SDK). If a node ever refuses one as newer, the task logs an `ALERT` naming the coin.
+- **Bounded passes (SR-06).** One pass of one task runs for at most `TASK_BUDGET_SECS` (default 120). When the budget runs out the pass stops, logs an `ALERT`, and the next pass starts with the coins it did not reach. The event index reads at most `MAX_INDEX_TX_PER_TICK` transactions per coin per pass (default 500), oldest first. On a coin with the stall rule, a reward round waits while that coin's index has a backlog. `/healthz` reports `overruns` apart from liveness, and the loop keeps stamping itself alive inside a long pass, so a keeper working through a backlog is not restarted into the same backlog. Not done yet: reading the early window block by block, and indexing from the program's own history instead of each vault address.
+
 ## Holder rewards
 
 - Eligible holders are the owners of the coin's Token-2022 accounts, minus the bonding curve, the pool, the vault, **every inbox of this program**, the dev lock, burn addresses, `EXCLUDED_HOLDERS`, a built-in list of venue authorities (`KNOWN_VENUE_OWNERS` in the SDK), every owner that is off the ed25519 curve (a program-derived address: no private key exists, so nobody could spend the reward) unless `ALLOWED_OFFCURVE_HOLDERS` names it, every owner that is itself a program-owned or executable account, and (F2) every wallet under the vault's `min_eligible_balance`.
