@@ -1,7 +1,8 @@
 import type { Metadata, ResolvingMetadata } from "next";
+import { NETWORK, statusSentence } from "@/lib/network";
 
 const title = "build on poomp: launch on pump.fun, on your own terms";
-const description = "Write your own fee rules on an independent launcher. Your coin lives on pump.fun; its creator fees go to a vault that buys back, burns and pays holders by rules you lock at launch. Devnet preview. Not affiliated with pump.fun.";
+const description = `Write your own fee rules on an independent launcher. Your coin lives on pump.fun; its creator fees go to a vault that buys back, burns and pays holders by rules you lock at launch. ${statusSentence(NETWORK)}`;
 
 // Home names its own openGraph and twitter, and Next.js replaces a parent's object whole instead of merging into it,
 // so the share picture the root takes from app/opengraph-image.tsx would be dropped here (it was, on every link to

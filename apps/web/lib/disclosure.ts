@@ -16,6 +16,7 @@ import type { PublicKey } from "@solana/web3.js";
 import type { Disclosure, DisclosureInput, Fact, FactCode, FactGroup, FactValue, KeyKind, KeyRole, KeyRow, PlatformRole, RoleClause } from "@bop/sdk";
 import type { LaunchInput } from "./launch";
 import { devHolderBps, mergeMilestones, splitOut, type TeamMember } from "./launch-extras";
+import { networkFromCluster, previewLabel, previewSentence } from "./network";
 
 export type { Disclosure, Fact, FactCode, FactGroup, KeyKind, KeyRole, KeyRow };
 
@@ -114,7 +115,12 @@ export type SayContext = {
 
 // ---- the fixed lines ------------------------------------------------------------------------------------------------
 export const NOTICE = "Not affiliated with pump.fun";
+/** The label of a devnet build. What a given build carries is `previewLabel` of its own network (lib/network.ts). */
 export const PREVIEW = "devnet preview";
+const previewOf = (on: string): { preview?: string } => {
+  const label = previewLabel(networkFromCluster(on));
+  return label ? { preview: label } : {};
+};
 export const FEE_TO_CONFIRM = "Fee to confirm";
 
 export const FINE = {
@@ -159,14 +165,14 @@ export const FINE = {
 } as const;
 
 /** The JSON GET /api/disclosure answers with: the panel's codes and values, with the cluster and the fixed notice beside them. */
-export type DisclosureEnvelope = { cluster: string; notice: typeof NOTICE; preview?: typeof PREVIEW; disclosure: Disclosure };
+export type DisclosureEnvelope = { cluster: string; notice: typeof NOTICE; preview?: string; disclosure: Disclosure };
 export const disclosureEnvelope = (cluster: string | null, disclosure: Disclosure): DisclosureEnvelope => {
   const on = cluster ?? "devnet";
-  return { cluster: on, notice: NOTICE, ...(on === "mainnet-beta" ? {} : { preview: PREVIEW }), disclosure };
+  return { cluster: on, notice: NOTICE, ...previewOf(on), disclosure };
 };
-export const disclosureError = (cluster: string | null, error: string): { cluster: string; notice: typeof NOTICE; preview?: typeof PREVIEW; error: string } => {
+export const disclosureError = (cluster: string | null, error: string): { cluster: string; notice: typeof NOTICE; preview?: string; error: string } => {
   const on = cluster ?? "devnet";
-  return { cluster: on, notice: NOTICE, ...(on === "mainnet-beta" ? {} : { preview: PREVIEW }), error };
+  return { cluster: on, notice: NOTICE, ...previewOf(on), error };
 };
 /** Where the JSON of a coin's panel is served. A mint in a query string is public chain data. */
 export const disclosurePath = (mint: string) => `/api/disclosure?mint=${encodeURIComponent(mint)}`;
@@ -413,7 +419,7 @@ export const SAY_DISCLOSURE: Record<FactCode, Say> = {
   guardian_powers: (v) => `Our guardian key can cancel a reward round until the round expires, and can veto a new rewards key in the ${wait(num(v.rewardsKeyTimelockSecs) ?? MIRROR.rewardsKeyTimelockSecs)} before it takes effect. It cannot move money.`,
   rewards_key_pending: (v) => `A change of the rewards key is pending and can take effect from ${stampOf(num(v.effectiveAt) ?? 0)}. The guardian can veto it.`,
   not_audited: () => "No audit has been done.",
-  preview_network: () => "This is a devnet preview. The money here is test money.",
+  preview_network: (v) => previewSentence(networkFromCluster(v.cluster)),
 
   // group 5: pump.fun's part
   pump_sets_fee: () => "pump.fun sets the creator fee and can change it or send it somewhere else. If that happens the vault stops being fed, and this page says so once the binding check has run.",

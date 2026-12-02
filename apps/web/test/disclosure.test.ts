@@ -441,7 +441,7 @@ test("the JSON answer carries the cluster and the notice, and the preview label 
   const d = EXAMPLE_DISCLOSURE;
   assert.deepEqual(disclosureEnvelope("devnet", d), { cluster: "devnet", notice: "Not affiliated with pump.fun", preview: "devnet preview", disclosure: d });
   assert.deepEqual(disclosureEnvelope(null, d), { cluster: "devnet", notice: "Not affiliated with pump.fun", preview: "devnet preview", disclosure: d });
-  assert.deepEqual(disclosureEnvelope("localnet", d).preview, "devnet preview");
+  assert.deepEqual(disclosureEnvelope("localnet", d).preview, "localnet preview");
   assert.deepEqual(Object.keys(disclosureEnvelope("mainnet-beta", d)), ["cluster", "notice", "disclosure"]);
   assert.deepEqual(disclosureError("devnet", FINE.apiNone), { cluster: "devnet", notice: "Not affiliated with pump.fun", preview: "devnet preview", error: FINE.apiNone });
   assert.deepEqual(disclosureError("mainnet-beta", "x"), { cluster: "mainnet-beta", notice: "Not affiliated with pump.fun", error: "x" });

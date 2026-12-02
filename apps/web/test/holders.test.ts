@@ -163,7 +163,7 @@ test("both file routes answer with the cluster and the notice, and the file's te
   assert.deepEqual([round.kind, round.asset, round.epochId], ["reward-round", 1, "12"]);
   // With no cluster configured the site is the devnet preview; localnet is named; mainnet drops the preview label only.
   assert.equal(fileEnvelope(null, FILES.verify, { kind: "early-window", mint: MINT, commitment: "", body }).cluster, "devnet");
-  assert.deepEqual([fileEnvelope("localnet", "", { kind: "early-window", mint: MINT, commitment: "", body }).cluster, fileEnvelope("localnet", "", { kind: "early-window", mint: MINT, commitment: "", body }).preview], ["localnet", "devnet preview"]);
+  assert.deepEqual([fileEnvelope("localnet", "", { kind: "early-window", mint: MINT, commitment: "", body }).cluster, fileEnvelope("localnet", "", { kind: "early-window", mint: MINT, commitment: "", body }).preview], ["localnet", "localnet preview"]);
   const main = fileEnvelope("mainnet-beta", "", { kind: "early-window", mint: MINT, commitment: "", body });
   assert.deepEqual([main.cluster, main.notice, "preview" in main], ["mainnet-beta", "Not affiliated with pump.fun", false]);
   // An answer with no file in it carries the same facts.
@@ -171,7 +171,7 @@ test("both file routes answer with the cluster and the notice, and the file's te
     const refused = fileError(cluster, FILES.noWindowFile);
     assert.equal(refused.notice, FILE_NOTICE);
     assert.equal(refused.cluster, cluster ?? "devnet");
-    assert.equal(refused.preview, cluster === "mainnet-beta" ? undefined : FILE_PREVIEW);
+    assert.equal(refused.preview, cluster === "mainnet-beta" ? undefined : cluster === "localnet" ? "localnet preview" : FILE_PREVIEW);
     assert.equal(refused.error, FILES.noWindowFile);
   }
 });

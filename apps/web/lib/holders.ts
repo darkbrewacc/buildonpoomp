@@ -6,7 +6,8 @@
 // Rule of the file: a figure is printed only when the keeper measured it. Everything else is "Not measured yet."
 import { isAddress } from "./base58";
 import type { Cluster } from "./config";
-import { FILE_NOTICE, FILE_PREVIEW, HOLDERS, LOOKUP } from "./copy/holders";
+import { FILE_NOTICE, HOLDERS, LOOKUP } from "./copy/holders";
+import { previewLabel } from "./network";
 
 /** pump.fun coins have 6 decimals. */
 const COIN_UNIT = BigInt(1_000_000);
@@ -174,8 +175,8 @@ export type FileEnvelope = {
   /** The cluster this build reads. With none configured the site is the devnet preview it has always been. */
   cluster: Cluster;
   notice: typeof FILE_NOTICE;
-  /** "devnet preview" on every build that is not on mainnet. */
-  preview?: typeof FILE_PREVIEW;
+  /** The build's own preview label ("devnet preview" on devnet, "localnet preview" on localnet); absent on mainnet. */
+  preview?: string;
   kind: "early-window" | "reward-round";
   mint: string;
   asset?: 0 | 1;
@@ -187,17 +188,22 @@ export type FileEnvelope = {
   body: string;
 };
 
+const filePreview = (on: Cluster): { preview?: string } => {
+  const label = previewLabel(on);
+  return label ? { preview: label } : {};
+};
+
 /** The JSON a file route answers with: the stored text untouched, with the cluster and the notice beside it. */
 export function fileEnvelope(cluster: Cluster | null, verify: string, file: { kind: FileEnvelope["kind"]; mint: string; asset?: 0 | 1; epochId?: string; commitment: string; body: string }): FileEnvelope {
   const on = cluster ?? "devnet";
   return {
-    cluster: on, notice: FILE_NOTICE, ...(on === "mainnet-beta" ? {} : { preview: FILE_PREVIEW }),
+    cluster: on, notice: FILE_NOTICE, ...filePreview(on),
     kind: file.kind, mint: file.mint, ...(file.asset === undefined ? {} : { asset: file.asset }), ...(file.epochId === undefined ? {} : { epochId: file.epochId }),
     commitment: file.commitment, verify, body: file.body,
   };
 }
 /** The same two facts on an answer that has no file in it. */
-export function fileError(cluster: Cluster | null, error: string): { cluster: Cluster; notice: typeof FILE_NOTICE; preview?: typeof FILE_PREVIEW; error: string } {
+export function fileError(cluster: Cluster | null, error: string): { cluster: Cluster; notice: typeof FILE_NOTICE; preview?: string; error: string } {
   const on = cluster ?? "devnet";
-  return { cluster: on, notice: FILE_NOTICE, ...(on === "mainnet-beta" ? {} : { preview: FILE_PREVIEW }), error };
+  return { cluster: on, notice: FILE_NOTICE, ...filePreview(on), error };
 }

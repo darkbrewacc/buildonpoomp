@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 import { Sticker } from "@/components/ui/Tag";
+import { NETWORK } from "@/lib/network";
 
 // Ready stickers, in poomp's voice. Jokes may be misspelled; "devnet only" is a fact and is not.
 export const STICKER_PRESETS = {
@@ -15,6 +16,8 @@ export type StickerName = keyof typeof STICKER_PRESETS;
 
 /** One of the ready stickers. Decorative: hidden from screen readers, never a heading, never the only place a fact lives. */
 export function PresetSticker({ name, size = "m", tilt, className, style }: { name: StickerName; size?: "s" | "m" | "l"; tilt?: number; className?: string; style?: CSSProperties }) {
+  // "devnet only" is a fact, so it is stuck on only while this build really is on devnet (lib/network.ts)
+  if (name === "devnet" && NETWORK !== "devnet") return null;
   const p = STICKER_PRESETS[name];
   return <Sticker tone={p.tone} shape={p.shape} size={size} tilt={tilt ?? p.tilt} className={className} style={style}>{p.text}</Sticker>;
 }

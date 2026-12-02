@@ -4,6 +4,7 @@ import { CONFIG } from "@/lib/config";
 import { QUESTIONS as V3 } from "@/lib/copy/dialog";
 import { QUESTIONS as P0 } from "@/lib/copy/p0";
 import { keeperAnswer } from "@/lib/crank";
+import { MAINNET_WORDING_TO_CONFIRM, NETWORK } from "@/lib/network";
 import type { Pose } from "@/components/Logo";
 
 export type Question = {
@@ -23,11 +24,25 @@ export type Question = {
 // server and in the browser.
 const KEEPER = keeperAnswer(CONFIG.crank);
 
+// "is it audited?": the answer names the network this build is configured for. On devnet it is the line this page has
+// always had. On mainnet the owner has not written the words, so a marked slot stands there instead of a claim.
+// Said after "split by its rules." only where the money really is test money.
+const TEST_MONEY: string =
+  NETWORK === "devnet" ? " this is a devnet preview, so right now it is all test money."
+  : NETWORK === "localnet" ? " this is a localnet preview, so right now it is all test money."
+  : "";
+const FINE_PRINT_TAIL = <>each coin&rsquo;s fine print shows what you trust us with.</>;
+const AUDIT_ANSWER: ReactNode =
+  NETWORK === "devnet" ? <>it is a devnet preview with test money. nothing is live on mainnet. {FINE_PRINT_TAIL}</>
+  : NETWORK === "localnet" ? <>it is a localnet preview with test money. nothing is live on mainnet. {FINE_PRINT_TAIL}</>
+  : NETWORK === "none" ? <>it is a preview. nothing here is switched on. {FINE_PRINT_TAIL}</>
+  : <>no audit has been done. {MAINNET_WORDING_TO_CONFIRM}. {FINE_PRINT_TAIL}</>;
+
 // The three objections first, then the rest. Every fact is from the old page's answers, word for word where it counts.
 export const QUESTIONS: Question[] = [
   {
     id: "keys", q: "who holds my keys and fees?", verdict: "you and the vault.", tone: "blush", pose: "looking",
-    a: <>you launch from your own wallet, and your keys never leave it. creator fees go to the coin&rsquo;s vault{"\u00a0"}<HelpDot label="the vault">A program. It only moves money by the rules set at launch.</HelpDot>, split by its rules. this is a devnet preview, so right now it is all test money.</>,
+    a: <>you launch from your own wallet, and your keys never leave it. creator fees go to the coin&rsquo;s vault{"\u00a0"}<HelpDot label="the vault">A program. It only moves money by the rules set at launch.</HelpDot>, split by its rules.{TEST_MONEY}</>,
   },
   {
     id: "listed", q: "will my coin still show on pump.fun?", verdict: "yes.", tone: "green", pose: "happy",
@@ -61,7 +76,7 @@ export const QUESTIONS: Question[] = [
   },
   {
     id: "audit", q: "is it audited?", verdict: "not yet.", tone: "butter", pose: "looking",
-    a: <>it is a devnet preview with test money. nothing is live on mainnet. each coin&rsquo;s fine print shows what you trust us with.</>,
+    a: AUDIT_ANSWER,
   },
   {
     id: "fixed", q: "what stays the same?", verdict: "pump.fun’s rules.", tone: "peach", pose: "looking",

@@ -9,7 +9,7 @@
 const wallets = (n: number) => (n === 1 ? "1 wallet" : `${n.toLocaleString("en-US")} wallets`);
 const slots = (n: number) => (n === 1 ? "slot" : `${n.toLocaleString("en-US")} slots`);
 
-/** The fixed line both JSON routes carry, and the label a build that is not on mainnet carries with it. */
+/** The fixed line both JSON routes carry, and the label a devnet build carries with it (other networks: lib/network.ts). */
 export const FILE_NOTICE = "Not affiliated with pump.fun";
 export const FILE_PREVIEW = "devnet preview";
 

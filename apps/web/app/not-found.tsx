@@ -4,6 +4,7 @@ import { Poomp } from "@/components/Logo";
 import { Button } from "@/components/ui/Button";
 import { PresetSticker } from "@/components/decor/stickers";
 import { ConfettiField } from "@/components/decor/ConfettiField";
+import { NETWORK, statusSentence } from "@/lib/network";
 import s from "./not-found.module.css";
 
 export const metadata: Metadata = {
@@ -28,7 +29,7 @@ export default function NotFound() {
             <li><Button href="/">Back to the start</Button></li>
             <li><Button tone="soft" href="/#launch">launch a coin</Button></li>
           </ul>
-          <p className={`small ${s.status}`}>devnet preview. not affiliated with pump.fun.</p>
+          <p className={`small ${s.status}`}>{statusSentence(NETWORK, { lower: true })}</p>
         </div>
       </section>
     </main>

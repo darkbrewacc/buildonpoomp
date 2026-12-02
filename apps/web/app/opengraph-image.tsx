@@ -1,5 +1,6 @@
 import { ImageResponse } from "next/og";
 import { OG, OgMark } from "@/components/og";
+import { NETWORK, statusSentence } from "@/lib/network";
 
 export const alt = "build on poomp: launch on pump.fun, on your own terms. Poomp, a two-tone brick with googly eyes, beside three soft bricks in green, peach and butter.";
 export const size = { width: 1200, height: 630 };
@@ -46,7 +47,7 @@ export default async function OpengraphImage() {
                 <div style={brick(OG.butter, 80)} />
               </div>
               <div style={{ display: "flex", fontSize: 38, fontWeight: 700, letterSpacing: -1 }}>build on poomp</div>
-              <div style={{ display: "flex", marginTop: 10, fontSize: 25, color: OG.muted }}>Devnet preview. Not affiliated with pump.fun.</div>
+              <div style={{ display: "flex", marginTop: 10, fontSize: 25, color: OG.muted }}>{statusSentence(NETWORK)}</div>
             </div>
           </div>
         </div>

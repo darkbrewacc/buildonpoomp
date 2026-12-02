@@ -10,6 +10,7 @@ import { GRAD } from "./copy/form";
 import { DEV_BUY, PAUSED } from "./copy/p0";
 import { EXTRAS_KEYS, PAIR_DECIMALS, PAIR_UNIT, creatorPart, gradVestError, holderPart, extrasDefaults, extrasFacts, parseExtras, validateExtras, type ExtrasKey, type ExtrasValues, type LaunchExtras, type LaunchFacts } from "./launch-extras";
 import { fromLaunchQuery, type Query } from "./launch-link";
+import { NETWORK, notEnabledMessage } from "./network";
 import { textProblem } from "./metadata-rules";
 import type { Signer } from "./wallet/store";
 
@@ -45,7 +46,8 @@ export type LaunchContext = { signer: Signer; session: LaunchSession; onStage?: 
 
 /** True only when the build is configured for a cluster this code accepts and NEXT_PUBLIC_LAUNCH_ENABLED is "true". See lib/config.ts. */
 export const LAUNCH_ENABLED: boolean = CONFIG.launch;
-export const NOT_ENABLED_MESSAGE = "Launching is not switched on yet. This is a devnet preview: the vault program is still being tested.";
+/** Names the network only while this build is a devnet (or localnet) preview: see lib/network.ts. */
+export const NOT_ENABLED_MESSAGE = notEnabledMessage(NETWORK);
 
 // Mirrors components/FeeSplitter.tsx. That file is a client module, so its values cannot be read on the server.
 export const TOTAL_BPS = 10000;

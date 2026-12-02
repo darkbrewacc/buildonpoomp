@@ -2,6 +2,7 @@
 // server-only. Everything that uses these two (the site layout, the home panel, the kit page) is a server component;
 // a client component that wants the wordmark must take it as a prop, not import this file.
 import { UPSTREAM } from "@/lib/copy/p0";
+import { NETWORK, statusLabel } from "@/lib/network";
 import { readUpstream } from "@/lib/platform";
 import { upstreamFlagged } from "@/lib/platform-shared";
 import s from "./shell.module.css";
@@ -11,14 +12,15 @@ import s from "./shell.module.css";
 export const X_HANDLE: string | null = null;
 
 /**
- * The always-visible status line. These two facts are never hidden behind a click and never handwritten, and nothing
+ * The always-visible status line. The first chip names the network this build is configured for (lib/network.ts):
+ * "devnet preview" only while that is devnet. These two facts are never hidden behind a click and never handwritten, and nothing
  * below may push them off: the line wraps, and the third chip is added after them.
  */
 export function StatusLine() {
   return (
     <p className={s.status}>
       <span className={s.statusDot} aria-hidden="true" />
-      <span>devnet preview</span>
+      <span>{statusLabel(NETWORK)}</span>
       <span className={s.statusSep} aria-hidden="true" />
       <span>not affiliated with pump.fun</span>
       <UpstreamChip />
