@@ -9,6 +9,10 @@
 #   keeper.e2e.ts   version 2: three coins through every keeper task
 #   v3.e2e.ts       version 3: the early rule, a hold that lapses and bop-crank,
 #                   with the keeper running as its real loop
+#   ops-guards.e2e.ts  the cold-key tool (every operation built unsigned, signed
+#                   by local stand-in keys), the start-up guard, the instance lock,
+#                   /healthz, the round watcher and a guardian cancel of a round
+#                   the keeper did not post
 #   KEEPER_E2E=<name>  run only that file, for example KEEPER_E2E=v3 (default: all)
 #   SPIKE_RPC_PORT=<port>  RPC port of the validator this script starts (default 8899).
 #                    When another validator is already running on this machine, also
