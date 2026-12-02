@@ -1,0 +1,158 @@
+# CI: the test suites of the SDK, the database package, the keeper and the site
+# (checklist item I5 in docs/MAINNET_READINESS.md).
+#
+# It runs the same commands a person runs locally, on the Node version Render
+# uses (render.yaml: NODE_VERSION). It holds no secret, signs nothing, deploys
+# nothing and talks to no Solana cluster: the tests replay recorded chain data.
+#
+# What it does NOT run, and why:
+#   - the program tests (scripts/test-vault.sh) and the keeper end to end
+#     (scripts/test-keeper.sh): they need the Anchor and Solana toolchains, the
+#     program keypair (never in git) and the mainnet snapshot under
+#     scripts/spike/fixtures (not in git). Run them locally before a release;
+#     the A5 and A7 lanes of the readiness checklist cover adding them here.
+#   - a production build of the site: Render builds it; `next build` here would
+#     need the deployment's environment.
+#
+# The owner's part (not done by this file): make these four jobs required
+# checks on the default branch, and set `autoDeployTrigger: checksPass` on both
+# Render services, so a red run stops a deploy. Until then a push still deploys
+# at once.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: 24.21.0 # keep equal to NODE_VERSION in render.yaml
+
+jobs:
+  sdk:
+    name: sdk
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: install
+        working-directory: packages/sdk
+        run: npm ci --no-audit --no-fund
+      - name: typecheck
+        working-directory: packages/sdk
+        run: npm run typecheck
+      - name: test
+        working-directory: packages/sdk
+        run: npm test
+
+  db:
+    name: db
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: bop
+          POSTGRES_HOST_AUTH_METHOD: trust # a throwaway database on the runner, reachable from the job only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bop" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      TEST_DATABASE_URL: postgres://bop@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: install
+        working-directory: packages/db
+        run: npm ci --no-audit --no-fund
+      - name: typecheck
+        working-directory: packages/db
+        run: npm run typecheck
+      - name: test
+        working-directory: packages/db
+        run: npm test
+
+  keeper:
+    name: keeper
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: bop
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bop" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      TEST_DATABASE_URL: postgres://bop@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      # The keeper installs the SDK as a packed copy (install-links) and the SDK's dist/ is not in git, so it is
+      # built first, exactly as render.yaml does.
+      - name: build the SDK and install the database package
+        run: |
+          cd packages/sdk && npm ci --no-audit --no-fund && npm run build
+          cd ../db && npm ci --no-audit --no-fund
+      - name: install
+        working-directory: apps/keeper
+        run: npm ci --no-audit --no-fund
+      - name: typecheck
+        working-directory: apps/keeper
+        run: npm run typecheck
+      - name: test
+        working-directory: apps/keeper
+        run: npm test
+
+  web:
+    name: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: build the SDK and install the database package
+        run: |
+          cd packages/sdk && npm ci --no-audit --no-fund && npm run build
+          cd ../db && npm ci --no-audit --no-fund
+      - name: install
+        working-directory: apps/web
+        run: npm ci --no-audit --no-fund
+      - name: typecheck
+        working-directory: apps/web
+        run: npm run typecheck
+      - name: lint
+        working-directory: apps/web
+        run: npm run lint
+      - name: test
+        working-directory: apps/web
+        run: npm test

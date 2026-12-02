@@ -1,0 +1,90 @@
+# The verifiable program build (checklist item A3 in docs/MAINNET_READINESS.md).
+#
+# Builds programs/vault in the pinned container that `solana-verify` uses, so
+# anyone with the same commit gets the same bytes, then:
+#   - refuses the binary if it carries the "TEST BUILD" string (the
+#     short-timelocks feature: time locks of seconds, never to be deployed);
+#   - prints the binary's sha256 and its on-chain-comparable executable hash;
+#   - keeps the binary and the hashes as a workflow artifact.
+# The artifact of the audited commit is the only binary that may be deployed.
+#
+# It deploys nothing, holds no key and talks to no cluster. Deploying, and
+# uploading the verification after a deploy, are the owner's steps (S1).
+#
+# NEVER RUN BY THE SESSION THAT WROTE IT: this file was written without Docker
+# or solana-verify on the machine. Before the audit freeze, run it once and
+# compare its hash with a second run and with a local `solana-verify build`.
+#
+# One setting is the owner's and has no default on purpose:
+#   repository variable SOLANA_VERIFY_VERSION  the exact solana-verify release
+#       to install (for example the newest on crates.io on the day of the
+#       freeze). Unset, the job stops with a message instead of guessing.
+# The Solana version the container uses is `[workspace.metadata.cli] solana`
+# in the root Cargo.toml.
+name: program build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["program-v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: program-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verifiable:
+    name: verifiable build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SOLANA_VERIFY_VERSION: ${{ vars.SOLANA_VERIFY_VERSION }}
+    steps:
+      - name: the solana-verify version must be chosen
+        run: |
+          if [ -z "$SOLANA_VERIFY_VERSION" ]; then
+            echo "::error::Set the repository variable SOLANA_VERIFY_VERSION to an exact solana-verify release. This workflow does not guess one."
+            exit 1
+          fi
+          case "$SOLANA_VERIFY_VERSION" in
+            *[!0-9.]*) echo "::error::SOLANA_VERIFY_VERSION must be an exact version such as 1.2.3"; exit 1 ;;
+          esac
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: the lock file is the one in git
+        run: cargo metadata --locked --format-version 1 >/dev/null
+      - name: install solana-verify
+        run: cargo install solana-verify --locked --version "$SOLANA_VERIFY_VERSION"
+      - name: build in the pinned container (no cargo features)
+        run: solana-verify build --library-name bop_vault
+      - name: refuse a test build
+        run: |
+          so=target/deploy/bop_vault.so
+          test -s "$so"
+          if grep -a -q "TEST BUILD" "$so"; then
+            echo "::error::$so carries the TEST BUILD string: it was built with short-timelocks and must never be deployed."
+            exit 1
+          fi
+      - name: hashes
+        run: |
+          so=target/deploy/bop_vault.so
+          {
+            echo "commit            $GITHUB_SHA"
+            echo "solana-verify     $SOLANA_VERIFY_VERSION"
+            echo "sha256            $(sha256sum "$so" | cut -d' ' -f1)"
+            echo "executable hash   $(solana-verify get-executable-hash "$so")"
+            echo "bytes             $(stat -c %s "$so")"
+          } | tee program-build.txt
+          cat program-build.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bop_vault-${{ github.sha }}
+          path: |
+            target/deploy/bop_vault.so
+            program-build.txt
+          if-no-files-found: error
+          retention-days: 90

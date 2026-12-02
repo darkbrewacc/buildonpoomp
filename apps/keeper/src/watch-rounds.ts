@@ -147,7 +147,7 @@ export function loadWatchConfig(env: NodeJS.ProcessEnv = process.env) {
   // a watcher that holds a key is no longer independent of the thing it watches
   for (const forbidden of ["KEEPER_KEYPAIR", "REWARDS_KEYPAIR", "SAMPLE_MASTER_SECRET"]) if (env[forbidden]) throw new Error(`${forbidden} is set in the watcher's environment: the watcher is read-only and must never hold a key`);
   const list = (name: string) => (env[name] ?? "").split(",").map((s) => s.trim()).filter(Boolean).map((s) => new PublicKey(s));
-  const lookback = Number(env.WATCH_LOOKBACK ?? 8);
+  const lookback = Number(env.WATCH_LOOKBACK?.trim() || 8); // an empty value (an unset CI variable) is the default
   if (!Number.isInteger(lookback) || lookback < 1 || lookback > 1000) throw new Error("WATCH_LOOKBACK must be a whole number from 1 to 1000");
   return { rpcUrl, filesUrl, programId: new PublicKey(need("BOP_VAULT_PROGRAM_ID")), mints: list("WATCH_MINTS"), lookback, allowedOffCurve: new Set(list("WATCH_ALLOWED_OFFCURVE").map((k) => k.toBase58())) };
 }

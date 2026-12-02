@@ -3,6 +3,12 @@ members = ["programs/*"]
 exclude = ["scripts/spike/signer-program"]
 resolver = "2"
 
+# The verifiable build (.github/workflows/program-build.yml, `solana-verify build`) takes the Solana version of its
+# build container from here, so the same commit always builds in the same container. It is the version the program
+# was built and tested with locally. Changing it changes the binary's hash: do it only before an audit freeze.
+[workspace.metadata.cli]
+solana = "2.1.0"
+
 [profile.release]
 overflow-checks = true
 lto = "fat"
