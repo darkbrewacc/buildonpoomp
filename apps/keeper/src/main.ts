@@ -4,7 +4,7 @@ import { instanceLockName, startupVerdict } from "./guards.js";
 import { lockClient, takeInstanceLock, type InstanceLock } from "./instance-lock.js";
 import { Chain } from "./chain.js";
 import { describeConfig, loadConfig } from "./config.js";
-import { startHealthServer } from "./health.js";
+import { healthSnapshot, startHealthServer } from "./health.js";
 import { Keeper } from "./keeper.js";
 import { createLogger, errorMessage } from "./log.js";
 import { DryRepo, PgRepo, type Repo } from "./repo.js";
@@ -52,32 +52,12 @@ async function main(): Promise<void> {
   const keeper = new Keeper(cfg, chain, repo, log);
   const startedAt = new Date().toISOString();
   const longest = Math.max(...Object.values(cfg.intervals)) * 1000;
-  const server = await startHealthServer(cfg.port, () => {
+  const server = await startHealthServer(
+    cfg.port,
     // the loop stamps lastLoopAt at least once a second while idle; a long task (a big snapshot) may hold it for a while
-    const staleMs = Date.now() - keeper.lastLoopAt;
-    const ok = !keeper.isStopping && staleMs < Math.max(10 * 60_000, 3 * longest);
-    // P0.12b: the pump.fun watch is a note, never a reason to answer 503
-    const u = keeper.upstreamStatus;
-    return {
-      ok,
-      body: {
-        status: keeper.isStopping ? "stopping" : ok ? "ok" : "stalled",
-        dryRun: cfg.dryRun,
-        startedAt,
-        keeper: cfg.keeper.publicKey.toBase58(),
-        programId: cfg.programId.toBase58(),
-        coins: keeper.coinCount,
-        msSinceLoop: staleMs,
-        upstreamChanged: u?.changed ?? null,
-        upstreamConfigChanged: u?.configChanged ?? null,
-        upstream: u,
-        // SR-06: a task that ran out of its time budget. Reported apart from liveness: a keeper working through
-        // a backlog is alive, and restarting it would only start the backlog again.
-        overruns: keeper.overruns,
-        tasks: keeper.status,
-      },
-    };
-  }, keeper.files);
+    () => healthSnapshot({ stopping: keeper.isStopping, staleMs: Date.now() - keeper.lastLoopAt, longestIntervalMs: longest, dryRun: cfg.dryRun, startedAt, keeper: cfg.keeper.publicKey.toBase58(), programId: cfg.programId.toBase58(), coins: keeper.coinCount, upstream: keeper.upstreamStatus, overruns: keeper.overruns, alerts: keeper.alerts, tasks: keeper.status }),
+    keeper.files,
+  );
   const addr = server.address();
   log.info("health endpoint listening", { port: typeof addr === "object" && addr ? addr.port : cfg.port, path: "/healthz", files: ["/epoch-files/<mint>/<asset>/<epoch id>.json", "/epoch-files/<mint>/index.json", "/samples/<mint>/<sample id>.bin", "/early/<mint>.json"] });
 
