@@ -788,10 +788,11 @@ export class Keeper {
 
   // ---- F2: sampling ---------------------------------------------------------------------
   /** Eligible wallets and balances right now: token accounts summed per owner, exclusions, program-owned owners and the vault's minimum balance applied. */
-  private async snapshot(c: Coin): Promise<{ balances: Map<string, bigint>; slot: number; excluded: Map<string, OwnerExclusionReason>; excludedTokenAccounts: string[] }> {
+  private async snapshot(c: Coin, minSlot?: bigint): Promise<{ balances: Map<string, bigint>; slot: number; excluded: Map<string, OwnerExclusionReason>; excludedTokenAccounts: string[] }> {
     const conn = this.chain.connection;
     c.market = await this.market(c);
-    const snap = await fetchTokenAccounts(conn, c.mint);
+    // SR-12: a sample for slot N is read at slot N or later, whichever node answers
+    const snap = await fetchTokenAccounts(conn, c.mint, minSlot === undefined ? undefined : Number(minSlot));
     const exclude = this.exclusions(c);
     const excluded = new Map(exclude.reasons);
     // SR-14: the tests that cost nothing run first (fixed exclusions, the vault's minimum balance, the curve
@@ -816,12 +817,31 @@ export class Keeper {
   }
   private allowedOffCurveSet: Set<string> | null = null;
   private async storeSample(c: Coin, id: string, periodIdx: bigint | null, i: number | null, targetSlot: bigint, taken?: Awaited<ReturnType<Keeper["snapshot"]>>): Promise<{ row: SampleRow; balances: Map<string, bigint>; excluded: Map<string, OwnerExclusionReason>; excludedTokenAccounts: string[] }> {
-    const snap = taken ?? (await this.snapshot(c));
+    const snap = taken ?? (await this.snapshot(c, targetSlot));
+    // SR-12: never stored when read below its target. A stored sample is never retaken, and every round that
+    // used it would fail verification ("taken before its target slot").
+    if (BigInt(snap.slot) < targetSlot) throw new Error(`balance sample ${id} was read at slot ${snap.slot}, below its target ${targetSlot}; it is not stored and is taken again on the next pass`);
     const body = encodeSampleFile(snap.balances);
     const row: SampleRow = { mint: c.mint.toBase58(), id, periodIdx, i, targetSlot, actualSlot: BigInt(snap.slot), takenAt: await this.chain.now(), late: BigInt(snap.slot) - targetSlot > BigInt(this.cfg.sampleLateSlots), wallets: snap.balances.size, root: toHex(sampleFileRoot(body)) };
     await this.repo.insertSample(row, body);
     return { row, balances: snap.balances, excluded: snap.excluded, excludedTokenAccounts: snap.excludedTokenAccounts };
   }
+  /**
+   * SR-11: the id of the one snapshot a one-snapshot round is cut from. `cut-0-<epoch id>` the first time. When
+   * that id is taken (an earlier attempt at this round stored its snapshot and then never landed), the new
+   * snapshot gets an id of its own with its slot in it. A stored sample is never overwritten and never reused
+   * under a new round: its file is published as immutable, and the round must name the balances it really used.
+   */
+  private async cutSampleId(mint: string, epochId: bigint, slot: bigint): Promise<string> {
+    const first = `cut-0-${epochId}`;
+    if (!this.repo.writable) return first;
+    const taken = new Set((await this.repo.listSamples(mint)).map((s) => s.id));
+    if (!taken.has(first)) return first;
+    let id = `${first}-s${slot}`;
+    for (let n = 2; taken.has(id); n++) id = `${first}-s${slot}-${n}`;
+    return id;
+  }
+
   /** A vault is sampled when its holder rewards are loyalty weighted, or when a milestone still has dev tokens to hand out. */
   private needsSampling(c: Coin): boolean {
     const v = c.vault;
@@ -1171,9 +1191,9 @@ export class Keeper {
         if (v.loyaltyMode === 0) {
           if (this.repo.writable && v.sniperWindowSlots > 0) {
             // the early rule: look first, and keep the snapshot only when the round can be cut from it
-            const id = `cut-0-${epochId}`;
             const target = BigInt(await conn.getSlot("confirmed"));
-            const taken = await this.snapshot(c);
+            const id = await this.cutSampleId(key, epochId, target);
+            const taken = await this.snapshot(c, target);
             const one: Sampled = { row: { mint: key, id, periodIdx: null, i: null, targetSlot: target, actualSlot: BigInt(taken.slot), takenAt: now, late: false, wallets: taken.balances.size, root: "" }, balances: taken.balances };
             const rule = await this.earlyRule(c, [one], [one], 0);
             if (rule && rule !== "wait") {
@@ -1181,7 +1201,8 @@ export class Keeper {
               input = { weights: rule.weights, window: [s.row], lookback: [s.row], excluded: s.excluded, excludedTokenAccounts: s.excludedTokenAccounts, snapshotSlot: Number(s.row.actualSlot), early: rule.early };
             }
           } else if (this.repo.writable) {
-            const s = await this.storeSample(c, `cut-0-${epochId}`, null, null, BigInt(await conn.getSlot("confirmed")));
+            const target = BigInt(await conn.getSlot("confirmed"));
+            const s = await this.storeSample(c, await this.cutSampleId(key, epochId, target), null, null, target);
             input = { weights: computeLoyaltyWeights([s.balances], [s.balances], 0), window: [s.row], lookback: [s.row], excluded: s.excluded, excludedTokenAccounts: s.excludedTokenAccounts, snapshotSlot: Number(s.row.actualSlot), early: null };
           } else {
             const s = await this.snapshot(c);
@@ -1611,6 +1632,13 @@ export class Keeper {
     }
     m = /^\/samples\/([1-9A-HJ-NP-Za-km-z]{32,44})\/([a-z0-9-]{1,40})\.bin$/.exec(path);
     if (m) {
+      // SR-15: a sample of a sampling period is public only once its period is revealed. Before that, its being
+      // there at all says that no other sample can come before the next stratum. The answer for "not yet" is the
+      // same 404 as for "no such sample", so polling learns nothing. A round's own snapshot belongs to no period
+      // and is served as soon as it is stored: the round that names it is posted in the same pass.
+      const row = (await this.repo.listSamples(m[1]!)).find((s) => s.id === m![2]);
+      if (!row) return null;
+      if (row.periodIdx !== null && !(await this.repo.listSamplePeriods(m[1]!)).some((p) => p.idx === row.periodIdx && p.status === "revealed")) return null;
       const body = await this.repo.getSampleBody(m[1]!, m[2]!);
       return body ? { contentType: "application/octet-stream", body } : null;
     }

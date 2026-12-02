@@ -12,7 +12,7 @@
 
 /** One snapshot of holder balances that a round averaged over. */
 export interface EpochFileSample {
-  /** "p<period>-<i>" for a scheduled sample, "cut-<epoch id>" for the single snapshot of a one-snapshot epoch. */
+  /** "p<period>-<i>" for a scheduled sample; "cut-0-<epoch id>" for the single snapshot of a one-snapshot epoch, or "cut-0-<epoch id>-s<slot>" when an earlier attempt at that round already stored one (SR-11). */
   id: string;
   slot: string;
   /** Slot the schedule asked for; equal to `slot` for a cut snapshot. */

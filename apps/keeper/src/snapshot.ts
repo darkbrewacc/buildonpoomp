@@ -5,11 +5,16 @@ import { BURN_ADDRESSES, DEFAULT_EXCLUDED_OWNERS, bondingCurvePda, canonicalPool
 import type { OwnerExclusionReason } from "@bop/sdk";
 import type { ExclusionSet, TokenAccountRow } from "./rewards-plan.js";
 
-/** Owner (offset 32) and amount (offset 64) of every token account of `mint`, plus the slot they were read at. */
-export async function fetchTokenAccounts(connection: Connection, mint: PublicKey): Promise<{ rows: TokenAccountRow[]; slot: number }> {
+/**
+ * Owner (offset 32) and amount (offset 64) of every token account of `mint`, plus the slot they were read at.
+ * SR-12: with `minContextSlot` the node is told the earliest slot it may answer from, and an answer from below it
+ * is refused here as well: behind a load balancer the node that serves this call can lag the one that named the slot.
+ */
+export async function fetchTokenAccounts(connection: Connection, mint: PublicKey, minContextSlot?: number): Promise<{ rows: TokenAccountRow[]; slot: number }> {
   const r = await connection.getProgramAccounts(TOKEN_2022_PROGRAM_ID, {
     commitment: "confirmed",
     withContext: true,
+    ...(minContextSlot !== undefined ? { minContextSlot } : {}),
     filters: [{ memcmp: { offset: 0, bytes: mint.toBase58() } }],
     dataSlice: { offset: 32, length: 40 },
   });
@@ -19,6 +24,7 @@ export async function fetchTokenAccounts(connection: Connection, mint: PublicKey
     if (d.length < 40) continue;
     rows.push({ address: a.pubkey.toBase58(), owner: new PublicKey(d.subarray(0, 32)).toBase58(), amount: d.readBigUInt64LE(32) });
   }
+  if (minContextSlot !== undefined && r.context.slot < minContextSlot) throw new Error(`the node answered the holder snapshot from slot ${r.context.slot}, below the slot asked for (${minContextSlot})`);
   return { rows, slot: r.context.slot };
 }
 

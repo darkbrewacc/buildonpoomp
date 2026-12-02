@@ -142,6 +142,9 @@ class FakeConn {
   signatures = new Map<string, { signature: string; slot: number; err: unknown; blockTime?: number }[]>();
   transactions = new Map<string, unknown>();
   slot = 5_000;
+  /** SR-12: the slot a lagging node would answer a holder snapshot from, and every minimum slot it was asked for. */
+  gpaSlot: number | null = null;
+  minContextSlots: number[] = [];
   time = NOW;
   put(key: PublicKey, a: Acc): this {
     this.accounts.set(key.toBase58(), a);
@@ -162,7 +165,7 @@ class FakeConn {
   async getMultipleAccountsInfoAndContext(keys: PublicKey[]) {
     return { context: { slot: this.slot }, value: keys.map((x) => this.get(x)) };
   }
-  async getProgramAccounts(owner: PublicKey, cfg: { filters?: { memcmp?: { offset: number; bytes: string }; dataSize?: number }[]; dataSlice?: { offset: number; length: number }; withContext?: boolean } = {}) {
+  async getProgramAccounts(owner: PublicKey, cfg: { filters?: { memcmp?: { offset: number; bytes: string }; dataSize?: number }[]; dataSlice?: { offset: number; length: number }; withContext?: boolean; minContextSlot?: number } = {}) {
     const out: { pubkey: PublicKey; account: Acc }[] = [];
     for (const [key, a] of this.accounts) {
       if (!a.owner.equals(owner)) continue;
@@ -170,7 +173,8 @@ class FakeConn {
       if (!ok) continue;
       out.push({ pubkey: new PublicKey(key), account: cfg.dataSlice ? { ...a, data: a.data.subarray(cfg.dataSlice.offset, cfg.dataSlice.offset + cfg.dataSlice.length) } : a });
     }
-    return cfg.withContext ? { context: { slot: this.slot }, value: out } : out;
+    if (cfg.minContextSlot !== undefined) this.minContextSlots.push(cfg.minContextSlot);
+    return cfg.withContext ? { context: { slot: this.gpaSlot ?? this.slot }, value: out } : out;
   }
   async getSlot() {
     return this.slot;
@@ -302,11 +306,14 @@ class MemRepo {
   async listOpenEpochs() {
     return this.openEpochs;
   }
+  periodRows: unknown[] = [];
+  sampleRows: { id: string; periodIdx: bigint | null }[] = [];
+  sampleBodies = new Map<string, Uint8Array>();
   async listSamplePeriods() {
-    return [];
+    return this.periodRows;
   }
   async listSamples() {
-    return [];
+    return this.sampleRows;
   }
   async insertSample(row: unknown) {
     this.note("insertSample", row);
@@ -333,8 +340,8 @@ class MemRepo {
   async getEpochFile() {
     return null;
   }
-  async getSampleBody() {
-    return null;
+  async getSampleBody(_mint: string, id: string) {
+    return this.sampleBodies.get(id) ?? null;
   }
   async pendingFeeCandidates() {
     return [];
@@ -1330,4 +1337,70 @@ test("SR-10: a round that failed to send is given up only when it can no longer 
   // (the fake vault still says next_epoch 0, so the pass goes on to cut the same round again and finds it there too)
   assert.ok(landed.repo.of("confirmEpoch").length >= 1);
   assert.equal(landed.repo.of("abandonEpoch").length, 0);
+});
+
+// ---- SR-11 / SR-12 / SR-15: balance samples -----------------------------------------------------------
+test("SR-12: a holder snapshot names the slot it must be read at, and one read below it is not stored and posts nothing", async () => {
+  const conn = await cluster();
+  await rewardsCoin(conn, (r) => Object.assign(r, { nextEpoch: bn(0), nextDevEpoch: bn(0) }));
+  const repo = new MemRepo();
+  const chain = fakeChain(conn);
+  const keeper = new Keeper(loadConfig(env), chain, asRepo(repo), quiet);
+  await keeper.runTask("discover");
+  // the node that serves the big read is 40 slots behind the one that named the slot
+  conn.gpaSlot = conn.slot - 40;
+  await keeper.runTask("rewards");
+  assert.deepEqual(conn.minContextSlots, [conn.slot], "the node was told the earliest slot it may answer from");
+  assert.deepEqual([repo.of("insertSample").length, repo.of("createPendingEpoch").length, labels(chain)], [0, 0, []], "a stale answer is refused: no sample, no round");
+  assert.ok((repo.of("recordRun") as [{ error?: string }][]).some(([r]) => /below the slot asked for/.test(r.error ?? "")), "and the pass says why");
+  // the same pass against a node that has caught up
+  conn.gpaSlot = null;
+  await keeper.runTask("rewards");
+  assert.deepEqual([repo.of("insertSample").length, labels(chain)], [1, ["post_rewards_epoch"]]);
+});
+
+test("SR-11: a second attempt at a one-snapshot round stores its snapshot under a new id and names that id in its file", async () => {
+  const conn = await cluster();
+  await rewardsCoin(conn, (r) => Object.assign(r, { nextEpoch: bn(4), nextDevEpoch: bn(0) }));
+  const repo = new MemRepo();
+  repo.epochFiles = [0n, 1n, 2n, 3n].map((epochId) => ({ asset: 0 as const, epochId, commitment: "00".repeat(32) }));
+  // an earlier attempt at round 4 stored its snapshot, and the round never landed
+  repo.sampleRows = [{ id: "cut-0-4", periodIdx: null }];
+  const keeper = new Keeper(loadConfig(env), fakeChain(conn), asRepo(repo), quiet);
+  await keeper.runTask("discover");
+  await keeper.runTask("rewards");
+  const [stored] = repo.of("insertSample")[0] as [{ id: string }];
+  assert.equal(stored.id, `cut-0-4-s${conn.slot}`, "never the id whose published file already holds other balances");
+  const [, , , file] = repo.of("createPendingEpoch")[0] as Pending;
+  const f = JSON.parse(file.body);
+  assert.deepEqual([f.window, f.lookback, f.samples.map((x: { id: string }) => x.id), f.samples[0].path.endsWith(`/${stored.id}.bin`)], [[stored.id], [stored.id], [stored.id], true]);
+  assert.match(stored.id, /^[a-z0-9-]{1,40}$/, "an id the public sample route serves");
+  // a first attempt keeps the plain id
+  const conn2 = await cluster();
+  await rewardsCoin(conn2, (r) => Object.assign(r, { nextEpoch: bn(0), nextDevEpoch: bn(0) }));
+  const repo2 = new MemRepo();
+  const keeper2 = new Keeper(loadConfig(env), fakeChain(conn2), asRepo(repo2), quiet);
+  await keeper2.runTask("discover");
+  await keeper2.runTask("rewards");
+  assert.equal((repo2.of("insertSample")[0] as [{ id: string }])[0].id, "cut-0-0");
+});
+
+test("SR-15: a sample of a sampling period is served only once its period is revealed, and 'not yet' looks like 'not there'", async () => {
+  const conn = await cluster();
+  const mint = k().toBase58();
+  const repo = new MemRepo();
+  repo.sampleRows = [{ id: "p3-0", periodIdx: 3n }, { id: "p2-1", periodIdx: 2n }, { id: "cut-0-7", periodIdx: null }];
+  for (const s of repo.sampleRows) repo.sampleBodies.set(s.id, new Uint8Array([1, 2, 3]));
+  repo.periodRows = [{ idx: 2n, status: "revealed" }, { idx: 3n, status: "open" }];
+  const keeper = new Keeper(loadConfig(env), fakeChain(conn), asRepo(repo), quiet);
+  const get = (id: string) => keeper.files(`/samples/${mint}/${id}.bin`);
+  assert.equal(await get("p3-0"), null, "the open period's sample is not there for anybody yet");
+  assert.equal(await get("p9-9"), null, "exactly like a sample that does not exist");
+  assert.deepEqual((await get("p2-1"))?.body, new Uint8Array([1, 2, 3]), "a revealed period's sample is public");
+  assert.deepEqual((await get("cut-0-7"))?.body, new Uint8Array([1, 2, 3]), "a round's own snapshot belongs to no period");
+  // an abandoned period never reveals, so its samples stay private
+  repo.periodRows = [{ idx: 2n, status: "revealed" }, { idx: 3n, status: "abandoned" }];
+  assert.equal(await get("p3-0"), null);
+  repo.periodRows = [{ idx: 2n, status: "revealed" }, { idx: 3n, status: "revealed" }];
+  assert.ok(await get("p3-0"), "and it appears with the reveal");
 });
