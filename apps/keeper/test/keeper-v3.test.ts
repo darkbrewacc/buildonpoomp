@@ -175,6 +175,10 @@ class FakeConn {
   async getSlot() {
     return this.slot;
   }
+  blockHeight = 4_000;
+  async getBlockHeight() {
+    return this.blockHeight;
+  }
   async getBlockTime() {
     return this.time;
   }
@@ -217,7 +221,7 @@ function memcmpBs58(data: Buffer, f: { offset: number; bytes: string }): boolean
 
 // ---- the chain: records what was simulated and what was sent -----------------------------
 const ixName = (ix: TransactionInstruction): string => (ix.programId.equals(PROGRAM) ? ((anchor.coder.instruction as unknown as { decode(d: Buffer): { name: string } | null }).decode(ix.data)?.name ?? "?") : ix.programId.toBase58());
-function fakeChain(conn: FakeConn, o: { failSim?: string[]; simLogs?: string[]; dryRun?: boolean; onSend?: (label: string) => void | Promise<void> } = {}) {
+function fakeChain(conn: FakeConn, o: { failSim?: string[]; simLogs?: string[]; dryRun?: boolean; onSend?: (label: string) => void | Promise<void>; sendResult?: (label: string, names: string[]) => Partial<TxResult> | undefined } = {}) {
   const sent: { label: string; names: string[] }[] = [];
   const simulated: string[][] = [];
   let n = 0;
@@ -238,9 +242,11 @@ function fakeChain(conn: FakeConn, o: { failSim?: string[]; simLogs?: string[]; 
     },
     send: async (label: string, ixs: TransactionInstruction[]) => {
       if (o.dryRun) return result(true, true);
-      sent.push({ label, names: ixs.map(ixName) });
+      const names = ixs.map(ixName);
+      sent.push({ label, names });
       await o.onSend?.(label);
-      return result(true, false);
+      const over = o.sendResult?.(label, names);
+      return over ? { ...result(over.ok ?? false, false), ...over } : result(true, false);
     },
   };
   return chain as typeof chain & Chain;
@@ -292,8 +298,9 @@ class MemRepo {
   async getAccruals() {
     return this.accruals;
   }
+  openEpochs: unknown[] = [];
   async listOpenEpochs() {
-    return [];
+    return this.openEpochs;
   }
   async listSamplePeriods() {
     return [];
@@ -307,8 +314,12 @@ class MemRepo {
   async createPendingEpoch(e: NewEpoch, claims: ClaimRow[], accrualsAfter: Map<string, bigint> | null, file: { commitment: string; body: string } | null) {
     this.note("createPendingEpoch", e, claims, accrualsAfter, file);
   }
-  async confirmEpoch() {}
-  async abandonEpoch() {}
+  async confirmEpoch(mint: string, asset: number, epochId: bigint) {
+    this.note("confirmEpoch", mint, asset, epochId);
+  }
+  async abandonEpoch(mint: string, asset: number, epochId: bigint) {
+    this.note("abandonEpoch", mint, asset, epochId);
+  }
   async indexBatch(_mint: string, events: EventRow[]) {
     this.note("indexBatch", events);
     return events.length;
@@ -1212,4 +1223,111 @@ test("SR-06: a task that uses up its time budget stops, says so apart from liven
   assert.equal(visited[1] !== first, true, "the next pass starts with the coin the last one did not reach");
   assert.equal(visited.length, 3, "and then goes round to the first again");
   assert.equal(keeper.overruns.index?.count, 1, "a pass that fits its budget adds no overrun");
+});
+
+// ---- SR-16 / SR-10: rounds this keeper did not post, and rounds it gives up on -----------------------
+/** A reward epoch account as the program writes it. */
+async function epochAccount(mint: PublicKey, epochId: bigint, o: { root?: number; commitment?: Uint8Array; asset?: 0 | 1 } = {}): Promise<{ address: PublicKey; acc: Acc }> {
+  const { epochAddress } = await import("@bop/sdk");
+  // the account ends in a byte vector (the claim bitmap), which `blank` leaves no room to decode
+  const zero = Buffer.alloc(coder.size("rewardEpoch") + 64);
+  coder.accountDiscriminator("rewardEpoch").copy(zero);
+  const raw = coder.decode("rewardEpoch", zero);
+  Object.assign(raw, { claimedBitmap: Buffer.alloc(1), vault: vaultPda(PROGRAM, mint), epochId: bn(epochId), asset: o.asset ?? 0, merkleRoot: [...new Uint8Array(32).fill(o.root ?? 9)], totalAmount: bn(50_000_000), numLeaves: 2, postedAt: bn(NOW - 60), claimStart: bn(NOW + 5), expiresAt: bn(NOW + 86_400), payer: k(), commitment: [...(o.commitment ?? new Uint8Array(32).fill(3))] });
+  return { address: epochAddress(PROGRAM, mint, epochId, o.asset ?? 0), acc: await encoded("rewardEpoch", raw) };
+}
+
+test("SR-16: a round on chain that this keeper holds no file for is an alert with a fixed code, raised once", async () => {
+  const conn = await cluster();
+  // next_epoch is 2: rounds 0 and 1 exist. This keeper posted round 0 (it has the file); round 1 is somebody else's.
+  const { mint } = await rewardsCoin(conn, (r) => Object.assign(r, { nextEpoch: bn(2), nextDevEpoch: bn(0), lastEpochPostedAt: bn(NOW) }));
+  const key = mint.toBase58();
+  const mine = await epochAccount(mint, 0n, { commitment: new Uint8Array(32).fill(1) });
+  const theirs = await epochAccount(mint, 1n, { root: 8 });
+  conn.put(mine.address, mine.acc).put(theirs.address, theirs.acc);
+  const repo = new MemRepo();
+  repo.epochFiles = [{ asset: 0, epochId: 0n, commitment: "01".repeat(32) }];
+  const lines: { level: string; msg: string }[] = [];
+  const log = createLogger("error", {}, (l) => lines.push(JSON.parse(l)));
+  const chain = fakeChain(conn);
+  const keeper = new Keeper(loadConfig(env), chain, asRepo(repo), log);
+  await keeper.runTask("discover");
+  assert.equal(await keeper.runTask("rewards"), true);
+  assert.deepEqual(keeper.alerts.map((a) => [a.code, a.mint, a.asset, a.epochId]), [["foreign_round", key, 0, "1"]]);
+  assert.equal(lines.filter((l) => /^ALERT: a reward round is on chain that this keeper did not post/.test(l.msg)).length, 1);
+  assert.deepEqual(labels(chain), [], "the foreign round was posted a moment ago, so this keeper's own round is not due");
+  // a second pass compares nothing again and adds nothing
+  await keeper.runTask("rewards");
+  assert.equal(keeper.alerts.length, 1);
+
+  // a file of this keeper's whose commitment is not what the chain holds under that id: also a finding
+  const conn2 = await cluster();
+  const c2 = await rewardsCoin(conn2, (r) => Object.assign(r, { nextEpoch: bn(1), nextDevEpoch: bn(0), lastEpochPostedAt: bn(NOW) }));
+  const other = await epochAccount(c2.mint, 0n, { commitment: new Uint8Array(32).fill(7) });
+  conn2.put(other.address, other.acc);
+  const repo2 = new MemRepo();
+  repo2.epochFiles = [{ asset: 0, epochId: 0n, commitment: "01".repeat(32) }];
+  const keeper2 = new Keeper(loadConfig(env), fakeChain(conn2), asRepo(repo2), quiet);
+  await keeper2.runTask("discover");
+  await keeper2.runTask("rewards");
+  assert.deepEqual(keeper2.alerts.map((a) => [a.code, a.epochId]), [["round_mismatch", "0"]]);
+
+  // an id that was used and closed with no record here (a round posted and expired or cancelled while nobody looked)
+  const conn3 = await cluster();
+  await rewardsCoin(conn3, (r) => Object.assign(r, { nextEpoch: bn(1), nextDevEpoch: bn(0), lastEpochPostedAt: bn(NOW) }));
+  const keeper3 = new Keeper(loadConfig(env), fakeChain(conn3), asRepo(new MemRepo()), quiet);
+  await keeper3.runTask("discover");
+  await keeper3.runTask("rewards");
+  assert.deepEqual(keeper3.alerts.map((a) => a.code), ["round_closed_unseen"]);
+});
+
+test("SR-10: a round that failed to send is given up only when it can no longer land", async () => {
+  const { postCannotLand } = await import("../src/keeper.js");
+  // the rule itself
+  assert.equal(postCannotLand({ ok: false, signature: "S", error: '{"InstructionError":[2,{"Custom":6001}]}' }), true, "executed and failed: a signature runs once");
+  assert.equal(postCannotLand({ ok: false, signature: null, error: "Simulation failed. " }), true, "refused by the node's preflight before it was forwarded");
+  assert.equal(postCannotLand({ ok: false, signature: "S", error: "timed out waiting for confirmation (the transaction may still land until its blockhash expires)" }), false);
+  assert.equal(postCannotLand({ ok: false, signature: "S", error: "blockhash expired before the transaction confirmed" }), false, "one node's count of the height is not the chain's");
+  assert.equal(postCannotLand({ ok: false, signature: null, error: "fetch failed" }), false, "a transport error after the node may have forwarded it");
+
+  const run = async (result: Partial<TxResult>) => {
+    const conn = await cluster();
+    const { mint } = await rewardsCoin(conn, (r) => Object.assign(r, { nextEpoch: bn(0), nextDevEpoch: bn(0) }));
+    const repo = new MemRepo();
+    const chain = fakeChain(conn, { sendResult: (label) => (label === "post_rewards_epoch" ? result : undefined) });
+    const keeper = new Keeper(loadConfig(env), chain, asRepo(repo), quiet);
+    await keeper.runTask("discover");
+    await keeper.runTask("rewards");
+    return { conn, mint, repo, chain, keeper };
+  };
+  // failed on chain: abandoned at once, as before
+  const failed = await run({ ok: false, signature: "S1", error: '{"InstructionError":[2,{"Custom":6001}]}' });
+  assert.equal(failed.repo.of("abandonEpoch").length, 1);
+
+  // timed out with 150 blocks of validity left: the row stays pending and no second round is cut over it
+  const late = await run({ ok: false, signature: "S2", error: "timed out waiting for confirmation (the transaction may still land until its blockhash expires)", lastValidBlockHeight: 4_150 });
+  assert.equal(late.repo.of("abandonEpoch").length, 0, "not given up while it can still land");
+  const [row] = late.repo.of("createPendingEpoch")[0] as Pending;
+  late.repo.openEpochs = [{ ...row, status: "pending", createdAt: Math.floor(Date.now() / 1000) - 10_000, claimStart: null, expiresAt: null, postSignature: null }];
+  await late.keeper.runTask("rewards");
+  assert.equal(late.repo.of("abandonEpoch").length, 0, "an old row is not enough while the blockhash is still valid at finalized");
+  assert.equal(late.repo.of("createPendingEpoch").length, 1, "and nothing new is posted over a round that may still land");
+  // once the finalized height has passed the blockhash's last valid one, and the account is still not there, it is given up
+  late.conn.blockHeight = 4_151;
+  await late.keeper.runTask("rewards");
+  assert.equal(late.repo.of("abandonEpoch").length, 1);
+
+  // the same round landing late is confirmed, not abandoned
+  const landed = await run({ ok: false, signature: "S3", error: "blockhash expired before the transaction confirmed", lastValidBlockHeight: 4_150 });
+  const [row3] = landed.repo.of("createPendingEpoch")[0] as Pending;
+  landed.repo.openEpochs = [{ ...row3, status: "pending", createdAt: Math.floor(Date.now() / 1000), claimStart: null, expiresAt: null, postSignature: null }];
+  const { fromHex } = await import("@bop/sdk");
+  const there = await epochAccount(landed.mint, 0n, { commitment: fromHex(row3.commitment!) });
+  const raw = coder.decode("rewardEpoch", there.acc.data);
+  raw.merkleRoot = [...fromHex(row3.merkleRoot)];
+  landed.conn.put(there.address, await encoded("rewardEpoch", raw));
+  await landed.keeper.runTask("rewards");
+  // (the fake vault still says next_epoch 0, so the pass goes on to cut the same round again and finds it there too)
+  assert.ok(landed.repo.of("confirmEpoch").length >= 1);
+  assert.equal(landed.repo.of("abandonEpoch").length, 0);
 });

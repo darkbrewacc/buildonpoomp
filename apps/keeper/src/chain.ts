@@ -182,6 +182,8 @@ export interface TxResult {
   error: string | null;
   /** Name of the bop_vault error, when the logs carry one. */
   errorCode: string | null;
+  /** SR-10: the block height this transaction's blockhash is valid to, when it was signed and sent. */
+  lastValidBlockHeight?: number | null;
 }
 
 export interface ChainOptions {
@@ -267,9 +269,9 @@ export class Chain {
       this.opts.log.info("dry run: transaction simulated, not sent", { label, ok: r.ok, error: r.error, errorCode: r.errorCode, events: r.events.map((e) => e.name) });
       return r;
     }
-    const fail = (error: string, logs: string[] = [], signature: string | null = null): TxResult => ({ ok: false, simulated: false, signature, slot: null, logs, events: [], error, errorCode: anchorErrorCode(logs) });
+    let lastValidBlockHeight: number | null = null;
+    const fail = (error: string, logs: string[] = [], signature: string | null = null): TxResult => ({ ok: false, simulated: false, signature, slot: null, logs, events: [], error, errorCode: anchorErrorCode(logs), lastValidBlockHeight });
     let tx: VersionedTransaction;
-    let lastValidBlockHeight: number;
     try {
       const bh = await this.connection.getLatestBlockhash("confirmed");
       lastValidBlockHeight = bh.lastValidBlockHeight;
@@ -307,11 +309,11 @@ export class Chain {
             }
             await sleep(300);
           }
-          return { ok: true, simulated: false, signature, slot, logs, events: parseVaultEvents(this.programId, logs), error: null, errorCode: null };
+          return { ok: true, simulated: false, signature, slot, logs, events: parseVaultEvents(this.programId, logs), error: null, errorCode: null, lastValidBlockHeight };
         }
         if (!st) {
           const height = await this.connection.getBlockHeight("confirmed");
-          if (height > lastValidBlockHeight) return fail("blockhash expired before the transaction confirmed", [], signature);
+          if (height > (lastValidBlockHeight ?? Number.POSITIVE_INFINITY)) return fail("blockhash expired before the transaction confirmed", [], signature);
           if (Date.now() - lastSend > 2_000) {
             lastSend = Date.now();
             await this.connection.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 0 }).catch(() => {});

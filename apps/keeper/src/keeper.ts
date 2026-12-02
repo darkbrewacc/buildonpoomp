@@ -165,6 +165,18 @@ interface Coin extends TaskCoin {
   milestones: MilestonesState | null;
 }
 
+/** SR-16: one finding for a person. `code` is a fixed word, so /healthz never carries free text. */
+export interface KeeperAlert {
+  code: "foreign_round" | "round_mismatch" | "round_closed_unseen";
+  mint: string;
+  asset: EpochAsset;
+  epochId: string;
+  at: string;
+}
+const MAX_ALERTS = 100;
+/** SR-16: how many of a coin's newest rounds are compared with this keeper's records when it first sees the coin. */
+const FOREIGN_ROUND_LOOKBACK = 16n;
+
 /** The dev lock is released to the creator in steps of this fraction of the creator's portion (half a percent: at most 200 transactions per lock). */
 const DEV_RELEASE_STEP_DIVISOR = 200n;
 
@@ -207,6 +219,19 @@ const KINDS: Record<string, EventKind> = {
 };
 /** Events that are not stored: one per market reading would swamp the table (the milestones rows carry the latest reading). */
 const SKIPPED_EVENTS = new Set(["MarketObserved"]);
+
+/**
+ * SR-10: true when a failed send can never land. Either it has a signature and an error that is not about waiting
+ * (it was executed and failed, and a signature runs once), or it has no signature and the node's preflight
+ * simulation refused it, which happens before anything is forwarded. A timeout, an expired blockhash and a
+ * transport error say nothing about whether the transaction is still on its way.
+ */
+export function postCannotLand(r: Pick<TxResult, "ok" | "signature" | "error">): boolean {
+  if (r.ok) return false;
+  const error = r.error ?? "";
+  if (/timed out|blockhash expired/i.test(error)) return false;
+  return r.signature ? true : /simulation failed/i.test(error);
+}
 
 export function eventToRow(e: VaultEvent, signature: string, slot: number, blockTime: number | null, feePayer: string | null = null): EventRow {
   let d = e.data;
@@ -260,6 +285,18 @@ export class Keeper {
   private resumeAt = new Map<TaskName, number>();
   /** SR-06: tasks that ran out of budget, for /healthz and the alert. Not a liveness signal. */
   readonly overruns: Partial<Record<TaskName, { count: number; lastAt: string; coinsLeft: number }>> = {};
+  /**
+   * SR-16: findings a person must look at (a reward round this keeper did not post, a round on chain that is not
+   * the one it sent). Listed on /healthz apart from liveness, like the overruns: a restart fixes none of them.
+   * Kept for the life of the process, newest last, at most `MAX_ALERTS`.
+   */
+  readonly alerts: KeeperAlert[] = [];
+  /** SR-16: per coin and kind of round, the first epoch id not yet compared with this keeper's own records. */
+  private roundsCheckedTo = new Map<string, bigint>();
+  /** SR-10: the block height after which a sent round can no longer land, by "mint|asset|epoch id". Memory only. */
+  private postValidUntil = new Map<string, number>();
+  /** SR-13: claims that failed on their own, by "mint|asset|epoch id|leaf": when to try again, and how often it failed. */
+  private claimBackoff = new Map<string, { until: number; fails: number }>();
 
   constructor(
     private readonly cfg: Config,
@@ -919,11 +956,19 @@ export class Keeper {
       const onchain = await getRewardEpoch(conn, c.mint, e.epochId, { programId: this.cfg.programId, asset: e.asset });
       const next = e.asset === 0 ? c.vault.nextEpoch : c.vault.nextDevEpoch;
       if (e.status === "pending") {
+        const id = `${key}|${e.asset}|${e.epochId}`;
         if (onchain && toHex(onchain.merkleRoot) === e.merkleRoot) {
           await this.repo.confirmEpoch(key, e.asset, e.epochId, { signature: null, postedAt: Number(onchain.postedAt), claimStart: Number(onchain.claimStart), expiresAt: Number(onchain.expiresAt) });
+          this.postValidUntil.delete(id);
           this.log.info("pending epoch found on-chain, confirmed", { mint: key, asset: e.asset, epochId: e.epochId });
-        } else if (onchain || next > e.epochId || Math.floor(Date.now() / 1000) - e.createdAt > PENDING_EPOCH_GRACE_SECS) {
+        } else if (onchain || next > e.epochId) {
+          // SR-16: this id is taken on chain by a round that is not the one this keeper sent
+          this.raise(onchain ? "round_mismatch" : "round_closed_unseen", key, e.asset, e.epochId, { expectedRoot: e.merkleRoot, onChainRoot: onchain ? toHex(onchain.merkleRoot) : null });
           await this.repo.abandonEpoch(key, e.asset, e.epochId);
+          this.postValidUntil.delete(id);
+        } else if (await this.canNoLongerLand(id, e.createdAt)) {
+          await this.repo.abandonEpoch(key, e.asset, e.epochId);
+          this.postValidUntil.delete(id);
           this.log.warn("pending epoch never landed, abandoned", { mint: key, asset: e.asset, epochId: e.epochId });
         } else waiting[e.asset] = true;
         continue;
@@ -938,6 +983,55 @@ export class Keeper {
       }
     }
     return { waiting };
+  }
+
+  /**
+   * SR-10: true once a round this keeper sent can no longer land. The epoch account was read just before and did
+   * not exist, so what is left to rule out is a transaction still in flight: it can land until its blockhash
+   * expires. When this process sent it, that is known exactly (the block height the blockhash is valid to, read
+   * at finalized so a node that runs ahead cannot say "expired" early). After a restart only the row's age is
+   * left, and the grace is longer than any blockhash lives.
+   */
+  private async canNoLongerLand(id: string, createdAt: number): Promise<boolean> {
+    const validUntil = this.postValidUntil.get(id);
+    if (validUntil !== undefined) return (await this.chain.connection.getBlockHeight("finalized")) > validUntil;
+    return Math.floor(Date.now() / 1000) - createdAt > PENDING_EPOCH_GRACE_SECS;
+  }
+
+  /** SR-16: records a finding for a person and says it loudly. One entry per round and kind. */
+  private raise(code: KeeperAlert["code"], mint: string, asset: EpochAsset, epochId: bigint, detail: Record<string, unknown> = {}): void {
+    if (this.alerts.some((a) => a.code === code && a.mint === mint && a.asset === asset && a.epochId === epochId.toString())) return;
+    this.alerts.push({ code, mint, asset, epochId: epochId.toString(), at: new Date().toISOString() });
+    if (this.alerts.length > MAX_ALERTS) this.alerts.shift();
+    const what = { foreign_round: "a reward round is on chain that this keeper did not post", round_mismatch: "a reward round on chain is not the one this keeper sent under that id", round_closed_unseen: "a reward round id was used on chain and this keeper holds no record of it" }[code];
+    this.log.error(`ALERT: ${what}. If nobody you know posted it, treat the rewards key as stolen: the guardian can cancel the round until it expires (docs/RUNBOOK.md)`, { mint, asset, epochId, ...detail });
+  }
+
+  /**
+   * SR-16: every round id below the vault's next one must be a round this keeper posted. A posted round keeps its
+   * file here for good (only a round that never landed loses it), so an id with no file, or with a file that is
+   * not what the chain committed to, was posted by somebody else: the signal the guardian's cancel window depends
+   * on. Each id is compared once per process; a coin seen for the first time has its newest ids compared.
+   */
+  private async checkForeignRounds(c: Coin): Promise<void> {
+    const key = c.mint.toBase58();
+    let files: { asset: EpochAsset; epochId: bigint; commitment: string }[] | null = null;
+    for (const asset of [0, 1] as const) {
+      const next = asset === 0 ? c.vault.nextEpoch : c.vault.nextDevEpoch;
+      const mark = `${key}|${asset}`;
+      const floor = next > FOREIGN_ROUND_LOOKBACK ? next - FOREIGN_ROUND_LOOKBACK : 0n;
+      const seen = this.roundsCheckedTo.get(mark);
+      const from = seen === undefined || seen < floor ? floor : seen;
+      if (from >= next) continue;
+      files ??= await this.repo.listEpochFiles(key);
+      for (let id = from; id < next; id++) {
+        const mine = files.find((f) => f.asset === asset && f.epochId === id);
+        const onchain = await getRewardEpoch(this.chain.connection, c.mint, id, { programId: this.cfg.programId, asset });
+        if (!mine) this.raise(onchain ? "foreign_round" : "round_closed_unseen", key, asset, id, onchain ? { onChainRoot: toHex(onchain.merkleRoot), postedAt: onchain.postedAt, claimStart: onchain.claimStart, expiresAt: onchain.expiresAt } : {});
+        else if (onchain && toHex(onchain.commitment) !== mine.commitment) this.raise("round_mismatch", key, asset, id, { expectedCommitment: mine.commitment, onChainCommitment: toHex(onchain.commitment) });
+      }
+      this.roundsCheckedTo.set(mark, next);
+    }
   }
 
   /** Samples of revealed periods with their balances loaded, oldest first. */
@@ -1060,6 +1154,8 @@ export class Keeper {
       }
       const v = await this.refresh(c);
       const { waiting } = await this.reconcileEpochs(c, now);
+      // after the reconcile, so a round of this keeper's own that just landed is already on record
+      await this.checkForeignRounds(c);
       if (!this.mayPost || !this.repo.writable && !this.chain.dryRun) return;
       const delay = BigInt(this.cfg.rewardsClaimDelaySecs);
       const periods = v.loyaltyMode === 1 || v.devHasShares ? await this.repo.listSamplePeriods(key) : [];
@@ -1189,13 +1285,20 @@ export class Keeper {
   private async finishPost(c: Coin, asset: EpochAsset, epochId: bigint, root: string, r: TxResult): Promise<void> {
     if (r.simulated) return;
     const key = c.mint.toBase58();
+    const id = `${key}|${asset}|${epochId}`;
     const onchain = await getRewardEpoch(this.chain.connection, c.mint, epochId, { programId: this.cfg.programId, asset });
     if (onchain && toHex(onchain.merkleRoot) === root) {
       await this.repo.confirmEpoch(key, asset, epochId, { signature: r.signature, postedAt: Number(onchain.postedAt), claimStart: Number(onchain.claimStart), expiresAt: Number(onchain.expiresAt) });
       await this.refresh(c);
-    } else if (!r.ok && !/timed out/.test(r.error ?? "")) {
-      // failed on-chain, rejected by preflight, or its blockhash expired: it can never land
+    } else if (!r.ok && postCannotLand(r)) {
+      // it ran and failed on chain, or the node's own simulation refused it before forwarding: it can never land
       await this.repo.abandonEpoch(key, asset, epochId);
+    } else if (!r.ok) {
+      // SR-10: anything else (a timeout, an expired blockhash by one node's count, a send that errored after the
+      // node may have forwarded it) can still land. The row stays pending; the next pass reads the chain again and
+      // gives the round up only once its blockhash is expired at finalized (`canNoLongerLand`).
+      if (r.lastValidBlockHeight != null) this.postValidUntil.set(id, r.lastValidBlockHeight);
+      this.log.warn("a reward round was sent and is not on chain yet; it stays pending until it lands or can no longer land", { mint: key, asset, epochId, signature: r.signature, error: r.error });
     }
   }
 
