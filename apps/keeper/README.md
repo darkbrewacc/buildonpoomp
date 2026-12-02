@@ -247,3 +247,21 @@ bash ../../scripts/with-test-db.sh bash ../../scripts/smoke-keeper.sh   # the bu
 `npm test` needs no cluster and no database: the `upstream` tests drive the real check over a fake connection that can only read accounts, and the new SQL is checked against a fake pool that records the statements it is given. What that SQL does to a real PostgreSQL is covered by the migration tests in `packages/db`, by the end-to-end run, and for version 3 by the six `SQL:` tests of `test/keeper-v3.test.ts`, which run when `TEST_DATABASE_URL` is set and apply `schema.sql` and every migration to a fresh database first. The version 3 tests drive the real keeper over accounts encoded with the program's own coder, a chain fake that records what was simulated and what was sent, and a database fake that records the writes.
 
 The end-to-end run launches a SOL coin and a USDC coin with every feature, a coin priced in a quote-control token and a coin priced in another pump.fun coin, trades them through the SDK's trading builders, and takes them through fee collection, buyback and burn, team payouts, loyalty epochs with claims, burn milestones, graduation with the split switching, and dev-lock milestones paying holders. A plain SOL coin then covers what version 1's run covered: the one-transaction launch, one-snapshot rewards, recovery after a crash between sending an epoch and recording it, an abandoned epoch and an expired one. It uses the TEST build of the program (seconds instead of hours) and never leaves this machine.
+
+### The cold-key tool: `npm run ops` (2026-12, never run against a public cluster)
+
+`src/ops.ts` and `src/ops-main.ts` build the transactions the upgrade authority, the admin, the guardian and the lookup table's authority sign, as UNSIGNED transactions. The tool reads no key file, signs nothing and sends nothing; `test/ops.test.ts` fails if a signing or sending call is added.
+
+```
+RPC_URL=... BOP_VAULT_PROGRAM_ID=... EXPECTED_CLUSTER=devnet npm run ops -- status
+... npm run ops -- build init-platform | table-create | table-freeze | set-upgrade-authority
+... npm run ops -- build update-platform | accept-admin | set-guardian | veto-rewards-authority | cancel-round
+BOP_VAULT_PROGRAM_ID=... npm run ops -- explain <base64>      # no network: read a transaction back on a second machine
+```
+
+- `EXPECTED_CLUSTER` is always required and must be the cluster the node really is. On mainnet-beta it also needs `OPS_MAINNET_APPROVED` set to the phrase in `src/ops.ts`. The owner has not set it.
+- It refuses to run when a `*_KEYPAIR`, `SAMPLE_MASTER_SECRET` or similar variable is set: run it in a shell that holds no key.
+- Each operation takes addresses and numbers from the environment (`ADMIN`, `GUARDIAN`, `TREASURY`, `REWARDS_AUTHORITY`, `UPGRADE_AUTHORITY`, `PLATFORM_FEE_BPS`, `MIN_CLAIM_WINDOW_SECS`, `TABLE_AUTHORITY`, `LOOKUP_TABLE`, `NEW_*`, `MINT`, `EPOCH_ID`, `ASSET`, `ROUND_PAYER`); a missing one is named in the refusal.
+- `build` prints, per transaction: what it does, warnings to read, every account and its flags, the message's sha256 and the unsigned transaction as base64. Signing is done elsewhere: a multisig's transaction importer, or a wallet that signs a serialized transaction with a hardware key. That signing step is not part of this repository and has not been tried.
+- `status` is the read-back after every setup step: upgrade authority, program hash, the TEST BUILD string, the platform's roles, the table's contents and whether it is frozen, each compared with `EXPECT_*`. What was not given is printed as "not checked".
+- A transaction built from a recent blockhash is valid for about a minute. A hardware-wallet or multisig flow that takes longer needs a durable nonce, which this tool does not build yet.
