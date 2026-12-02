@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MAINNET_APPROVAL_PHRASE, resolveConfig } from "../lib/config";
-import { CLUSTER_NAME, MAINNET_WORDING_TO_CONFIRM, NETWORK, networkFromCluster, networkOf, notEnabledMessage, previewLabel, previewSentence, statusLabel, statusSentence, type Network } from "../lib/network";
+import { CLUSTER_NAME, EXPLORER_QUERY, MAINNET_WORDING_TO_CONFIRM, NETWORK, networkFromCluster, networkOf, networkWords, explorerQueryOf, explorerNameOf, notEnabledMessage, previewLabel, previewSentence, statusLabel, statusSentence, type Network } from "../lib/network";
 import { SAY_DISCLOSURE, disclosureError } from "../lib/disclosure";
 import { fileError } from "../lib/holders";
 import { copyProblems } from "./copy-rules.test";
@@ -86,8 +86,8 @@ test("a build whose configuration was refused never falls back to calling itself
   assert.equal(CLUSTER_NAME, NETWORK);
   assert.equal(disclosureError(null, "x").cluster, CLUSTER_NAME);
   assert.equal(fileError(null, "x").cluster, CLUSTER_NAME);
-  // the only literal devnet fallbacks left build explorer links, which need a real cluster name
-  const allowed = new Set(["components/coin-dialog/format.ts", "components/coin/format.ts"]);
+  // no file is excused: the explorer links take their network from lib/network.ts too
+  const allowed = new Set<string>();
   const offenders: string[] = [];
   const walk = (dir: string) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -102,4 +102,23 @@ test("a build whose configuration was refused never falls back to calling itself
   };
   for (const d of ["app", "components", "lib"]) walk(path.join(web, d));
   assert.deepEqual(offenders, []);
+});
+
+test("explorer links follow the build's network, and a build that names none never links to devnet", () => {
+  assert.equal(explorerQueryOf("devnet", null), "?cluster=devnet");
+  assert.equal(explorerQueryOf("mainnet-beta", "https://rpc.example.invalid"), "");
+  assert.equal(explorerQueryOf("localnet", "http://127.0.0.1:18899"), "?cluster=custom&customUrl=http%3A%2F%2F127.0.0.1%3A18899");
+  assert.equal(explorerQueryOf("localnet", null), "?cluster=custom&customUrl=http%3A%2F%2F127.0.0.1%3A8899");
+  // refused mainnet, or a cluster this code does not know
+  const refused = networkOf("mainnet-beta", null);
+  assert.equal(refused, "none");
+  assert.equal(explorerQueryOf(refused, null), "");
+  assert.equal(/devnet/.test(explorerQueryOf(refused, "https://api.devnet.solana.com")), false);
+  assert.equal(explorerNameOf("localnet"), "Solana Explorer, pointed at this computer");
+  assert.equal(explorerNameOf(refused), "Solana Explorer");
+  // in a sentence the build never prints "none"
+  assert.equal(networkWords(refused), "this network");
+  assert.equal(networkWords("devnet"), "devnet");
+  // this run has nothing configured: the devnet preview, as always
+  assert.equal(EXPLORER_QUERY, "?cluster=devnet");
 });

@@ -74,3 +74,25 @@ export const NETWORK: Network = networkOf(process.env.NEXT_PUBLIC_CLUSTER, CONFI
  * always was, and a refused mainnet build is "none": nothing it prints calls itself devnet.
  */
 export const CLUSTER_NAME: Network = CONFIG.cluster ?? NETWORK;
+
+/**
+ * The query Solana Explorer needs to show this build's network. Devnet names itself, localnet points the explorer at
+ * the local RPC, and mainnet needs none. A build that names no network ("none") adds none either: it must not send a
+ * reader to devnet's explorer, which is what a hard-coded fallback did.
+ */
+export function explorerQueryOf(network: Network, rpcUrl: string | null | undefined): string {
+  if (network === "devnet") return "?cluster=devnet";
+  if (network === "localnet") return `?cluster=custom&customUrl=${encodeURIComponent(rpcUrl ?? "http://127.0.0.1:8899")}`;
+  return "";
+}
+
+/** The explorer's name as a link says it. */
+export const explorerNameOf = (network: Network): string => (network === "localnet" ? "Solana Explorer, pointed at this computer" : "Solana Explorer");
+
+/** The network inside a sentence ("on devnet"). A build that names no network says "this network", never "none". */
+export const networkWords = (network: Network): string => (network === "none" ? "this network" : network);
+
+/** This build's explorer query, explorer name and in-sentence network name. */
+export const EXPLORER_QUERY = explorerQueryOf(CLUSTER_NAME, CONFIG.rpcUrl);
+export const EXPLORER_NAME = explorerNameOf(CLUSTER_NAME);
+export const NETWORK_WORDS = networkWords(CLUSTER_NAME);

@@ -1,6 +1,6 @@
 // Formatting for the coin screens. Everything is computed in UTC from ISO strings, so the server and
 // the browser print the same characters. Token amounts are whole tokens (the fixed supply is 1,000,000,000).
-import { CONFIG } from "@/lib/config";
+import { CLUSTER_NAME as BUILD_NETWORK, EXPLORER_NAME, EXPLORER_QUERY, NETWORK_WORDS } from "@/lib/network";
 import { TOTAL_SUPPLY, type Rules, type VaultEvent, type VaultEventKind } from "@/lib/platform-shared";
 
 export const isoDate = (iso: string | number | Date) => new Date(iso).toISOString().slice(0, 10);
@@ -46,13 +46,13 @@ export const ACTION: Record<VaultEventKind, string> = {
 /** Newest first. Events in the same minute keep their on-chain order, reversed. */
 export const newestFirst = (events: VaultEvent[]) => [...events].reverse().sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 
-// Links out, per cluster. With no cluster configured the site is the devnet preview it has always been.
-const CLUSTER = CONFIG.cluster ?? "devnet";
-const explorerQuery = CLUSTER === "mainnet-beta" ? "" : CLUSTER === "localnet" ? `?cluster=custom&customUrl=${encodeURIComponent(CONFIG.rpcUrl ?? "http://127.0.0.1:8899")}` : `?cluster=${CLUSTER}`;
+// Links out, per network. The network comes from lib/network.ts, so a build whose configuration is refused never links to devnet.
+const explorerQuery = EXPLORER_QUERY;
 export const explorerTx = (signature: string) => `https://explorer.solana.com/tx/${signature}${explorerQuery}`;
 export const explorerAddress = (address: string) => `https://explorer.solana.com/address/${address}${explorerQuery}`;
-export const explorerName = CLUSTER === "localnet" ? "Solana Explorer, pointed at this computer" : "Solana Explorer";
+export const explorerName = EXPLORER_NAME;
 export const pumpCoinUrl = (mint: string) => `https://pump.fun/coin/${mint}`;
 /** pump.fun's own site lists mainnet coins only, so the link is offered on mainnet and explained everywhere else. */
-export const PUMP_SITE_HAS_COIN = CLUSTER === "mainnet-beta";
-export const CLUSTER_NAME = CLUSTER;
+export const PUMP_SITE_HAS_COIN = BUILD_NETWORK === "mainnet-beta";
+/** The network inside a sentence: "devnet", "localnet", "mainnet-beta", or "this network" when the build names none. */
+export const CLUSTER_NAME = NETWORK_WORDS;
