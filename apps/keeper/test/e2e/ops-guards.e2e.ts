@@ -174,9 +174,11 @@ interface Proc {
   port: number;
 }
 function startKeeper(env: Record<string, string>, port: number): Proc {
-  // A group of its own: tsx runs the keeper in a child of the process spawned here, and a SIGKILL to that wrapper
-  // alone leaves the keeper running with no parent, which keeps the test runner from ever exiting.
-  const child = spawn(TSX, ["src/main.ts"], { cwd: KEEPER_DIR, detached: true, env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", PORT: String(port), ...env } });
+  // One node process with tsx loaded as a hook, as production runs one `node dist/main.js` process, so the SIGTERMs
+  // below reach the keeper's own handler. Through the `tsx` command they would reach a wrapper instead, which relays
+  // the signal and, if the keeper's event loop is busy for more than about 30 ms (as it is while starting), kills the
+  // keeper with SIGKILL and exits 143. Still a group of its own, so every way this file ends can kill it whole.
+  const child = spawn(process.execPath, ["--import", "tsx", "src/main.ts"], { cwd: KEEPER_DIR, detached: true, env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", PORT: String(port), ...env } });
   groups.add(child);
   const lines: Record<string, unknown>[] = [];
   let buf = "";
