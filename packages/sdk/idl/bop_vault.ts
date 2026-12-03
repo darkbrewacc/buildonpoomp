@@ -9060,6 +9060,14 @@ export type BopVault = {
           {
             "name": "asset",
             "type": "u8"
+          },
+          {
+            "name": "bucketBefore",
+            "docs": [
+              "SR-04: the vault's unassigned holder bucket just before this round was taken from it, so a",
+              "reader of the round's file can check the bucket the file says it shared out."
+            ],
+            "type": "u64"
           }
         ]
       }

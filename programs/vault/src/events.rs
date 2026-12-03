@@ -239,6 +239,9 @@ pub struct RewardsEpochPosted {
     pub commitment: [u8; 32],
     pub weighting: u8,
     pub asset: u8,
+    /// SR-04: the vault's unassigned holder bucket just before this round was taken from it, so a
+    /// reader of the round's file can check the bucket the file says it shared out.
+    pub bucket_before: u64,
 }
 
 #[event]

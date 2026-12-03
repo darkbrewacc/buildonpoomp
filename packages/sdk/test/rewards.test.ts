@@ -18,6 +18,7 @@ import {
   deriveSampleSeed,
   encodeSampleFile,
   epochFileCommitment,
+  fetchPostedBucketBefore,
   planDevShares,
   planEpoch,
   sampleCommitment,
@@ -169,7 +170,7 @@ test("published epoch files: canonical bytes, and an epoch that recomputes from 
   const text = canonicalJson(file);
   const fetchSample = async (s: { id: string }) => bodies[Number(s.id.split("-")[1])]!;
   const onChain = { commitment: epochFileCommitment(text), merkleRoot: tree.root };
-  assert.deepEqual(await verifyEpochFile(text, { fetchSample, onChain }), { ok: true, problems: [] });
+  assert.deepEqual(await verifyEpochFile(text, { fetchSample, onChain: { ...onChain, bucketBefore: BigInt((JSON.parse(text) as EpochFile).bucket) } }), { ok: true, problems: [] });
   // the late buyer C is in one of two samples: half her balance, no boost, so less per coin than A and B
   const w = (k: string) => weights.get(k)!.weight;
   assert.ok(w(C) * 100n < w(A) * 400n);
@@ -285,9 +286,9 @@ test("verifyEpochFile version 2: a round on a coin with the early rule recompute
   const lineA = r.file.weights.find((w) => w.wallet === A)!;
   assert.deepEqual([lineA.avg, lineA.countable, lineA.floor, lineA.weight], ["1400", "400", "400", (400n * 15_000n).toString()], "the 1000 window coins weigh nothing");
   const onChain = { commitment: epochFileCommitment(r.text), merkleRoot: r.tree.root, sniperWindowSlots: 10 };
-  assert.deepEqual(await verifyEpochFile(r.text, { fetchSample: r.fetchSample, onChain }), { ok: true, problems: [] });
+  assert.deepEqual(await verifyEpochFile(r.text, { fetchSample: r.fetchSample, onChain: { ...onChain, bucketBefore: BigInt(r.file.bucket) } }), { ok: true, problems: [] });
   // with the trades in hand every countable figure is recomputed, not just bounded
-  assert.deepEqual(await verifyEpochFile(r.text, { fetchSample: r.fetchSample, onChain, countedBuys: counted, programId: r.programId }), { ok: true, problems: [] });
+  assert.deepEqual(await verifyEpochFile(r.text, { fetchSample: r.fetchSample, onChain: { ...onChain, bucketBefore: BigInt(r.file.bucket) }, countedBuys: counted, programId: r.programId }), { ok: true, problems: [] });
 
   const broken = async (change: (f: EpochFile) => void, expect: RegExp, opts: Partial<Parameters<typeof verifyEpochFile>[1]> = {}) => {
     const f = JSON.parse(r.text) as EpochFile;
@@ -350,7 +351,7 @@ test("verifyEpochFile version 2: a round on a coin with the early rule recompute
 test("verifyEpochFile: version 1 files are unchanged, and a version it does not know is refused", async () => {
   const v1 = buildRound({ accruals: { [A]: 7n } });
   assert.equal(v1.file.version, 1);
-  assert.deepEqual(await verifyEpochFile(v1.text, { fetchSample: v1.fetchSample, onChain: { commitment: epochFileCommitment(v1.text), merkleRoot: v1.tree.root, sniperWindowSlots: 0 } }), { ok: true, problems: [] });
+  assert.deepEqual(await verifyEpochFile(v1.text, { fetchSample: v1.fetchSample, onChain: { commitment: epochFileCommitment(v1.text), merkleRoot: v1.tree.root, sniperWindowSlots: 0, bucketBefore: BigInt(v1.file.bucket) } }), { ok: true, problems: [] });
   assert.ok(v1.file.leaves.some((l) => l.holder === C), "with no rule a transfer receiver earns like anyone");
   const change = async (f: (x: EpochFile) => void) => {
     const x = JSON.parse(v1.text) as EpochFile;
@@ -560,4 +561,79 @@ test("SR-04: a round's opening accruals must be what the round before it closed 
   const dev = buildRound({ version: 3, asset: 1 });
   assert.deepEqual(await verifyEpochFile(dev.text, { fetchSample: dev.fetchSample, previous }), { ok: true, problems: [] });
   assert.deepEqual(await change(dev, (x) => (x.previous = ref)), ["a dev-token round carries no accruals and follows no round"]);
+});
+
+// ---- SR-04, the program half: the bucket a file shares out against the bucket the chain held ----------------
+test("SR-04: a fee file may not share out a larger bucket than the chain held before the round", async () => {
+  const r = buildRound({ version: 3, epochId: "0", previous: null });
+  const bucket = BigInt(r.file.bucket);
+  const onChain = { commitment: epochFileCommitment(r.text), merkleRoot: r.tree.root };
+  const run = (bucketBefore?: bigint) => verifyEpochFile(r.text, { fetchSample: r.fetchSample, onChain: { ...onChain, ...(bucketBefore === undefined ? {} : { bucketBefore }) } });
+  // the same bucket: nothing to say
+  assert.deepEqual(await run(bucket), { ok: true, problems: [] });
+  // the chain held less than the file shares out: refused
+  assert.deepEqual((await run(bucket - 1n)).problems, [`the file shares out a bucket of ${bucket} and the chain held ${bucket - 1n} before the round`]);
+  // the chain held more (fees booked between the plan and the post): accepted, and said
+  const more = await run(bucket + 5n);
+  assert.equal(more.ok, true);
+  assert.deepEqual(more.notChecked, [`the file's bucket (${bucket}) is smaller than the chain's before the round (${bucket + 5n}): fees booked between the plan and the post, which only makes the round smaller`]);
+  // no event given: the round is not refused, and the result says the bucket was not compared
+  const none = await run();
+  assert.equal(none.ok, true);
+  assert.deepEqual(none.notChecked, ["the file's bucket was not compared with the chain: the round's posted event was not given"]);
+  // a dev-token round has no holder bucket on chain to compare
+  const dev = buildRound({ asset: 1 });
+  assert.deepEqual(await verifyEpochFile(dev.text, { fetchSample: dev.fetchSample, onChain: { commitment: epochFileCommitment(dev.text), merkleRoot: dev.tree.root, bucketBefore: 1n } }), { ok: true, problems: [] });
+});
+
+test("SR-04: the posted event of a round is read from the transaction that made its epoch account", async () => {
+  const programId = Keypair.generate().publicKey;
+  const other = Keypair.generate().publicKey;
+  const epoch = Keypair.generate().publicKey;
+  const mint = Keypair.generate().publicKey;
+  const idl = bopVaultIdl(programId) as unknown as { events: { name: string; discriminator: number[] }[] };
+  const coder = new BorshCoder(idl as unknown as Idl);
+  const posted = (e: PublicKey, bucketBefore: number) =>
+    `Program data: ${Buffer.concat([
+      Buffer.from(idl.events.find((x) => x.name === "RewardsEpochPosted")!.discriminator),
+      coder.types.encode("RewardsEpochPosted", { mint, epoch: e, epoch_id: new BN(3), merkle_root: Array(32).fill(1), total_amount: new BN(500), num_leaves: 2, claim_start: new BN(10), expires_at: new BN(20), min_leaf_amount: new BN(1), commitment: Array(32).fill(2), weighting: 0, asset: 0, bucket_before: new BN(bucketBefore) }),
+    ]).toString("base64")}`;
+  const wrap = (program: PublicKey, line: string) => [`Program ${program.toBase58()} invoke [1]`, "Program log: Instruction: PostRewardsEpoch", line, `Program ${program.toBase58()} success`];
+  const node = (history: { signature: string; err?: unknown; logs?: string[] }[]) => {
+    const asked: string[] = [];
+    return {
+      asked,
+      connection: {
+        // newest first, as a node answers
+        getSignaturesForAddress: async (_a: PublicKey, o: { limit: number; before?: string }) => {
+          const all = [...history].reverse();
+          const from = o.before ? all.findIndex((h) => h.signature === o.before) + 1 : 0;
+          return all.slice(from, from + o.limit).map((h) => ({ signature: h.signature, err: h.err ?? null }));
+        },
+        getTransaction: async (sig: string) => {
+          asked.push(sig);
+          const h = history.find((x) => x.signature === sig);
+          return h?.logs ? { slot: 1, meta: { err: h.err ?? null, logMessages: h.logs } } : null;
+        },
+      } as never,
+    };
+  };
+  // the creation, then later transactions that name the account (claims, spam)
+  const later = Array.from({ length: 30 }, (_, i) => ({ signature: `later${i}`, logs: [] as string[] }));
+  const good = node([{ signature: "post", logs: wrap(programId, posted(epoch, 12_345)) }, ...later]);
+  assert.equal(await fetchPostedBucketBefore(good.connection, programId, epoch), 12_345n);
+  assert.deepEqual(good.asked, ["post"], "the oldest transaction is read first");
+  // transactions that named the address before its round existed are stepped over; a failed one is never read
+  const early = node([{ signature: "spam0", logs: [] }, { signature: "failed", err: { InstructionError: [0, "Custom"] }, logs: wrap(programId, posted(epoch, 1)) }, { signature: "post", logs: wrap(programId, posted(epoch, 777)) }]);
+  assert.equal(await fetchPostedBucketBefore(early.connection, programId, epoch), 777n);
+  assert.deepEqual(early.asked, ["spam0", "post"]);
+  // an event of another epoch account, or printed by another program, is not this round's
+  assert.equal(await fetchPostedBucketBefore(node([{ signature: "x", logs: wrap(programId, posted(Keypair.generate().publicKey, 5)) }]).connection, programId, epoch), null);
+  assert.equal(await fetchPostedBucketBefore(node([{ signature: "x", logs: wrap(other, posted(epoch, 5)) }]).connection, programId, epoch), null);
+  // nothing to read, a node that no longer serves the transaction, a history past the limit: null, never a guess
+  assert.equal(await fetchPostedBucketBefore(node([]).connection, programId, epoch), null);
+  assert.equal(await fetchPostedBucketBefore(node([{ signature: "gone" }]).connection, programId, epoch), null);
+  const long = node([{ signature: "post", logs: wrap(programId, posted(epoch, 9)) }, ...Array.from({ length: 2_500 }, (_, i) => ({ signature: `s${i}`, logs: [] as string[] }))]);
+  assert.equal(await fetchPostedBucketBefore(long.connection, programId, epoch, { maxSignatures: 2_000 }), null);
+  assert.equal(await fetchPostedBucketBefore(long.connection, programId, epoch), 9n);
 });

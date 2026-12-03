@@ -27,7 +27,7 @@
 //   WATCH_LOOKBACK       optional: how many of each coin's newest rounds to check (default 8)
 //   WATCH_ALLOWED_OFFCURVE  optional: off-curve owners the reader accepts as holders (comma separated)
 import { Connection, PublicKey } from "@solana/web3.js";
-import { epochFileCommitment, getRewardEpoch, listVaults, toHex, verifyEpochFile, type EpochAsset, type RewardEpochState, type VaultState } from "@bop/sdk";
+import { epochAddress, epochFileCommitment, fetchPostedBucketBefore, getRewardEpoch, listVaults, toHex, verifyEpochFile, type EpochAsset, type RewardEpochState, type VaultState } from "@bop/sdk";
 
 export interface RoundFinding {
   mint: string;
@@ -55,6 +55,11 @@ export interface WatchDeps {
   /** A published file as text, or null when the place it is published at has none. Throws when that place cannot be reached. */
   fetchText: (path: string) => Promise<string | null>;
   fetchBytes: (path: string) => Promise<Uint8Array | null>;
+  /**
+   * SR-04: `bucket_before` of the fee round's posted event (`fetchPostedBucketBefore`), or null when it cannot
+   * be read. Without this function, or on null, the round's `notChecked` says the bucket was not compared.
+   */
+  bucketBefore?: (mint: PublicKey, epochId: bigint) => Promise<bigint | null>;
   /** For a `resets` marker: the transaction that released the bucket. */
   connection?: Pick<Connection, "getTransaction">;
   lookback?: number;
@@ -87,6 +92,14 @@ export async function watchRounds(deps: WatchDeps): Promise<WatchReport> {
         if (text === null && finding.problems.length === 0) finding.problems.push("this round is on chain and has no published file: nobody can recompute it, which is what a round the keeper did not post looks like");
         if (text !== null) {
           if (toHex(epochFileCommitment(text)) !== toHex(onChain.commitment)) finding.problems.push("the published file does not hash to the commitment the round carries on chain");
+          let bucketBefore: bigint | null = null;
+          if (asset === 0 && deps.bucketBefore) {
+            try {
+              bucketBefore = await deps.bucketBefore(v.mint, id);
+            } catch {
+              bucketBefore = null; // reported below as not compared
+            }
+          }
           try {
             const r = await verifyEpochFile(text, {
               fetchSample: async (s) => {
@@ -94,7 +107,7 @@ export async function watchRounds(deps: WatchDeps): Promise<WatchReport> {
                 if (!body) throw new Error(`sample ${s.id} is not published`);
                 return body;
               },
-              onChain: { commitment: onChain.commitment, merkleRoot: onChain.merkleRoot, sniperWindowSlots: v.sniperWindowSlots },
+              onChain: { commitment: onChain.commitment, merkleRoot: onChain.merkleRoot, sniperWindowSlots: v.sniperWindowSlots, ...(bucketBefore !== null ? { bucketBefore } : {}) },
               programId: deps.programId,
               connection: deps.connection,
               offCurveAllowed: deps.allowedOffCurve ?? new Set(),
@@ -166,6 +179,7 @@ async function main(): Promise<void> {
     programId: cfg.programId,
     vaults: async () => (await listVaults(connection, { programId: cfg.programId })).filter((v) => only.size === 0 || only.has(v.mint.toBase58())),
     epoch: (mint, asset, epochId) => getRewardEpoch(connection, mint, epochId, { programId: cfg.programId, asset }),
+    bucketBefore: (mint, epochId) => fetchPostedBucketBefore(connection, cfg.programId, epochAddress(cfg.programId, mint, epochId, 0)),
     fetchText: async (path) => (await get(path))?.text() ?? null,
     fetchBytes: async (path) => {
       const r = await get(path);

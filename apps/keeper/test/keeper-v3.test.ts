@@ -1122,11 +1122,23 @@ test("the round watcher passes a round the keeper posted, and names a forged fil
     epoch: async (_m: PublicKey, asset: 0 | 1, id: bigint) => (asset === 0 ? onChain.get(id.toString()) ?? null : null),
     fetchText: async (p: string) => published.get(p) ?? null,
     fetchBytes: async () => sample,
+    // what the round's posted event says the vault's holder bucket was before the round (SR-04, the program half)
+    bucketBefore: async () => BigInt(f.bucket),
     ...over,
   });
   const clean = await watchRounds(deps());
   assert.deepEqual([clean.coins, clean.roundsChecked, clean.findings, clean.notes], [1, 1, [], []]);
   assert.deepEqual(formatReport(clean), ["1 coins, 1 rounds checked, 0 with problems"]);
+
+  // a file that shares out more than the chain held before the round is a finding
+  const short = await watchRounds(deps({ bucketBefore: async () => BigInt(f.bucket) - 1n }));
+  assert.deepEqual(short.findings.map((x) => x.problems), [[`the file shares out a bucket of ${f.bucket} and the chain held ${BigInt(f.bucket) - 1n} before the round`]]);
+  // an event that cannot be read (null, a throw, no reader at all) is said, never passed over in silence
+  for (const over of [{ bucketBefore: async () => null }, { bucketBefore: async () => { throw new Error("node down"); } }, { bucketBefore: undefined }]) {
+    const unread = await watchRounds(deps(over));
+    assert.deepEqual(unread.findings, []);
+    assert.deepEqual(unread.notes.map((x) => x.notChecked), [["the file's bucket was not compared with the chain: the round's posted event was not given"]]);
+  }
 
   // a round on chain that nobody published a file for: what a round posted with a stolen key looks like
   onChain.set("1", { commitment: new Uint8Array(32).fill(7), merkleRoot: new Uint8Array(32).fill(8) });

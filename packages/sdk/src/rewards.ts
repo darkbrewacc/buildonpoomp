@@ -310,7 +310,19 @@ export interface VerifyEpochFileOptions {
    * leaves the early rule out of a coin that has one (or brings one to a coin
    * that has none, or names another window) is refused.
    */
-  onChain?: { commitment: Uint8Array; merkleRoot: Uint8Array; sniperWindowSlots?: number };
+  onChain?: {
+    commitment: Uint8Array;
+    merkleRoot: Uint8Array;
+    sniperWindowSlots?: number;
+    /**
+     * SR-04: `bucket_before` of the round's `RewardsEpochPosted` event (`fetchPostedBucketBefore`): the vault's
+     * unassigned holder bucket just before the round was taken from it. With it a fee file that shares out a
+     * larger bucket than the chain held is refused. A file that states a smaller one is accepted and noted:
+     * fees booked between the keeper's plan and its post make the chain's bucket larger, and a smaller stated
+     * bucket only makes the round smaller. Without it the result says so in `notChecked`.
+     */
+    bucketBefore?: bigint;
+  };
   /**
    * Needed for a file that carries a `resets` marker: the marker is accepted
    * only when this connection confirms that its signature holds a
@@ -375,6 +387,45 @@ function earlyBlockProblems(e: EpochFileEarly, newestSampleSlot: bigint | null):
   return out;
 }
 
+/**
+ * SR-04: `bucket_before` of the `RewardsEpochPosted` event that made the fee epoch account `epoch`, for
+ * `verifyEpochFile`'s `onChain.bucketBefore`. The event is read from the oldest successful transaction in the
+ * epoch account's history that carries it, which is the one that created the account.
+ *
+ * Returns null when it cannot be found: the node no longer serves that transaction, the history is longer than
+ * `maxSignatures` (default 5,000: anyone can add transactions to an address), or the program that posted the round
+ * is a build from before the event carried the field, or more than 200 older transactions name the address (an
+ * epoch address can be worked out, and named, before its round exists). Null means "not checked", never "fine".
+ */
+export async function fetchPostedBucketBefore(
+  connection: Pick<Connection, "getSignaturesForAddress" | "getTransaction">,
+  programId: PublicKey,
+  epoch: PublicKey,
+  o: { maxSignatures?: number } = {},
+): Promise<bigint | null> {
+  const max = o.maxSignatures ?? 5_000;
+  const all: { signature: string; failed: boolean }[] = [];
+  let before: string | undefined;
+  for (;;) {
+    const page = await connection.getSignaturesForAddress(epoch, { limit: 1_000, ...(before ? { before } : {}) }, "confirmed");
+    for (const s of page) all.push({ signature: s.signature, failed: s.err !== null && s.err !== undefined });
+    if (page.length < 1_000) break;
+    if (all.length >= max) return null;
+    before = page[page.length - 1]!.signature;
+  }
+  // newest first from the node: the account's creation is among the oldest, so walk from the end
+  for (let i = all.length - 1; i >= 0 && i >= all.length - 200; i--) {
+    if (all[i]!.failed) continue;
+    const tx = await connection.getTransaction(all[i]!.signature, { commitment: "confirmed", maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION });
+    if (!tx || !tx.meta || tx.meta.err) continue;
+    for (const e of parseVaultEvents(programId, tx.meta.logMessages ?? [])) {
+      if (e.name !== "RewardsEpochPosted" || !(e.data.epoch instanceof PublicKey) || !e.data.epoch.equals(epoch)) continue;
+      return typeof e.data.bucketBefore === "bigint" ? e.data.bucketBefore : null;
+    }
+  }
+  return null;
+}
+
 /** True when `signature` succeeded and carries a `StalledRewardsReleased` of `programId` for `mint`. */
 async function stallReleaseConfirmed(connection: Pick<Connection, "getTransaction">, programId: PublicKey, mint: string, signature: string): Promise<boolean> {
   let tx;
@@ -425,6 +476,13 @@ export async function verifyEpochFile(text: string, opts: VerifyEpochFileOptions
     if (toHex(opts.onChain.merkleRoot) !== f.merkleRoot) problems.push("the on-chain merkle root is not the file's root");
   }
   if (opts.programId && opts.programId.toBase58() !== f.programId) problems.push("the file is for another program");
+  if (opts.onChain && f.asset === 0) {
+    const chainBucket = opts.onChain.bucketBefore;
+    if (chainBucket === undefined) notChecked.push("the file's bucket was not compared with the chain: the round's posted event was not given");
+    else if (!isCount(f.bucket)) problems.push("the file's bucket is not a number");
+    else if (BigInt(f.bucket) > chainBucket) problems.push(`the file shares out a bucket of ${f.bucket} and the chain held ${chainBucket} before the round`);
+    else if (BigInt(f.bucket) < chainBucket) notChecked.push(`the file's bucket (${f.bucket}) is smaller than the chain's before the round (${chainBucket}): fees booked between the plan and the post, which only makes the round smaller`);
+  }
   const early = version >= 2 && f.early ? f.early : null;
   const resets = version >= 2 && f.resets ? f.resets : [];
   if (version === 1 && (f.early !== undefined || f.resets !== undefined || f.weights.some((w) => w.countable !== undefined))) problems.push("a version 1 file carries version 2 fields");

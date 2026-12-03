@@ -14,6 +14,7 @@ export {
   deriveSampleSeed,
   encodeSampleFile,
   epochFileCommitment,
+  fetchPostedBucketBefore,
   planDevShares,
   planEpoch,
   sampleCommitment,

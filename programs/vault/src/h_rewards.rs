@@ -102,6 +102,7 @@ pub fn post_rewards_epoch(
         commitment,
         weighting: e.weighting,
         asset: ASSET_QUOTE,
+        bucket_before,
     });
     Ok(())
 }

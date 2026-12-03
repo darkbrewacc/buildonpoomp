@@ -17,9 +17,10 @@ test("generated IDL is the one in idl/ and declares what the client relies on", 
   assert.deepEqual(sdk.BOP_VAULT_IDL_JSON, json);
   // Version 3: 42 version 2 instructions plus the nine of PLAN 4.5; one new
   // account (HeldShare); ten new events; 21 appended errors. Since then: one
-  // more error, InboxChanged (CPI-2).
+  // more error, InboxChanged (CPI-2), and `bucket_before` on RewardsEpochPosted (SR-04).
   assert.equal(json.instructions.length, 51);
   assert.deepEqual([json.accounts.length, json.events.length, json.errors.length], [5, 45, 125]);
+  assert.ok(json.events.length > 0 && json.types.find((t: { name: string }) => t.name === "RewardsEpochPosted").type.fields.some((f: { name: string }) => f.name === "bucket_before"), "the posted event carries the bucket before the round");
   assert.deepEqual(sdk.VAULT_EVENT_NAMES.length, 45);
   // Version 3 appends error codes and never renumbers: 6000 to 6102 are the
   // earlier builds', unchanged, and the v3 block runs 6103 to 6123.
