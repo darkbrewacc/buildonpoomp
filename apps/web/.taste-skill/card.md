@@ -216,3 +216,10 @@ Left as it was: where he stands beside the button on a narrow column (phones, ta
 - Changes: the two `format.ts` files (`components/coin`, `components/coin-dialog`) no longer keep their own `?? "devnet"` fallback. The explorer query, the explorer's name and the network named inside a sentence come from `lib/network.ts`. A build whose configuration is refused (mainnet without the approval phrase, an unknown cluster) used to link to Solana Explorer with `?cluster=devnet` and say "on devnet" in the coin pop-up; it now adds no cluster to the link and says "this network".
 - Checked: typecheck clean, 220 site tests pass (one new in `test/network.test.ts`; the "no devnet fallback" test now excuses no file).
 - Not checked in a browser for this change: a refused build renders nothing a link could be made from unless example coins are shown, and the devnet build's links are the same strings as before.
+
+## The example coin follows the network, 2026-12-03 (short path, entry 0)
+
+- Stays: the direction, every token, the layout, every component, and every word a devnet build shows. No motion, no new library, colour or token. One value in `lib/disclosure.ts`.
+- Changes: the example coin's fine print (`EXAMPLE_DISCLOSURE`) had "devnet" typed in, so its pop-up said "This is a devnet preview. The money here is test money." on every build. It now takes the build's own network, the same way the launch form's panel does: localnet says localnet, a refused build says "preview" and names no network, and an approved mainnet build prints no preview sentence for the example.
+- Found by the independent review of the branch, not by a browser.
+- Checked: typecheck clean, 220 site tests pass (the example test now compares the example's network with the build's). Not checked in a browser for this change: on devnet, the only network the site has run on, the strings are the same as before.

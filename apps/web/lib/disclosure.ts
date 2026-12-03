@@ -752,7 +752,8 @@ export const EXAMPLE_DISCLOSURE: Disclosure = {
       devBuy: { amount: 1, cliffDays: 30, vestDays: 180 },
       extras: { pair: "sol", gradSplit: null, loyalty: null, minEligibleCoins: null, team: null, burn: null, devMilestones: null, confirmHours: null, claimDays: null, early: null, stallDays: null, trial: null, vestFromGraduation: false },
     },
-    { platformFeeBps: null, launcher: EXAMPLE_LAUNCHER, cluster: "devnet", preview: true, now: Date.parse("2026-11-28T09:00:00Z") / 1000 },
+    // the build's own network, as the launch form's panel does: a build that is not on devnet never says "devnet preview" here
+    { platformFeeBps: null, launcher: EXAMPLE_LAUNCHER, cluster: CLUSTER_NAME, preview: CLUSTER_NAME !== "mainnet-beta", now: Date.parse("2026-11-28T09:00:00Z") / 1000 },
   ),
   mint: "ExampLe1111111111111111111111111111111111pump",
 };

@@ -14,6 +14,7 @@ import {
   ROLE_CLAUSES, SAMPLES, SAY_DISCLOSURE, coinAddresses, differenceView, disclosureEnvelope, disclosureError, disclosurePath, factKey, fromForm, inputFromRows, panelView, sayFact, span, unitsOf, wait,
   type CoinDisclosureRow, type DisclosureRows, type SayContext,
 } from "../lib/disclosure";
+import { CLUSTER_NAME } from "../lib/network";
 import { BUYBACK_LIMITS, DEFAULT_SPLIT, EMPTY_VALUES, toInput, type FormValues, type LaunchInput } from "../lib/launch";
 import { toSdkParams, type SdkParams } from "../lib/launch-extras";
 
@@ -310,6 +311,8 @@ test("panelView: all seven groups, in order, with the fixed lines where the plan
 
 test("the example coin's panel is marked as an example and makes up no platform key and no fee", () => {
   assert.equal(EXAMPLE_DISCLOSURE.mint, "ExampLe1111111111111111111111111111111111pump");
+  // the example names the build's own network (devnet in this test run), never a fixed one
+  assert.equal(EXAMPLE_DISCLOSURE.cluster, CLUSTER_NAME);
   assert.match(FINE.example, /^Example\./);
   const view = panelView(EXAMPLE_DISCLOSURE, CTX);
   assert.ok(!view.keys.some((k) => k.role === "admin" || k.role === "guardian" || k.role === "rewards_authority" || k.role === "keeper"));
