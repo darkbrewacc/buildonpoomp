@@ -153,7 +153,9 @@ interface Proc {
   port: number;
 }
 function startKeeper(env: Record<string, string>, port: number): Proc {
-  const child = spawn(TSX, ["src/main.ts"], { cwd: KEEPER_DIR, env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", PORT: String(port), ...env } });
+  // A group of its own: tsx runs the keeper in a child of the process spawned here, and a SIGKILL to that wrapper
+  // alone leaves the keeper running with no parent, which keeps the test runner from ever exiting.
+  const child = spawn(TSX, ["src/main.ts"], { cwd: KEEPER_DIR, detached: true, env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", PORT: String(port), ...env } });
   const lines: Record<string, unknown>[] = [];
   let buf = "";
   const take = (d: Buffer) => {
@@ -226,7 +228,14 @@ before(async () => {
 });
 
 after(async () => {
-  for (const p of procs) if (p.child.exitCode === null) p.child.kill("SIGKILL");
+  // every keeper this file started, and whatever it started, whether or not its wrapper has already gone
+  for (const p of procs) {
+    try {
+      if (p.child.pid) process.kill(-p.child.pid, "SIGKILL");
+    } catch {
+      // the whole group has already exited
+    }
+  }
   await db?.end().catch(() => {});
 });
 
@@ -466,7 +475,7 @@ test("a foreign round: the keeper raises it, the watcher names it, and the guard
     assert.deepEqual(keeper.alerts, [], "its own round is no alert");
     const clean = await watch();
     assert.equal(clean.code, 0, clean.stderr);
-    assert.match(clean.stdout, /^1 coins, 1 rounds checked, 0 with problems$/m);
+    assert.match(clean.stdout, /^1 coins, 1 rounds checked, 0 with problems; not looked at: 0 closed rounds, 0 older than the lookback$/m);
 
     // a round the keeper did not post: signed with the rewards key, as a holder of a copy of that key would
     const v = (await getVaultState(conn, mint, { programId }))!;

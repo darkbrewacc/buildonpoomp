@@ -59,7 +59,6 @@ async function main(): Promise<void> {
     keeper.files,
   );
   const addr = server.address();
-  log.info("health endpoint listening", { port: typeof addr === "object" && addr ? addr.port : cfg.port, path: "/healthz", files: ["/epoch-files/<mint>/<asset>/<epoch id>.json", "/epoch-files/<mint>/index.json", "/samples/<mint>/<sample id>.bin", "/early/<mint>.json"] });
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
@@ -89,6 +88,9 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
   process.on("SIGINT", () => void shutdown("SIGINT"));
   process.on("unhandledRejection", (e) => log.error("unhandled rejection", { error: errorMessage(e) }));
+  // Said only now, with the signal handlers in place: whoever waits for this line before sending SIGTERM (a
+  // supervisor, a test) gets a clean stop. Said earlier, a signal in the gap ended the process with no "stopped".
+  log.info("health endpoint listening", { port: typeof addr === "object" && addr ? addr.port : cfg.port, path: "/healthz", files: ["/epoch-files/<mint>/<asset>/<epoch id>.json", "/epoch-files/<mint>/index.json", "/samples/<mint>/<sample id>.bin", "/early/<mint>.json"] });
 
   keeper.start();
 }
