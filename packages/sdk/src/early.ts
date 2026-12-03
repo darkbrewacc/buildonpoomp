@@ -51,6 +51,12 @@ export interface CreatedSlot {
 
 /** The connection calls this file makes, so a test or a verifier can pass something smaller than a `Connection`. */
 export type EarlyConnection = Pick<Connection, "getAccountInfo" | "getSignaturesForAddress" | "getTransaction">;
+/** What the block-by-block read needs on top of that (SR-06). A node object without these simply has no such read. */
+export type EarlyBlockConnection = EarlyConnection & Pick<Connection, "getBlocks" | "getBlock" | "getFirstAvailableBlock">;
+const canReadBlocks = (c: EarlyConnection): c is EarlyBlockConnection => {
+  const x = c as Partial<EarlyBlockConnection>;
+  return typeof x.getBlocks === "function" && typeof x.getBlock === "function" && typeof x.getFirstAvailableBlock === "function";
+};
 
 const big = (v: bigint | number | string): bigint => BigInt(v);
 const cmpBytes = (a: Uint8Array, b: Uint8Array): number => {
@@ -246,6 +252,51 @@ export interface FetchEarlyOptions {
   commitment?: Finality;
   /** Default `EARLY_MAX_SIGNATURES` per address. */
   maxSignatures?: number;
+  /**
+   * What to do when an address has more transactions after the window than `maxSignatures` (SR-06: anyone can add
+   * transactions to an address's history for the base fee, so the history of a spammed curve can never be paged
+   * back to the window). `fallback` (the default) then reads the window block by block when the node object can;
+   * `never` keeps the refusal; `only` reads block by block from the start.
+   */
+  blocks?: "fallback" | "never" | "only";
+}
+
+/**
+ * SR-06: the window read block by block. A window is at most a few hundred slots, so this costs one call per
+ * block in it however many transactions were sent to the curve or the pool afterwards. Every transaction of every
+ * block in the window is looked at; `collectEarlyBuyers` keeps the buys of this coin, exactly as it does for the
+ * history read, so the two reads give the same list.
+ *
+ * Throws rather than return part of a window: when the node's first available block is after the creation slot,
+ * when the creation slot has no block (a coin is created in a block, so the node or the slot is wrong), or when a
+ * block the node lists cannot be fetched.
+ */
+export async function fetchEarlyBuyersByBlock(connection: EarlyBlockConnection, o: FetchEarlyOptions): Promise<EarlyBuyer[]> {
+  const commitment = o.commitment ?? "finalized";
+  const last = earlyWindowLastSlot(o.createdSlot, o.windowSlots);
+  const quoteMint = o.quoteMint ?? (await quoteMintOf(connection, o.mint, commitment));
+  const pool = canonicalPoolPda(o.mint, quoteMint);
+  const first = await connection.getFirstAvailableBlock();
+  if (BigInt(first) > o.createdSlot) throw new Error(`the node's first available block is ${first}, after the coin's creation slot ${o.createdSlot}: the window cannot be read from it`);
+  const slots = await connection.getBlocks(Number(o.createdSlot), Number(last), commitment);
+  if (!slots.includes(Number(o.createdSlot))) throw new Error(`the node lists no block at the coin's creation slot ${o.createdSlot}: the window cannot be read from it`);
+  const wanted = [bondingCurvePda(o.mint).toBase58(), pool.toBase58()];
+  const txs: { signature: string; tx: VersionedTransactionResponse | null }[] = [];
+  for (const slot of [...slots].sort((a, b) => a - b)) {
+    if (BigInt(slot) < o.createdSlot || BigInt(slot) > last) continue;
+    const block = await connection.getBlock(slot, { commitment, maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION, transactionDetails: "full", rewards: false });
+    if (!block) throw new Error(`the node lists block ${slot} and does not serve it: the window cannot be read from it`);
+    for (const t of block.transactions) {
+      if (!t.meta || t.meta.err) continue;
+      // every buy of the coin names its curve or its pool, in the message itself or through a lookup table
+      const loaded = t.meta.loadedAddresses;
+      const keys = [...t.transaction.message.staticAccountKeys, ...(loaded?.writable ?? []), ...(loaded?.readonly ?? [])];
+      if (!keys.some((k) => wanted.includes(k.toBase58()))) continue;
+      const signature = t.transaction.signatures[0]!;
+      txs.push({ signature, tx: { slot, blockTime: block.blockTime, transaction: t.transaction, meta: t.meta, version: t.version } as VersionedTransactionResponse });
+    }
+  }
+  return collectEarlyBuyers(txs, { mint: o.mint, pool, quoteMint, createdSlot: o.createdSlot, windowSlots: o.windowSlots, exclude: o.exclude ?? new Set(earlyExemptOwners(o.programId, o.mint, quoteMint)) });
 }
 /**
  * Reads the window from the chain: the transactions of the coin's bonding
@@ -263,14 +314,27 @@ export async function fetchEarlyBuyers(connection: EarlyConnection, o: FetchEarl
   const last = earlyWindowLastSlot(o.createdSlot, o.windowSlots);
   const quoteMint = o.quoteMint ?? (await quoteMintOf(connection, o.mint, commitment));
   const pool = canonicalPoolPda(o.mint, quoteMint);
+  const mode = o.blocks ?? "fallback";
+  if (mode === "only") {
+    if (!canReadBlocks(connection)) throw new Error("this node object cannot read blocks");
+    return fetchEarlyBuyersByBlock(connection, { ...o, quoteMint, commitment });
+  }
   const signatures: string[] = [];
   const seen = new Set<string>();
-  for (const address of [bondingCurvePda(o.mint), pool]) {
-    for (const s of await signaturesBetween(connection, address, o.createdSlot, last, commitment, max)) {
-      if (seen.has(s)) continue;
-      seen.add(s);
-      signatures.push(s);
+  try {
+    for (const address of [bondingCurvePda(o.mint), pool]) {
+      for (const s of await signaturesBetween(connection, address, o.createdSlot, last, commitment, max)) {
+        if (seen.has(s)) continue;
+        seen.add(s);
+        signatures.push(s);
+      }
     }
+  } catch (e) {
+    // SR-06: a history too long to page is not the end of the window when the node can serve its blocks
+    if (mode === "fallback" && canReadBlocks(connection) && e instanceof Error && /refusing to return part of the range/.test(e.message)) {
+      return fetchEarlyBuyersByBlock(connection, { ...o, quoteMint, commitment });
+    }
+    throw e;
   }
   const txs: { signature: string; tx: VersionedTransactionResponse | null }[] = [];
   for (const signature of signatures) {

@@ -41,6 +41,7 @@ import {
   epochFileCommitment,
   fetchCountedBuys,
   fetchEarlyBuyers,
+  fetchEarlyBuyersByBlock,
   holderBreakdown,
   inboxPda,
   toHex,
@@ -604,4 +605,84 @@ test("fixture: a real local curve's created_at_slot against its create transacti
   if (!fromCurve) return t.skip(`MEASURED: this fixture's curve carries no created_at_slot; the create transaction is in slot ${fromTx.slot} and that is the source in use`);
   t.diagnostic(`MEASURED: created_at_slot ${fromCurve.slot}, create transaction in slot ${fromTx.slot}`);
   assert.equal(fromCurve.slot, fromTx.slot, "the curve's field and the create transaction name different slots");
+});
+
+// ---- SR-06: the window read block by block -------------------------------------------------------------
+
+/** The same fake node, with blocks: every transaction of `history` in its slot's block, naming the address it is filed under. */
+function fakeBlockNode(o: { accounts: Map<string, { owner: PublicKey; data: Buffer }>; history: Map<string, Fake[]>; firstAvailable?: number; missing?: number[]; noise?: Map<number, Fake[]> }) {
+  const base = fakeConnection({ accounts: o.accounts, history: o.history });
+  const calls = { blocks: 0, lists: 0 };
+  const bySlot = new Map<number, { signature: string; named: PublicKey | null; f: Fake }[]>();
+  const put = (slot: number, row: { signature: string; named: PublicKey | null; f: Fake }) => bySlot.set(slot, [...(bySlot.get(slot) ?? []), row]);
+  for (const [address, list] of o.history) for (const f of list) put(f.tx.slot, { signature: f.signature, named: new PublicKey(address), f });
+  for (const [slot, list] of o.noise ?? []) for (const f of list) put(slot, { signature: f.signature, named: null, f });
+  const connection = {
+    ...(base.connection as object),
+    getFirstAvailableBlock: async () => o.firstAvailable ?? 0,
+    getBlocks: async (from: number, to: number) => {
+      calls.lists += 1;
+      return [...bySlot.keys()].filter((s) => s >= from && s <= to).sort((a, b) => a - b);
+    },
+    getBlock: async (slot: number) => {
+      calls.blocks += 1;
+      if (o.missing?.includes(slot)) return null;
+      const rows = bySlot.get(slot) ?? [];
+      return {
+        blockTime: 1_764_000_000,
+        transactions: rows.map(({ signature, named, f }) => ({
+          meta: f.tx.meta,
+          version: 0,
+          transaction: { signatures: [signature], message: { ...(f.tx.transaction.message as object), staticAccountKeys: [...f.tx.transaction.message.staticAccountKeys, ...(named ? [named] : [])] } },
+        })),
+      };
+    },
+  };
+  return { connection: connection as never, calls, base };
+}
+
+test("SR-06: a curve whose history is too long to page is read block by block, and gives the same window", async () => {
+  const window = [
+    fakeTx(CREATED, [curveBuy(A, 100n)], { [A]: [0n, 100n] }),
+    fakeTx(CREATED + 2n, [curveBuy(B, 200n)], { [B]: [0n, 200n] }),
+    fakeTx(CREATED + 2n, [curveBuy(C, 1n)], { [C]: [0n, 1n] }, { failed: true }),
+  ];
+  const poolTx = fakeTx(CREATED + 3n, [poolBuy(E, 40n)], { [E]: [0n, 40n] });
+  const older = fakeTx(CREATED - 20n, [curveBuy(D, 9n)], { [D]: [0n, 9n] });
+  const afterWindow = fakeTx(CREATED + 11n, [curveBuy(D, 7n)], { [D]: [0n, 7n] });
+  // 2,300 transactions sent to the curve after the window: what address spam looks like
+  const spam = Array.from({ length: 2_300 }, (_, i) => fakeTx(CREATED + 500n + BigInt(i), [], {}));
+  // and a transaction in a window block that names neither the curve nor the pool
+  const noise = new Map([[Number(CREATED) + 1, [fakeTx(CREATED + 1n, [curveBuy(D, 5n)], { [D]: [0n, 5n] })]]]);
+  const accounts = new Map([[curve.toBase58(), curveAccount(CREATED)]]);
+  const history = new Map([[curve.toBase58(), [older, ...window, afterWindow, ...spam]], [pool.toBase58(), [poolTx]]]);
+  const o = { programId, mint, createdSlot: CREATED, windowSlots: 10 };
+
+  // without blocks the history read refuses, as before
+  const plain = fakeConnection({ accounts, history });
+  await assert.rejects(fetchEarlyBuyers(plain.connection, { ...o, maxSignatures: 1_000 }), /refusing to return part/);
+
+  // with blocks the same call falls back, and the answer is the one the history read gives when it is allowed to page
+  const node = fakeBlockNode({ accounts, history, noise });
+  const viaFallback = await fetchEarlyBuyers(node.connection, { ...o, maxSignatures: 1_000 });
+  const viaHistory = await fetchEarlyBuyers(plain.connection, o);
+  assert.deepEqual(viaFallback, viaHistory);
+  assert.deepEqual(viaFallback.map((b) => [b.wallet, b.tokens]), [[A, 100n], [B, 200n], [E, 40n]]);
+  assert.equal(node.calls.lists, 1);
+  assert.equal(node.calls.blocks, 4, "one call per block in the window (slots +0, +1, +2, +3), none for the spam after it");
+  // asked for directly it never touches the address history
+  const direct = fakeBlockNode({ accounts, history, noise });
+  assert.deepEqual(await fetchEarlyBuyersByBlock(direct.connection, o), viaHistory);
+  assert.deepEqual(await fetchEarlyBuyers(direct.connection, { ...o, blocks: "only" }), viaHistory);
+  assert.equal(direct.base.calls.signatures, 0);
+  // `never` keeps the refusal
+  await assert.rejects(fetchEarlyBuyers(node.connection, { ...o, maxSignatures: 1_000, blocks: "never" }), /refusing to return part/);
+  // a node object without blocks cannot be asked for them
+  await assert.rejects(fetchEarlyBuyers(plain.connection, { ...o, blocks: "only" }), /cannot read blocks/);
+
+  // never part of a window: a node that starts after the creation slot, lists no block there, or lists a block it does not serve
+  await assert.rejects(fetchEarlyBuyersByBlock(fakeBlockNode({ accounts, history, firstAvailable: Number(CREATED) + 1 }).connection, o), /first available block/);
+  const noCreate = new Map([[curve.toBase58(), [window[1]!]]]);
+  await assert.rejects(fetchEarlyBuyersByBlock(fakeBlockNode({ accounts, history: noCreate }).connection, o), /no block at the coin's creation slot/);
+  await assert.rejects(fetchEarlyBuyersByBlock(fakeBlockNode({ accounts, history, missing: [Number(CREATED) + 2] }).connection, o), /does not serve it/);
 });

@@ -333,8 +333,8 @@ class MemRepo {
   async abandonEpoch(mint: string, asset: number, epochId: bigint) {
     this.note("abandonEpoch", mint, asset, epochId);
   }
-  async indexBatch(_mint: string, events: EventRow[]) {
-    this.note("indexBatch", events);
+  async indexBatch(mint: string, events: EventRow[], cursor?: { signature: string; slot: number }) {
+    this.note("indexBatch", events, mint, cursor);
     return events.length;
   }
   async listEpochFiles() {
@@ -1177,6 +1177,38 @@ test("the round watcher passes a round the keeper posted, and names a forged fil
 });
 
 // ---- SR-06: cheap address spam cannot hold the loop -------------------------------------------------
+test("SR-06: a transaction that names many vaults is fetched once in a pass, not once per vault", async () => {
+  const conn = await cluster();
+  const one = await rewardsCoin(conn);
+  const two = await rewardsCoin(conn);
+  // the same 40 transactions name both vaults, and one more names only the second
+  const shared = Array.from({ length: 40 }, (_x, i) => ({ signature: `both-${String(i).padStart(2, "0")}`, slot: 100 + i, err: null, blockTime: NOW }));
+  const own = { signature: "only-two", slot: 200, err: null, blockTime: NOW };
+  conn.signatures.set(vaultPda(PROGRAM, one.mint).toBase58(), shared);
+  conn.signatures.set(vaultPda(PROGRAM, two.mint).toBase58(), [...shared, own]);
+  for (const s of [...shared, own]) conn.transactions.set(s.signature, { slot: s.slot, blockTime: NOW, meta: { logMessages: [] }, transaction: { message: { staticAccountKeys: [k()] } } });
+  const read: string[] = [];
+  const realGet = conn.getTransaction.bind(conn);
+  conn.getTransaction = async (signature: string) => {
+    read.push(signature);
+    return realGet(signature);
+  };
+  const repo = new MemRepo();
+  const keeper = new Keeper(loadConfig(env), fakeChain(conn), asRepo(repo), quiet);
+  await keeper.runTask("discover");
+  await keeper.runTask("index");
+  assert.equal(read.length, 41, "40 shared transactions read once, plus the one only the second vault has");
+  assert.equal(new Set(read).size, 41);
+  // both cursors still moved past everything each vault was named in
+  const cursors = repo.of("indexBatch").map((c) => [c[1], (c[2] as { signature: string }).signature]);
+  assert.ok(cursors.some(([m, sig]) => m === one.mint.toBase58() && sig === "both-39"), JSON.stringify(cursors));
+  assert.ok(cursors.some(([m, sig]) => m === two.mint.toBase58() && sig === "only-two"), JSON.stringify(cursors));
+  // nothing is kept between passes: the next pass (the fake repo hands back no cursor) reads them all again, once each
+  read.length = 0;
+  await keeper.runTask("index");
+  assert.equal(read.length, 41);
+});
+
 test("SR-06: the event index reads a bounded number of transactions per pass, and a round waits for an index that has not caught up", async () => {
   const conn = await cluster();
   const { mint } = await rewardsCoin(conn, (r) => Object.assign(r, { rewardsStallSecs: 30 * 86_400 }));
@@ -1198,8 +1230,11 @@ test("SR-06: the event index reads a bounded number of transactions per pass, an
   await keeper.runTask("index");
   assert.deepEqual(read, spam.slice(0, 25).map((s) => s.signature), "one pass reads the 25 oldest and stops");
   // the rewards task brings a stall-rule coin's index up to now first; with a backlog left it posts nothing rather than plan from a stale index
+  // (a keeper of its own, so nothing the index pass above read is still in hand: the bound is what is measured)
   read.length = 0;
-  assert.equal(await keeper.runTask("rewards"), true);
+  const keeperB = new Keeper(loadConfig({ ...env, MAX_INDEX_TX_PER_TICK: "25" }), chain, asRepo(repo), quiet);
+  await keeperB.runTask("discover");
+  assert.equal(await keeperB.runTask("rewards"), true);
   assert.equal(read.length, 25);
   assert.deepEqual([labels(chain), repo.of("createPendingEpoch").length], [[], 0], "no round while the index is behind");
   // with room for the whole history the same coin gets its round

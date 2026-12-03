@@ -15,7 +15,7 @@
 // (the hold that lapsed, the claim link past its deadline, the dev lock's
 // release, the two stall fallbacks) are simulated first and sent only when the
 // simulation passes, so a race lost to somebody else's crank costs nothing.
-import { type Keypair, PublicKey, type TransactionInstruction } from "@solana/web3.js";
+import { type Keypair, PublicKey, type TransactionInstruction, type VersionedTransactionResponse } from "@solana/web3.js";
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { PUMP_SDK } from "@pump-fun/pump-sdk";
 import {
@@ -223,6 +223,8 @@ const KINDS: Record<string, EventKind> = {
 };
 /** Events that are not stored: one per market reading would swamp the table (the milestones rows carry the latest reading). */
 const SKIPPED_EVENTS = new Set(["MarketObserved"]);
+/** SR-06: most transactions the event index keeps from one pass to answer the next vault that names the same one. */
+const INDEX_TX_CACHE_MAX = 2_000;
 
 /**
  * SR-10: true when a failed send can never land. Either it has a signature and an error that is not about waiting
@@ -285,6 +287,12 @@ export class Keeper {
   private wake: (() => void) | null = null;
   private loop: Promise<void> | null = null;
   lastLoopAt = Date.now();
+  /**
+   * SR-06: transactions the event index read in the current pass, by signature. One transaction can name many
+   * vaults (that is what cheap spam does: about 60 addresses fit in one), and every vault's index would
+   * otherwise fetch it again. Emptied at the start of each `index` pass and capped, so it is never a store.
+   */
+  private indexTxCache = new Map<string, VersionedTransactionResponse>();
   /** SR-06: where each task's next pass starts when its last one ran out of budget. */
   private resumeAt = new Map<TaskName, number>();
   /** SR-06: tasks that ran out of budget, for /healthz and the alert. Not a liveness signal. */
@@ -1473,6 +1481,7 @@ export class Keeper {
   async index(): Promise<void> {
     if (!this.repo.writable) return;
     const cursors = new Map((await this.repo.listCoins()).map((r) => [r.mint, r.lastIndexedSignature]));
+    this.indexTxCache.clear();
     await this.eachCoin("index", (c) => cursors.has(c.mint.toBase58()), async (c) => void (await this.indexCoin(c, cursors.get(c.mint.toBase58()) ?? undefined)));
     await this.writePendingFees();
   }
@@ -1513,8 +1522,9 @@ export class Keeper {
       let last: { signature: string; slot: number } | null = null;
       for (const sg of chunk) {
         if (!sg.err) {
-          const t = await conn.getTransaction(sg.signature, { commitment: "confirmed", maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION });
+          const t = this.indexTxCache.get(sg.signature) ?? (await conn.getTransaction(sg.signature, { commitment: "confirmed", maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION }));
           if (!t) break; // not served yet: stop here and pick it up next tick, never skip it
+          if (this.indexTxCache.size < INDEX_TX_CACHE_MAX) this.indexTxCache.set(sg.signature, t);
           const feePayer = feePayerOf(t);
           for (const e of parseVaultEvents(this.cfg.programId, t.meta?.logMessages ?? [])) {
             const m = e.data.mint;

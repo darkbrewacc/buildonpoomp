@@ -29,6 +29,10 @@
 //   EARLY_MAX_COINS_PER_TICK   windows read per tick                (5)
 //   EARLY_MAX_SIGNATURES       most transactions of a curve or pool a
 //                              window read may page through         (20000)
+//                              Past that the window is read block by block
+//                              instead (SR-06: transactions sent to a curve
+//                              after its window cost one call per block of
+//                              the window, however many there are).
 // A window that cannot be read (the node no longer serves the coin's first
 // transactions, or the coin is older than the paging limit) is tried again
 // later, with a growing pause, and never guessed. Until then the coin has no
