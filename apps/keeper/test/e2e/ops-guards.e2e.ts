@@ -117,6 +117,7 @@ async function signAndSend(base64: string, signers: Keypair[], expectInstruction
   const explained = await run("src/ops-main.ts", ["explain", base64], { BOP_VAULT_PROGRAM_ID: programId.toBase58() });
   assert.equal(explained.code, 0, explained.stderr);
   assert.match(explained.stdout, /signatures already in it: 0/, "the tool handed over a transaction nobody has signed");
+  assert.match(explained.stdout, /^message sha256: [0-9a-f]{64}$/m, "the offline reading ends with the digest a second machine compares");
   assert.ok(explained.stdout.includes(expectInstruction), `the offline reading names ${expectInstruction}:\n${explained.stdout}`);
   assert.equal(/UNKNOWN PROGRAM|REFUSE TO SIGN BLIND/.test(explained.stdout), false, explained.stdout);
   for (const s of signers) assert.ok(explained.stdout.includes(s.publicKey.toBase58()), "every signer is named in the reading");
@@ -454,7 +455,7 @@ test("a foreign round: the keeper raises it, the watcher names it, and the guard
   const keeper = new Keeper(cfg, new Chain({ connection: conn, programId, payer: cfg.keeper, dryRun: false, priorityFeeMicroLamports: 0, log, confirmPollMs: 100 }), repo, log);
   const files = await startHealthServer(0, () => ({ ok: true, body: {} }), keeper.files);
   const filesPort = (files.address() as net.AddressInfo).port;
-  const watch = () => run("src/watch-rounds.ts", [], { WATCH_RPC_URL: RPC, WATCH_FILES_URL: `http://127.0.0.1:${filesPort}`, BOP_VAULT_PROGRAM_ID: programId.toBase58(), WATCH_MINTS: key });
+  const watch = () => run("src/watch-rounds.ts", [], { WATCH_EXPECTED_CLUSTER: "localnet", WATCH_RPC_URL: RPC, WATCH_FILES_URL: `http://127.0.0.1:${filesPort}`, BOP_VAULT_PROGRAM_ID: programId.toBase58(), WATCH_MINTS: key });
   try {
     for (const t of ["discover", "index", "collect", "rewards"] as const) {
       await keeper.runTask(t);

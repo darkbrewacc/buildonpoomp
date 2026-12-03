@@ -6,13 +6,14 @@
 //   explain <base64>       read a serialized transaction back in plain words (no network)
 //
 // Operations: init-platform, table-create, table-freeze, set-upgrade-authority,
-// update-platform, accept-admin, set-guardian, veto-rewards-authority, cancel-round.
+// update-platform, accept-admin, set-guardian, veto-rewards-authority,
+// apply-rewards-authority, cancel-round.
 //
 // Always:  RPC_URL, BOP_VAULT_PROGRAM_ID, EXPECTED_CLUSTER (localnet | devnet | mainnet-beta)
 // Mainnet: OPS_MAINNET_APPROVED set to the approval phrase in ops.ts. The owner has not set it.
 //
 // This program reads no key and sends nothing. The setup order for mainnet
-// (docs/HANDOFF.md has the long form), each step followed by `status`:
+// (apps/keeper/README.md, "The setup order for mainnet", has the long form), each step followed by `status`:
 //   1. deploy the audited artifact            (the owner, outside this tool)
 //   2. build init-platform                    signed by the upgrade authority
 //   3. build table-create, then table-freeze  signed by the table authority
@@ -73,8 +74,7 @@ async function main(): Promise<number> {
     out("");
     out(`--- transaction ${i + 1} of ${plan.transactions.length}: ${u.title}`);
     for (const w of u.warnings) out(`READ: ${w}`);
-    for (const l of u.explained) out(l);
-    out(`message sha256: ${u.messageSha256}`);
+    for (const l of u.explained) out(l); // the last of these lines is the message sha256
     out(`unsigned transaction (base64): ${u.base64}`);
   });
   for (const [k, v] of Object.entries(plan.outputs)) out(`${k}: ${v}`);

@@ -28,6 +28,7 @@ import {
   programDataPda,
   setGuardianInstruction,
   updatePlatformInstruction,
+  applyRewardsAuthorityInstruction,
   vetoRewardsAuthorityInstruction,
   type Ctx,
 } from "@bop/sdk";
@@ -49,6 +50,7 @@ export const OPS = [
   "accept-admin",
   "set-guardian",
   "veto-rewards-authority",
+  "apply-rewards-authority",
   "cancel-round",
 ] as const;
 export type Op = (typeof OPS)[number];
@@ -224,6 +226,14 @@ export async function planOp(op: Op, ctx: Ctx, env: Env, facts: { recentSlot?: n
       const guardian = address(env, "GUARDIAN");
       return one("veto_rewards_authority: cancel the pending change of the rewards key", guardian, [await vetoRewardsAuthorityInstruction(ctx, { guardian })]);
     }
+    case "apply-rewards-authority": {
+      // permissionless: the program moves the role only when the time lock has passed and nothing vetoed it
+      const payer = address(env, "PAYER");
+      return one("apply_rewards_authority: the pending rewards authority takes the role, once its time lock has passed", payer, [await applyRewardsAuthorityInstruction(ctx)], [
+        "Anyone may send this; PAYER only pays the fee. The program refuses it before the time lock has passed or when no change is pending.",
+        "After it lands the old rewards key can post nothing. Run `status` and check the rewards authority.",
+      ]);
+    }
     case "cancel-round": {
       const guardian = address(env, "GUARDIAN");
       const mint = address(env, "MINT");
@@ -289,26 +299,62 @@ export function explainTransaction(base64: string, ctx: Ctx): string[] {
   lines.push(`must sign (${signers.length}): ${signers.map((k) => k.toBase58()).join(", ")}`);
   const signed = tx.signatures.filter((s) => s.some((b) => b !== 0)).length;
   lines.push(`signatures already in it: ${signed}`);
-  const coder = getProgram(ctx.connection, ctx.programId).coder.instruction as unknown as { decode(data: Buffer): { name: string } | null };
+  const coder = getProgram(ctx.connection, ctx.programId).coder.instruction as unknown as { decode(data: Buffer): { name: string; data: unknown } | null };
   msg.compiledInstructions.forEach((ix, n) => {
     const program = keys[ix.programIdIndex]!;
     const data = Buffer.from(ix.data);
     let name = "unknown instruction";
     let label = KNOWN_PROGRAMS[program.toBase58()] ?? "UNKNOWN PROGRAM";
+    // what the instruction carries besides its accounts: the keys and numbers it sets
+    const args: string[] = [];
     if (program.equals(ctx.programId)) {
       label = "the vault program";
-      name = coder.decode(data)?.name ?? "unknown instruction";
+      const decoded = coder.decode(data);
+      name = decoded?.name ?? "unknown instruction";
+      if (decoded) args.push(...argumentLines(decoded.data));
+      else args.push("ARGUMENTS NOT DECODED: this code does not know the instruction");
     } else if (program.equals(BPF_UPGRADEABLE_LOADER) && data.length >= 4) name = LOADER_INSTRUCTIONS[data.readUInt32LE(0)] ?? name;
-    else if (program.equals(AddressLookupTableProgram.programId) && data.length >= 4) name = TABLE_INSTRUCTIONS[data.readUInt32LE(0)] ?? name;
-    else if (program.equals(SystemProgram.programId) && data.length >= 4) name = data.readUInt32LE(0) === 2 ? "Transfer" : `system instruction ${data.readUInt32LE(0)}`;
+    else if (program.equals(AddressLookupTableProgram.programId) && data.length >= 4) {
+      name = TABLE_INSTRUCTIONS[data.readUInt32LE(0)] ?? name;
+      if (data.readUInt32LE(0) === 2 && data.length >= 12) {
+        const count = Number(data.readBigUInt64LE(4));
+        if (data.length === 12 + 32 * count) for (let i = 0; i < count; i++) args.push(`address ${i + 1}: ${new PublicKey(data.subarray(12 + 32 * i, 44 + 32 * i)).toBase58()}`);
+        else args.push("ARGUMENTS NOT DECODED: the data is not the length its address count says");
+      }
+    } else if (program.equals(SystemProgram.programId) && data.length >= 4) {
+      name = data.readUInt32LE(0) === 2 ? "Transfer" : `system instruction ${data.readUInt32LE(0)}`;
+      if (data.readUInt32LE(0) === 2 && data.length === 12) args.push(`lamports: ${data.readBigUInt64LE(4)}`);
+    }
     lines.push(`instruction ${n + 1}: ${name}   program: ${program.toBase58()} (${label})`);
+    for (const a of args) lines.push(`  argument ${a}`);
     ix.accountKeyIndexes.forEach((k, i) => {
       const flags = [msg.isAccountSigner(k) ? "signer" : "", msg.isAccountWritable(k) ? "writable" : "read-only"].filter(Boolean).join(", ");
       lines.push(`  account ${i + 1}: ${keys[k]?.toBase58() ?? "NOT SHOWN: loaded from a lookup table"} (${flags})`);
     });
     lines.push(`  data (${data.length} bytes, hex): ${data.toString("hex")}`);
   });
+  // the same digest `build` computes: two machines that read the same transaction print the same line
+  lines.push(`message sha256: ${createHash("sha256").update(msg.serialize()).digest("hex")}`);
   return lines;
+}
+
+/** One line per decoded argument, nested names joined with a dot: keys as base58, numbers as decimals, bytes as hex. */
+function argumentLines(value: unknown, prefix = ""): string[] {
+  const show = (v: unknown): string | null => {
+    if (v === null || v === undefined) return "none (keeps the stored value)";
+    if (v instanceof PublicKey) return v.toBase58();
+    if (typeof v === "number" || typeof v === "bigint" || typeof v === "boolean" || typeof v === "string") return String(v);
+    if (typeof v === "object" && typeof (v as { toArrayLike?: unknown }).toArrayLike === "function") return (v as { toString(): string }).toString();
+    if (v instanceof Uint8Array) return `0x${Buffer.from(v).toString("hex")}`;
+    if (Array.isArray(v) && v.every((x) => typeof x === "number")) return `0x${Buffer.from(v as number[]).toString("hex")}`;
+    return null;
+  };
+  const one = show(value);
+  if (one !== null) return [`${prefix || "value"}: ${one}`];
+  if (Array.isArray(value)) return value.length === 0 ? [`${prefix}: (empty list)`] : value.flatMap((x, i) => argumentLines(x, `${prefix}[${i}]`));
+  const entries = Object.entries(value as Record<string, unknown>);
+  if (entries.length === 0) return prefix ? [`${prefix}: (nothing)`] : [];
+  return entries.flatMap(([k, v]) => argumentLines(v, prefix ? `${prefix}.${k}` : k));
 }
 
 export interface StatusFacts {
@@ -367,6 +413,16 @@ export function statusReport(env: Env, facts: StatusFacts): { lines: string[]; p
     if (!p.pendingAdmin.equals(PublicKey.default)) lines.push(`pending admin: ${p.pendingAdmin.toBase58()}`);
     if (!p.pendingRewardsAuthority.equals(PublicKey.default)) lines.push(`pending rewards authority: ${p.pendingRewardsAuthority.toBase58()}`);
     if (p.guardian.equals(p.admin) || p.guardian.equals(p.rewardsAuthority)) problems.push("the guardian is also the admin or the rewards authority");
+    // SA-2: a platform set up by a build from before the role rules can still hold these overlaps
+    if (p.admin.equals(p.rewardsAuthority)) problems.push("the admin is also the rewards authority");
+    const zero = PublicKey.default;
+    for (const [what, pending] of [["pending admin", p.pendingAdmin], ["pending rewards authority", p.pendingRewardsAuthority]] as const) {
+      if (pending.equals(zero)) continue;
+      for (const [role, holder] of [["admin", p.admin], ["guardian", p.guardian], ["rewards authority", p.rewardsAuthority]] as const) {
+        if (pending.equals(holder) && !(what === "pending admin" && role === "admin") && !(what === "pending rewards authority" && role === "rewards authority")) problems.push(`the ${what} already holds the ${role} role: the program will refuse the hand-over`);
+      }
+    }
+    if (!p.pendingAdmin.equals(zero) && p.pendingAdmin.equals(p.pendingRewardsAuthority)) problems.push("one key is both the pending admin and the pending rewards authority");
   }
   if (facts.table) {
     lines.push(`lookup table: ${facts.table.addresses.length} addresses, ${facts.table.authority ? `NOT frozen (authority ${facts.table.authority.toBase58()})` : "frozen"}`);

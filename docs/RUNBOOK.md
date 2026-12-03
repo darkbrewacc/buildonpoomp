@@ -16,7 +16,7 @@ These are the owner's to decide. They are slots, not suggestions.
 | Who holds the admin key | To confirm |
 | Who holds the upgrade authority (multisig members and threshold) | To confirm |
 | Where the alerts go (the outside monitor of `/healthz`, the watcher's schedule and who it pages) | To confirm |
-| How quickly the guardian must be able to sign (the cancel window is 24 hours from the post) | To confirm |
+| How quickly the guardian must be able to sign (a cancel works until the round expires, but only a cancel in the first 24 hours, before claims open, saves everything) | To confirm |
 | Where the audited binary's hash is written down | To confirm |
 | Where the database backups are and who can restore them (M4) | To confirm |
 
@@ -27,7 +27,7 @@ These are the owner's to decide. They are slots, not suggestions.
 | `"attention": true` | `GET /healthz` on the keeper | There is an alert or a task ran over its time. Read `alerts` and `overruns` in the same answer. The HTTP status stays 200 while the loop is alive, so point the monitor at this field as well as at the status code. |
 | HTTP 503 | `GET /healthz` | The loop has stalled or is stopping. |
 | A task with `"failing": true` | `GET /healthz`, under `tasks` | That task's last pass failed. `errorCode` is one of `rpc`, `database`, `transaction_version`, `program`, `timeout`, `other`. The error's own text is in the service log only, never in `/healthz`. |
-| A log line starting `ALERT` | The keeper's log | Something a person must look at. The codes: `foreign_round`, `round_mismatch`, `round_closed_unseen`, and a pass that ran out of its time budget. |
+| A log line whose `msg` begins with `ALERT` | The keeper's log. Its lines are JSON, so search for `"msg":"ALERT`, not for a line that starts with the word. | Something a person must look at. The cases that also set `/healthz` `attention`: `foreign_round`, `round_mismatch`, `round_closed_unseen`, and a pass that ran out of its time budget. Other `ALERT` messages (a milestone with no eligible holder, a refused claim, an index that cannot read a transaction, and more) are in the log only: this list is not complete. |
 | Exit code 1 and lines starting `ALERT` on stderr | `npm run watch-rounds` | The independent watcher found a round on chain with no published file, a file that does not hash to the round's commitment, or a file that does not recompute. |
 | `upstream` flags | `GET /healthz` | pump.fun's programs or fee settings are not what this code was written for. |
 | The keeper exits at start with a refusal | The keeper's log | The mainnet guard (wrong cluster, missing approval, a shared or wrong hot key) or the instance lock (a second copy). |
@@ -35,10 +35,10 @@ These are the owner's to decide. They are slots, not suggestions.
 Run the watcher at least hourly, somewhere the keeper does not run, with its own RPC URL:
 
 ```
-WATCH_RPC_URL=... BOP_VAULT_PROGRAM_ID=... WATCH_FILES_URL=https://<the keeper's public address> npm --prefix apps/keeper run watch-rounds
+WATCH_EXPECTED_CLUSTER=<devnet or mainnet-beta> WATCH_RPC_URL=... BOP_VAULT_PROGRAM_ID=... WATCH_FILES_URL=https://<the keeper's public address> npm --prefix apps/keeper run watch-rounds
 ```
 
-It holds no key and writes nothing. `WATCH_MINTS` narrows it to some coins; `WATCH_LOOKBACK` sets how many of each coin's newest rounds it checks (default 8).
+It holds no key and writes nothing. `WATCH_MINTS` narrows it to some coins; `WATCH_LOOKBACK` sets how many of each coin's newest rounds it checks (default 8). It stops if the node is not the cluster named in `WATCH_EXPECTED_CLUSTER`, and it exits 1 when it found no vault at all or no vault for a `WATCH_MINTS` entry: a run that checked nothing is not a pass. Its first line says how many rounds it did not look at (closed, or older than the lookback). On mainnet set `WATCH_MIN_FILE_VERSION=3` and `WATCH_REQUIRE_BUCKET=yes`: an older file version, or a round whose posted event cannot be read, is then an `ALERT` and not a note.
 
 ## 2. Off switches
 
@@ -59,7 +59,7 @@ It holds no key and writes nothing. `WATCH_MINTS` narrows it to some coins; `WAT
 
 **How you find out.** The keeper logs `ALERT: ...` with code `foreign_round` or `round_mismatch` and `/healthz` shows `attention: true`; or the watcher exits 1 naming the coin and the round.
 
-**Treat it as a stolen rewards key until shown otherwise.** The cancel window is 24 hours from the post, and after the claim delay holders named in the forged round can start claiming.
+**Treat it as a stolen rewards key until shown otherwise.** The guardian can cancel a round until it expires. Claims open 24 hours after the post, so only a cancel inside those 24 hours saves everything; a later cancel still saves what is unclaimed.
 
 1. Confirm it. On a machine that is not the keeper's: run the watcher (section 1). Note the coin (`MINT`), the asset (0 fee round, 1 dev-token round) and the round id it names.
 2. Find who paid for the round: the `payer` field of the round's epoch account, read on an explorer or with the SDK's `getRewardEpoch`. `cancel-round` needs it as `ROUND_PAYER`; the program refuses any other.
@@ -72,7 +72,7 @@ It holds no key and writes nothing. `WATCH_MINTS` narrows it to some coins; `WAT
    ```
 
    On mainnet the tool also needs `OPS_MAINNET_APPROVED` set to the phrase in `apps/keeper/src/ops.ts`.
-4. Read it back on a second machine before signing: `BOP_VAULT_PROGRAM_ID=... npm run ops -- explain <base64>`. Compare the `message sha256` line.
+4. Read it back on a second machine before signing: `BOP_VAULT_PROGRAM_ID=... npm run ops -- explain <base64>`. Read the `argument` lines (the keys and numbers the transaction sets are there, not in the account list) and compare the last line, `message sha256`, with the one `build` printed.
 5. The guardian signs and sends it. A built transaction stops being valid about a minute after it was built: build it when the guardian is ready.
 6. Check: the round's account is gone, and the vault's holder bucket is back up by the round's total. Run the watcher again; it should exit 0 for that coin.
 7. Repeat for every round the watcher names. There is no batched cancel (finding MONEY-01; a design is owner decision 6).
@@ -86,14 +86,14 @@ Tested locally: a round posted with a copy of the rewards key is raised by the k
 
 | Key | What the thief can do | What to do |
 |---|---|---|
-| Rewards key (hot, on Render) | Post rounds that pay themselves, from the holder bucket and fired dev tranches. Cannot touch other buckets. | 1. Guardian cancels every open forged round (section 3). 2. Admin proposes a new rewards authority: `ops build update-platform` with `ADMIN` and `NEW_REWARDS_AUTHORITY`. It takes effect after 48 hours, by anyone sending `apply_rewards_authority`. 3. During those 48 hours the old key still works: keep the watcher running and keep cancelling. 4. Replace `REWARDS_KEYPAIR` on Render, and assume the database password leaked with it. |
+| Rewards key (hot, on Render) | Post rounds that pay themselves, from the holder bucket and fired dev tranches. Cannot touch other buckets. | 1. Guardian cancels every open forged round (section 3). 2. Admin proposes a new rewards authority: `ops build update-platform` with `ADMIN` and `NEW_REWARDS_AUTHORITY`. It takes effect after 48 hours, when anyone sends `apply_rewards_authority`: `PAYER=<any funded address> npm --prefix apps/keeper run ops -- build apply-rewards-authority`, signed by that payer. Nothing sends it on its own. 3. During those 48 hours the old key still works: keep the watcher running and keep cancelling. 4. Replace `REWARDS_KEYPAIR` on Render, and assume the database password leaked with it. |
 | Keeper fee key (hot) | Spend that wallet's SOL. No role in the program. | Replace `KEEPER_KEYPAIR`, move what is left. |
 | Admin key | Change the treasury and the platform fee at once (new vaults only for the fee), propose a rewards key (48 hours, guardian can veto), hand the admin role on. Cannot touch holder, team, reserve or buyback buckets. | Guardian vetoes any pending rewards authority. If the thief has not moved the role: the admin proposes a new admin (`NEW_ADMIN`), the new key accepts (`ops build accept-admin`). If the role is gone: only a program upgrade recovers it. |
 | Guardian key, stolen | Veto every rotation, cancel every round, keep the role. Cannot move money. | If you still hold it: `ops build set-guardian` with `NEW_GUARDIAN` (both keys sign). If not: only a program upgrade (finding SA-4; a replacement path is owner decision 7). |
 | Guardian key, lost | Nothing can cancel a round or veto a rotation. | A program upgrade. Until then the 24 hour brake does not exist: consider `DRY_RUN=true`. |
 | Upgrade authority | Replace the program. | Out of scope for a runbook: this is why it is a multisig (K1). |
 
-The program keeps the three roles with three keys: it refuses an admin that is the guardian, the rewards authority or a pending one of either, and the same the other way round (SA-2).
+The program keeps the three roles with three keys: it refuses an admin that is the guardian, the rewards authority or a pending one of either, and the same the other way round (SA-2). One consequence: a key that is the pending rewards authority cannot be proposed as admin in the same `update-platform` that withdraws it. Withdraw it in one transaction, propose it in the next.
 
 ## 5. The keeper is down, or Render is
 
@@ -128,7 +128,7 @@ Coins keep trading. Fees wait in each vault. Posted rounds stay claimable.
 | `errorCode: "database"` | PostgreSQL | Check `bop-db`. If data is lost, restore (M4), then let the keeper re-index; see the limit below. |
 | `errorCode: "program"` after a pump.fun change, or `upstream` flags set | pump.fun changed a program or a fee setting | `DRY_RUN=true` until someone has read the change. `docs/pump-fun-modifiable-surface.md` lists what they can change. |
 | `overruns` not empty | A pass ran out of its time budget (`TASK_BUDGET_SECS`) | It continues with the coins it did not reach. If it never catches up: more coins than one keeper serves in time (finding SR-06). |
-| A claim keeps failing | One leaf that cannot pass | The keeper retries it on its own, less and less often, and pays the rest of the batch (SR-13). No action unless it is every leaf. |
+| A claim keeps failing | One leaf that cannot pass | The keeper retries it on its own, less and less often, and pays the rest of the batch (SR-13). No action unless it is every leaf. If it is every leaf (a node that is behind, an empty fee wallet), fix the cause and restart the keeper: the waits it built up, as long as 6 hours a leaf, are held in memory and a restart clears them. |
 | `round_closed_unseen` | A round was posted and closed without this keeper seeing its file | Read the coin's history on an explorer. If nobody you know posted it: section 3 and 4. |
 
 **Known limit, database loss.** Accruals (what each holder is owed and not yet paid) live in the database and in the chain of published round files. After a restore from an older backup, do not let the keeper post until the newest round files have been checked against the chain with the watcher.
@@ -149,7 +149,7 @@ To close M5, on devnet, a person who is not the owner follows this list with thi
 - [ ] Run the watcher and read its result.
 - [ ] Build, explain and have the guardian sign a `cancel-round` for a round posted on purpose.
 - [ ] Build and have the guardian sign a `veto-rewards-authority` for a proposal made on purpose.
-- [ ] Propose a new rewards authority, wait out the 48 hours, apply it, replace the key in the service.
+- [ ] Propose a new rewards authority, wait out the 48 hours, apply it with `ops build apply-rewards-authority`, replace the key in the service.
 - [ ] Switch launches off and on again from the dashboard.
 - [ ] Set `DRY_RUN=true`, see the keeper stop sending, remove it.
 - [ ] Start a second keeper against the same database and see it refused.

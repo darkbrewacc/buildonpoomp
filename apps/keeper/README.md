@@ -138,7 +138,7 @@ Each item names the finding in `docs/MAINNET_READINESS.md` it answers.
 
 - Eligible holders are the owners of the coin's Token-2022 accounts, minus the bonding curve, the pool, the vault, **every inbox of this program**, the dev lock, burn addresses, `EXCLUDED_HOLDERS`, a built-in list of venue authorities (`KNOWN_VENUE_OWNERS` in the SDK), every owner that is off the ed25519 curve (a program-derived address: no private key exists, so nobody could spend the reward) unless `ALLOWED_OFFCURVE_HOLDERS` names it, every owner that is itself a program-owned or executable account, and (F2) every wallet under the vault's `min_eligible_balance`.
 - Every round file says why each excluded owner is excluded (`excludedReasons`) and lists every off-curve owner the keeper was told to count (`offCurveAllowed`), paid in that round or not. The claims task never cranks a claim to an off-curve owner that is not allowed: it logs an ALERT and leaves the leaf to expire.
-- Rounds form a chain: a fee file states what it leaves owed (`accrualsAfter`) and names the fee round before it by file hash (`previous`). `npm run watch-rounds` is the independent, read-only watcher: it holds no key, reads the chain through `WATCH_RPC_URL` and the published files through `WATCH_FILES_URL`, recomputes every round still on chain (file hash against the on-chain commitment, samples, weights, leaves, exclusions, the chain of accruals, and the bucket a fee file shares out against `bucket_before` in the round's `RewardsEpochPosted` event; when that event cannot be read the round is listed as not checked, not passed) and exits 1 with one `ALERT` line per problem. A round on chain with no published file is a problem: that is what a round posted with a stolen key looks like. Run it at least hourly from somewhere the keeper is not.
+- Rounds form a chain: a fee file states what it leaves owed (`accrualsAfter`) and names the fee round before it by file hash (`previous`). `npm run watch-rounds` is the independent, read-only watcher: it holds no key, reads the chain through `WATCH_RPC_URL` and the published files through `WATCH_FILES_URL`, recomputes every round still on chain (the file's coin, kind, round id and epoch address against the round being checked, file hash against the on-chain commitment, samples, weights, leaves, exclusions, the chain of accruals, and the bucket a fee file shares out against `bucket_before` in the round's `RewardsEpochPosted` event; when that event cannot be read the round is listed as not checked, not passed) and exits 1 with one `ALERT` line per problem. A round on chain with no published file is a problem: that is what a round posted with a stolen key looks like. Run it at least hourly from somewhere the keeper is not.
 - **One-snapshot vaults** (`loyalty_mode` 0): the bucket is shared pro rata by balance at one snapshot taken when the epoch is cut, as in version 1.
 - **Loyalty-weighted vaults** (`loyalty_mode` 1): each sampling period is committed on chain as a hash of a secret seed, sampled 8 times at slots derived from that seed (one per eighth of the period), and revealed when it ends. A fee epoch's window is every sample of the revealed periods no earlier epoch used (at least `MIN_WINDOW_SAMPLES`). Weight = average balance over the window x 10000 + the smallest balance held through the lookback x the vault's boost. A wallet that buys before one sample is in one eighth of a period's samples and gets no boost.
 - The seed of a period is `HMAC-SHA256(master secret, "bop-sample-seed" || vault || index)`. Nothing but the master secret (`SAMPLE_MASTER_SECRET`, or derived from the rewards key) is needed to reveal any period, so a restored database loses no period. A missed sample stays missed: the keeper never backfills a slot it did not see.
@@ -262,7 +262,7 @@ The end-to-end run launches a SOL coin and a USDC coin with every feature, a coi
 ```
 RPC_URL=... BOP_VAULT_PROGRAM_ID=... EXPECTED_CLUSTER=devnet npm run ops -- status
 ... npm run ops -- build init-platform | table-create | table-freeze | set-upgrade-authority
-... npm run ops -- build update-platform | accept-admin | set-guardian | veto-rewards-authority | cancel-round
+... npm run ops -- build update-platform | accept-admin | set-guardian | veto-rewards-authority | apply-rewards-authority | cancel-round
 BOP_VAULT_PROGRAM_ID=... npm run ops -- explain <base64>      # no network: read a transaction back on a second machine
 ```
 
@@ -270,5 +270,20 @@ BOP_VAULT_PROGRAM_ID=... npm run ops -- explain <base64>      # no network: read
 - It refuses to run when a `*_KEYPAIR`, `SAMPLE_MASTER_SECRET` or similar variable is set: run it in a shell that holds no key.
 - Each operation takes addresses and numbers from the environment (`ADMIN`, `GUARDIAN`, `TREASURY`, `REWARDS_AUTHORITY`, `UPGRADE_AUTHORITY`, `PLATFORM_FEE_BPS`, `MIN_CLAIM_WINDOW_SECS`, `TABLE_AUTHORITY`, `LOOKUP_TABLE`, `NEW_*`, `MINT`, `EPOCH_ID`, `ASSET`, `ROUND_PAYER`); a missing one is named in the refusal.
 - `build` prints, per transaction: what it does, warnings to read, every account and its flags, the message's sha256 and the unsigned transaction as base64. Signing is done elsewhere: a multisig's transaction importer, or a wallet that signs a serialized transaction with a hardware key. That signing step is not part of this repository and has not been tried.
+- `explain` prints, for a serialized transaction: who pays, who must sign, each instruction with its accounts, an `argument` line for every key and number a vault instruction sets (the new admin, guardian, treasury, rewards key and fee are arguments, not accounts), the lamports of a System transfer, the addresses a table extend adds, and last the `message sha256`. `build` prints the same lines, so the two machines compare the last line and read the arguments.
+- `apply-rewards-authority` is the step that ends a rewards-key rotation: after the program's time lock, anyone sends it (`PAYER` is any funded address). Nothing else in this repository sends it.
 - `status` is the read-back after every setup step: upgrade authority, program hash, the TEST BUILD string, the platform's roles, the table's contents and whether it is frozen, each compared with `EXPECT_*`. What was not given is printed as "not checked".
+
+**The setup order for mainnet.** Run `status` with the `EXPECT_*` values after every step; go on only when it prints no `PROBLEM`.
+
+| Step | Command | Who signs | `status` must then show |
+|---|---|---|---|
+| 1 | Deploy the audited artifact (outside this tool) | The deployer, as upgrade authority | The program hash equal to `EXPECT_PROGRAM_HASH`, no TEST BUILD string, the upgrade authority |
+| 2 | `build init-platform` | The upgrade authority | Admin, guardian, treasury and rewards authority equal to `EXPECT_*`; the fee and claim window as decided |
+| 3 | `build table-create` | The table authority, one transaction after the other | The table with every address a launch needs, not frozen |
+| 4 | `build table-freeze` with `LOOKUP_TABLE` | The table authority | The table frozen (`EXPECT_TABLE_FROZEN=yes`) |
+| 5 | `build set-upgrade-authority`, last | The current upgrade authority only | The new upgrade authority (for a multisig, its vault address) |
+
+A `table-create` whose create landed and whose extends expired cannot be finished by this tool: a rebuild derives a new table from a new slot. Start again with a new table (the old one holds nothing of value), and build when the signer is ready.
+
 - A transaction built from a recent blockhash is valid for about a minute. A hardware-wallet or multisig flow that takes longer needs a durable nonce, which this tool does not build yet.

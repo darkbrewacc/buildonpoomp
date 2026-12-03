@@ -51,6 +51,15 @@ test("init-platform: one unsigned transaction the upgrade authority signs, and t
   assert.match(text, /signatures already in it: 0/);
   assert.ok(text.includes(platformPda(programId).toBase58()) && text.includes(programDataPda(programId).toBase58()));
   assert.match(u.messageSha256, /^[0-9a-f]{64}$/);
+  // review 3 and 8: the reading names every key and number the instruction sets, and ends with the digest `build` computed
+  for (const [arg, value] of [["admin", roles.ADMIN], ["guardian", roles.GUARDIAN], ["treasury", roles.TREASURY], ["rewardsAuthority", roles.REWARDS_AUTHORITY], ["platformFeeBps", init.PLATFORM_FEE_BPS], ["minClaimWindowSecs", init.MIN_CLAIM_WINDOW_SECS]] as const) {
+    assert.ok(u.explained.some((l) => l.startsWith("  argument ") && l.endsWith(`${arg}: ${value}`)), `the reading shows ${arg}: ${value}\n${text}`);
+  }
+  assert.equal(u.explained[u.explained.length - 1], `message sha256: ${u.messageSha256}`);
+  // a different admin is a different reading and a different digest
+  const other = unsigned((await planOp("init-platform", ctx, { ...init, TREASURY: pk().toBase58() })).transactions[0]!, BLOCKHASH, ctx);
+  assert.notEqual(other.messageSha256, u.messageSha256);
+  assert.equal(other.explained.some((l) => l.endsWith(`treasury: ${roles.TREASURY}`)), false);
 
   await assert.rejects(planOp("init-platform", ctx, { ...init, GUARDIAN: roles.ADMIN }), /GUARDIAN must differ/);
   await assert.rejects(planOp("init-platform", ctx, { ...init, GUARDIAN: roles.REWARDS_AUTHORITY }), /GUARDIAN must differ/);
@@ -106,6 +115,7 @@ test("the admin's and the guardian's actions name the right instruction and sign
     ["accept-admin", { PENDING_ADMIN: roles.ADMIN }, /acceptAdmin/, [roles.ADMIN]],
     ["set-guardian", { GUARDIAN: roles.GUARDIAN, NEW_GUARDIAN: newGuardian }, /setGuardian/, [roles.GUARDIAN, newGuardian]],
     ["veto-rewards-authority", { GUARDIAN: roles.GUARDIAN }, /vetoRewardsAuthority/, [roles.GUARDIAN]],
+    ["apply-rewards-authority", { PAYER: payer }, /applyRewardsAuthority/, [payer]],
     ["cancel-round", { GUARDIAN: roles.GUARDIAN, MINT: mint, ROUND_PAYER: payer, ASSET: "0", EPOCH_ID: "7" }, /cancelRewardsEpoch/, [roles.GUARDIAN]],
     ["cancel-round", { GUARDIAN: roles.GUARDIAN, MINT: mint, ROUND_PAYER: payer, ASSET: "1", EPOCH_ID: "7" }, /cancelDevEpoch/, [roles.GUARDIAN]],
   ];
@@ -120,11 +130,15 @@ test("the admin's and the guardian's actions name the right instruction and sign
     // what a second machine reads from the bytes alone is the same
     assert.deepEqual(explainTransaction(u.base64, ctx), u.explained, op);
   }
+  // update_platform carries its new keys as arguments, not accounts: the reading must show them
+  const rotate = unsigned((await planOp("update-platform", ctx, { ADMIN: roles.ADMIN, NEW_REWARDS_AUTHORITY: newGuardian, NEW_PLATFORM_FEE_BPS: "50" })).transactions[0]!, BLOCKHASH, ctx).explained;
+  assert.ok(rotate.some((l) => l.startsWith("  argument ") && l.endsWith(`: ${newGuardian}`)), rotate.join("\n"));
+  assert.ok(rotate.some((l) => l.startsWith("  argument ") && /platformFeeBps: 50$/.test(l)), rotate.join("\n"));
   await assert.rejects(planOp("update-platform", ctx, { ADMIN: roles.ADMIN }), /changes nothing/);
   await assert.rejects(planOp("update-platform", ctx, { ADMIN: roles.ADMIN, NEW_PLATFORM_FEE_BPS: "5000" }), /from 0 to 1000/);
   await assert.rejects(planOp("set-guardian", ctx, { GUARDIAN: roles.GUARDIAN, NEW_GUARDIAN: roles.GUARDIAN }), /is the current guardian/);
   await assert.rejects(planOp("cancel-round", ctx, { GUARDIAN: roles.GUARDIAN, MINT: mint, ROUND_PAYER: payer, ASSET: "2", EPOCH_ID: "7" }), /ASSET must be from 0 to 1/);
-  assert.equal(OPS.length, 9);
+  assert.equal(OPS.length, 10);
 });
 
 test("the read-back compares the chain with what was expected and never passes what it was not told", () => {
