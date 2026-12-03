@@ -1,0 +1,162 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="1200" viewBox="0 0 1200 1200" role="img" aria-label="Two panel comic in a cosy living room with a big butter armchair, a standing lamp, a side table with a mug and a doorway. Top, under the caption a dev, right after launch: a mint brick, not poomp, is halfway up out of the armchair, tipped forward toward the door with one small arm pushing on the armrest. Its eyes are half shut and breezy and it wears a small content smile. It says: ight imma head out. Bottom, the same room: the armchair is empty with a dent in the cushion, and the mint brick's back end is just disappearing through the doorway at the edge. Poomp the brick sits calmly on top of a small safe with a dial, two hinges and a plate on its door that reads hold my fee share first. He is googly eyed with his tongue poking out, his small arms resting on the lid. He says: u can leave. ur fees cant.">
+<!-- Poomp's brick is copied from apps/web/components/brick-art.tsx (idle pose, with small arms resting on the safe) in
+     the colours of app/globals.css. The mint brick is poomp's body shape in mint (the sleepy pose's lids and pupils,
+     the idle mouth without its tongue, one small arm). It does not update itself: if poomp's drawing changes there,
+     redraw him here. pump.fun is named in words only: never draw its logo here.
+     The fonts are the nearest system stand-ins for the site's League Spartan and Patrick Hand. -->
+  <style>
+    .d { font-family: "Avenir Next", Futura, Impact, sans-serif; font-weight: 900; letter-spacing: -4px; }
+    .h { font-family: "Chalkboard SE", "Marker Felt", "Comic Sans MS", cursive; font-weight: 700; }
+  </style>
+  <defs>
+    <clipPath id="panel"><rect width="1172" height="579"/></clipPath>
+    <!-- the doorway's opening, for the brick that is leaving through it -->
+    <clipPath id="doorway"><rect x="996" y="148" width="132" height="292"/></clipPath>
+    <!-- the living room as both panels see it: wall, skirting, floor, rug, doorway, the lamp behind the side table, the mug -->
+    <g id="room" stroke-linejoin="round" stroke-linecap="round">
+      <rect x="-10" y="-10" width="1192" height="452" fill="#ffd3b8"/>
+      <rect x="-10" y="442" width="1192" height="150" fill="#d6f6e2"/>
+      <path d="M-10 494H1182M-10 548H1182" fill="none" stroke="#b6f0d0" stroke-width="6"/>
+      <path d="M-10 422H1182V442H-10Z" fill="#fcfcfc" stroke="#0c3630" stroke-width="7"/>
+      <path d="M140 518H580L620 566H100Z" fill="#ffc7d4" stroke="#0c3630" stroke-width="7"/>
+      <!-- doorway -->
+      <path d="M966 118H1158V444H966Z" fill="#fcfcfc" stroke="#0c3630" stroke-width="8"/>
+      <path d="M992 144H1132V444H992Z" fill="#1f3329" stroke="#0c3630" stroke-width="8"/>
+      <path d="M996 406H1128V440H996Z" fill="#2c4638"/>
+      <!-- standing lamp, behind the side table -->
+      <path d="M26 524H86L78 508H34Z" fill="#2c4638" stroke="#0c3630" stroke-width="7"/>
+      <path d="M50 226H62V512H50Z" fill="#2c4638" stroke="#0c3630" stroke-width="6" stroke-linejoin="miter"/>
+      <path d="M8 230H92L78 152H22Z" fill="#ffe7a3" stroke="#0c3630" stroke-width="9"/>
+      <!-- side table -->
+      <path d="M16 404H32V524H16ZM112 404H128V524H112Z" fill="#fcfcfc" stroke="#0c3630" stroke-width="8"/>
+      <path d="M24 470H120V484H24Z" fill="#fcfcfc" stroke="#0c3630" stroke-width="7"/>
+      <path d="M4 384H140V404H4Z" fill="#fcfcfc" stroke="#0c3630" stroke-width="9"/>
+      <!-- the mug -->
+      <path d="M112 346C132 344 132 372 112 372" fill="none" stroke="#0c3630" stroke-width="20"/>
+      <path d="M112 346C132 344 132 372 112 372" fill="none" stroke="#ffc7d4" stroke-width="6"/>
+      <path d="M74 340H114V368C114 378 106 384 96 384H92C82 384 74 378 74 368Z" fill="#ffc7d4" stroke="#0c3630" stroke-width="8"/>
+      <path d="M74 340C84 330 104 330 114 340Z" fill="#fcfcfc" stroke="#0c3630" stroke-width="7"/>
+      <path d="M88 318C80 306 96 298 88 284M102 320C94 308 110 300 102 286" fill="none" stroke="#fcfcfc" stroke-width="6"/>
+    </g>
+    <!-- the big squashy armchair: its back, then its arms, skirt and feet (each panel draws its own seat cushion between) -->
+    <path id="chair-back" d="M186 408V248C186 222 204 210 232 212 300 218 420 218 488 212 516 210 534 222 534 248V408Z" fill="#ffe7a3" stroke="#0c3630" stroke-width="11" stroke-linejoin="round"/>
+    <g id="chair-front" stroke="#0c3630" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M236 424H484V514H236Z" fill="#ffe7a3" stroke-width="11"/>
+      <path d="M150 514V336C150 318 162 308 180 308H212C230 308 242 318 242 336V514ZM478 514V336C478 318 490 308 508 308H540C558 308 570 318 570 336V514Z" fill="#ffe7a3" stroke-width="11"/>
+      <path d="M158 342C176 332 216 332 234 342M486 342C504 332 544 332 562 342" fill="none" stroke-width="6"/>
+      <path d="M162 514H188V534H162ZM532 514H558V534H532Z" fill="#2c4638" stroke-width="7"/>
+    </g>
+    <!-- poomp's body and eye whites (BrickBody, then the eyes of BrickFace) -->
+    <g id="poomp" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M-142-44C-142-70-128-84-104-84L80-86C92-86 100-80 100-68 100-56 106-48 118-48L124-48C134-48 142-40 142-30L140 50C140 72 126 84 104 84L-106 86C-128 86-142 74-142 52Z" fill="#fcfcfc" stroke="#0c3630" stroke-width="13"/>
+      <path d="M-142-44C-142-70-128-84-104-84L-8-85-2 85-106 86C-128 86-142 74-142 52Z" fill="#4ed290"/>
+      <path d="M122-30C128-4 126 38 122 56 120 66 106 68 106 58 110 28 110-6 106-32 106-42 120-40 122-30Z" fill="#bad2d2"/>
+      <path d="M-120 18C-124 42-116 60-98 66" fill="none" stroke="#2fa873" stroke-width="12"/>
+      <path d="M-114-56C-106-64-92-64-82-60" fill="none" stroke="#c9f5e0" stroke-width="9"/>
+      <path d="M-11-100 3 99" fill="none" stroke="#0c3630" stroke-width="10"/>
+      <path d="M-142-44C-142-70-128-84-104-84L80-86C92-86 100-80 100-68 100-56 106-48 118-48L124-48C134-48 142-40 142-30L140 50C140 72 126 84 104 84L-106 86C-128 86-142 74-142 52Z" fill="none" stroke="#0c3630" stroke-width="13"/>
+      <circle cx="-52" cy="-14" r="30" fill="#fcfcfc" stroke="#0c3630" stroke-width="9"/>
+      <circle cx="42" cy="-22" r="21" fill="#fcfcfc" stroke="#0c3630" stroke-width="9"/>
+    </g>
+    <!-- the other brick: poomp's body shape in mint, with the same eye whites -->
+    <g id="mint" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M-142-44C-142-70-128-84-104-84L80-86C92-86 100-80 100-68 100-56 106-48 118-48L124-48C134-48 142-40 142-30L140 50C140 72 126 84 104 84L-106 86C-128 86-142 74-142 52Z" fill="#b6f0d0" stroke="#0c3630" stroke-width="13"/>
+      <path d="M122-30C128-4 126 38 122 56 120 66 106 68 106 58 110 28 110-6 106-32 106-42 120-40 122-30Z" fill="#bad2d2"/>
+      <path d="M-114-56C-106-64-92-64-82-60" fill="none" stroke="#f1fbf2" stroke-width="9"/>
+      <circle cx="-52" cy="-14" r="30" fill="#fcfcfc" stroke="#0c3630" stroke-width="9"/>
+      <circle cx="42" cy="-22" r="21" fill="#fcfcfc" stroke="#0c3630" stroke-width="9"/>
+    </g>
+    <!-- its breezy face: the sleepy pupils under the sleepy lids, and the idle mouth without the tongue -->
+    <g id="mint-face" stroke-linejoin="round" stroke-linecap="round">
+      <circle cx="-52" cy="-1" r="11" fill="#0c3630"/><circle cx="42" cy="-11" r="7" fill="#0c3630"/>
+      <path d="M-82-12A30 30 0 0 1-22-12Z" fill="#b6f0d0" stroke="#0c3630" stroke-width="9"/>
+      <path d="M21-20A21 21 0 0 1 63-20Z" fill="#b6f0d0" stroke="#0c3630" stroke-width="9"/>
+      <path d="M-40 40C-10 52 30 50 58 36" fill="none" stroke="#0c3630" stroke-width="10"/>
+    </g>
+  </defs>
+
+  <rect width="1200" height="1200" fill="#fcfffc"/>
+
+  <!-- 1. a dev, right after launch: the mint brick gets up out of the armchair. ight imma head out -->
+  <g transform="translate(14 14)">
+    <g clip-path="url(#panel)">
+      <use xlink:href="#room"/>
+      <use xlink:href="#chair-back"/>
+      <!-- the seat cushion, dented where the brick sat -->
+      <path d="M232 424V390C232 378 240 372 252 372 300 372 318 394 360 394 402 394 420 372 468 372 480 372 488 378 488 390V424Z" fill="#ffe7a3" stroke="#0c3630" stroke-width="11" stroke-linejoin="round"/>
+      <path d="M296 392C326 408 394 408 424 392" fill="none" stroke="#0c3630" stroke-width="6" stroke-linecap="round"/>
+      <use xlink:href="#chair-front"/>
+      <!-- lift marks under the rising brick -->
+      <path d="M290 302V324M335 316V336M380 331V349" fill="none" stroke="#0c3630" stroke-width="8" stroke-linecap="round"/>
+      <g transform="translate(368 232) rotate(18) scale(0.85)" stroke-linejoin="round" stroke-linecap="round">
+        <path d="M-120 30-168 136" fill="none" stroke="#0c3630" stroke-width="30"/><path d="M-120 30-168 136" fill="none" stroke="#b6f0d0" stroke-width="12"/>
+        <use xlink:href="#mint"/>
+        <use xlink:href="#mint-face"/>
+      </g>
+      <path d="M596 176H896A40 40 0 0 1 936 216V324A40 40 0 0 1 896 364H596A40 40 0 0 1 556 324V306L506 296 556 262V216A40 40 0 0 1 596 176Z" fill="#fcfffc" stroke="#0c3630" stroke-width="9" stroke-linejoin="round"/>
+      <g class="h" font-size="68" fill="#1f3329" text-anchor="middle">
+        <text x="746" y="256">ight imma</text>
+        <text x="746" y="330">head out</text>
+      </g>
+      <!-- the caption band -->
+      <rect x="-10" y="-10" width="1192" height="114" fill="#1f3329"/>
+      <path d="M-10 104H1182" stroke="#0c3630" stroke-width="8"/>
+      <text x="586" y="76" class="d" font-size="66" fill="#fcfffc" text-anchor="middle">A<tspan dx="18">DEV,</tspan><tspan dx="18">RIGHT</tspan><tspan dx="18">AFTER</tspan><tspan dx="18">LAUNCH:</tspan></text>
+    </g>
+    <rect width="1172" height="579" fill="none" stroke="#0c3630" stroke-width="8"/>
+  </g>
+
+  <!-- 2. the same room: an empty chair, the mint brick leaving, and poomp on the safe. u can leave. ur fees cant. -->
+  <g transform="translate(14 607)">
+    <g clip-path="url(#panel)">
+      <use xlink:href="#room"/>
+      <use xlink:href="#chair-back"/>
+      <!-- the seat cushion, still dented where the brick sat -->
+      <path d="M232 424V390C232 378 240 372 252 372 300 372 318 394 360 394 402 394 420 372 468 372 480 372 488 378 488 390V424Z" fill="#ffe7a3" stroke="#0c3630" stroke-width="11" stroke-linejoin="round"/>
+      <path d="M296 392C326 408 394 408 424 392" fill="none" stroke="#0c3630" stroke-width="6" stroke-linecap="round"/>
+      <use xlink:href="#chair-front"/>
+      <!-- the mint brick's back end, going out through the doorway, its front already past the jamb -->
+      <path d="M1000 318H1028M1000 398H1030" fill="none" stroke="#fcfcfc" stroke-width="6"/>
+      <path d="M1003 440C995 440 994 429 1002 427 1002 418 1013 414 1018 421 1023 414 1034 417 1033 426 1039 428 1037 440Z" fill="#fcfcfc" stroke="#0c3630" stroke-width="6" stroke-linejoin="round"/>
+      <g clip-path="url(#doorway)">
+        <g transform="translate(1165 356) rotate(-3) scale(0.85)" stroke-linejoin="round" stroke-linecap="round">
+          <path d="M-126 10-174-6" fill="none" stroke="#0c3630" stroke-width="30"/><path d="M-126 10-174-6" fill="none" stroke="#b6f0d0" stroke-width="12"/>
+          <use xlink:href="#mint"/>
+          <use xlink:href="#mint-face"/>
+        </g>
+      </g>
+      <!-- the safe -->
+      <g stroke="#0c3630" stroke-linejoin="miter">
+        <path d="M614 552H654V566H614ZM874 552H914V566H874Z" fill="#1f3329" stroke-width="8"/>
+        <path d="M598 226H930V552H598Z" fill="#1f3329" stroke-width="11"/>
+        <path d="M616 248H912V532H616Z" fill="#2c4638" stroke-width="9"/>
+        <path d="M604 278H622V322H604ZM604 456H622V500H604Z" fill="#bad2d2" stroke-width="7"/>
+        <path d="M636 262H892V446H636Z" fill="#ffe7a3" stroke-width="8"/>
+        <circle cx="764" cy="490" r="28" fill="#bad2d2" stroke-width="8"/>
+        <path d="M764 466V474M764 506V514M740 490H748M780 490H788" fill="none" stroke-width="5"/>
+        <circle cx="764" cy="490" r="9" fill="#fcfcfc" stroke-width="6"/>
+      </g>
+      <g fill="#0c3630"><circle cx="650" cy="276" r="5"/><circle cx="878" cy="276" r="5"/><circle cx="650" cy="432" r="5"/><circle cx="878" cy="432" r="5"/></g>
+      <g class="h" font-size="48" fill="#1f3329" text-anchor="middle">
+        <text x="764" y="316">hold my</text>
+        <text x="764" y="370">fee share</text>
+        <text x="764" y="424">first</text>
+      </g>
+      <!-- poomp, idle, sitting on it -->
+      <g transform="translate(764 136) rotate(0) scale(1)" stroke-linejoin="round" stroke-linecap="round">
+        <path d="M-124 46-156 78" fill="none" stroke="#0c3630" stroke-width="30"/><path d="M-124 46-156 78" fill="none" stroke="#4ed290" stroke-width="12"/>
+        <path d="M124 44 156 76" fill="none" stroke="#0c3630" stroke-width="30"/><path d="M124 44 156 76" fill="none" stroke="#fcfcfc" stroke-width="12"/>
+        <use xlink:href="#poomp"/>
+        <circle cx="-62" cy="-4" r="12" fill="#0c3630"/><circle cx="50" cy="-30" r="8" fill="#0c3630"/>
+        <path d="M-40 40C-10 52 30 50 58 36" fill="none" stroke="#0c3630" stroke-width="10"/>
+        <path d="M4 48C2 72 10 84 24 82 36 80 38 64 34 46Z" fill="#ffc7d4" stroke="#0c3630" stroke-width="8"/>
+      </g>
+      <path d="M160 14H530A40 40 0 0 1 570 54V84L606 132 570 126V150A40 40 0 0 1 530 190H160A40 40 0 0 1 120 150V54A40 40 0 0 1 160 14Z" fill="#fcfffc" stroke="#0c3630" stroke-width="9" stroke-linejoin="round"/>
+      <g class="h" font-size="64" fill="#1f3329" text-anchor="middle">
+        <text x="345" y="89">u can leave.</text>
+        <text x="345" y="159">ur fees cant.</text>
+      </g>
+    </g>
+    <rect width="1172" height="579" fill="none" stroke="#0c3630" stroke-width="8"/>
+  </g>
+</svg>

@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="1200" viewBox="0 0 1200 1200" role="img" aria-label="A three panel comic. A dark caption band across the top reads: poomp's eyes follow your mouse. Top left: poomp the brick in close up, with a small round mouth, his pupils turned left to watch a plain white arrow pointer. Top right: the pointer whizzes round and round in loops over his head, and his pupils are pulled the other way after it, his eyes strained and trembling, his mouth a flat line. Bottom: poomp, tilted and wobbly with his arms out, has a spiral in each eye instead of pupils, little stars circling over his head, a wobbly mouth and a sweat drop. He says: ok stop. am dizy.">
+<!-- Poomp's brick is copied from apps/web/components/brick-art.tsx (looking and oops poses: top left, the looking pose
+     with its pupils turned left at the pointer, as components/poomp-look.ts turns them; top right, the looking pupils
+     pulled right after the pointer at full reach, with a flat mouth and strain marks; bottom, the oops pose's arms,
+     wobble mouth and sweat drop, with a spiral drawn in each eye white instead of pupils) in the colours of
+     app/globals.css. It does not update itself: if poomp's drawing changes there, redraw him here. pump.fun is named
+     in words only: never draw its logo here.
+     The fonts are the nearest system stand-ins for the site's League Spartan and Patrick Hand. -->
+  <style>
+    .d { font-family: "Avenir Next", Futura, Impact, sans-serif; font-weight: 900; letter-spacing: -4px; }
+    .h { font-family: "Chalkboard SE", "Marker Felt", "Comic Sans MS", cursive; font-weight: 700; }
+  </style>
+  <defs>
+    <clipPath id="small"><rect width="579" height="436"/></clipPath>
+    <clipPath id="wide"><rect width="1172" height="508"/></clipPath>
+    <!-- poomp's body and eye whites (BrickBody, then the eyes of BrickFace) -->
+    <g id="poomp" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M-142-44C-142-70-128-84-104-84L80-86C92-86 100-80 100-68 100-56 106-48 118-48L124-48C134-48 142-40 142-30L140 50C140 72 126 84 104 84L-106 86C-128 86-142 74-142 52Z" fill="#fcfcfc" stroke="#0c3630" stroke-width="13"/>
+      <path d="M-142-44C-142-70-128-84-104-84L-8-85-2 85-106 86C-128 86-142 74-142 52Z" fill="#4ed290"/>
+      <path d="M122-30C128-4 126 38 122 56 120 66 106 68 106 58 110 28 110-6 106-32 106-42 120-40 122-30Z" fill="#bad2d2"/>
+      <path d="M-120 18C-124 42-116 60-98 66" fill="none" stroke="#2fa873" stroke-width="12"/>
+      <path d="M-114-56C-106-64-92-64-82-60" fill="none" stroke="#c9f5e0" stroke-width="9"/>
+      <path d="M-11-100 3 99" fill="none" stroke="#0c3630" stroke-width="10"/>
+      <path d="M-142-44C-142-70-128-84-104-84L80-86C92-86 100-80 100-68 100-56 106-48 118-48L124-48C134-48 142-40 142-30L140 50C140 72 126 84 104 84L-106 86C-128 86-142 74-142 52Z" fill="none" stroke="#0c3630" stroke-width="13"/>
+      <circle cx="-52" cy="-14" r="30" fill="#fcfcfc" stroke="#0c3630" stroke-width="9"/>
+      <circle cx="42" cy="-22" r="21" fill="#fcfcfc" stroke="#0c3630" stroke-width="9"/>
+    </g>
+    <!-- a plain arrow pointer, tip at 0,0: a white arrow with a dark outline, nobody's artwork -->
+    <path id="pointer" d="M0 0V92L20 84 33 114 51 106 38 77 66 66Z" fill="#fcfcfc" stroke="#0c3630" stroke-width="9" stroke-linejoin="round"/>
+    <!-- a chubby little star, centred on 0,0 -->
+    <path id="star" d="M0-20 5.9-8.1 19-6.2 9.5 3.1 11.8 16.2 0 10-11.8 16.2-9.5 3.1-19-6.2-5.9-8.1Z" fill="#ffe7a3" stroke="#0c3630" stroke-width="6" stroke-linejoin="round"/>
+  </defs>
+
+  <rect width="1200" height="1200" fill="#fcfffc"/>
+
+  <!-- the caption band -->
+  <rect x="14" y="14" width="1172" height="200" fill="#1f3329" stroke="#0c3630" stroke-width="8"/>
+  <g class="d" fill="#fcfffc" text-anchor="middle" font-size="80">
+    <text x="600" y="99">POOMP'S<tspan dx="22">EYES</tspan></text>
+    <text x="600" y="187">FOLLOW<tspan dx="22">YOUR</tspan><tspan dx="22">MOUSE</tspan></text>
+  </g>
+
+  <!-- 1. poomp, close up: his pupils turned left at the pointer -->
+  <g transform="translate(14 228)">
+    <g clip-path="url(#small)">
+      <rect width="579" height="436" fill="#ffe7a3"/>
+      <use xlink:href="#pointer" transform="translate(54 220) scale(1.1)"/>
+      <g transform="translate(390 322) rotate(-3) scale(1.5)" stroke-linejoin="round" stroke-linecap="round">
+        <use xlink:href="#poomp"/>
+        <circle cx="-64.8" cy="-16.5" r="13" fill="#0c3630"/><circle cx="33.2" cy="-23.7" r="9" fill="#0c3630"/>
+        <circle cx="8" cy="48" r="8" fill="#0c3630"/>
+      </g>
+    </g>
+    <rect width="579" height="436" fill="none" stroke="#0c3630" stroke-width="8"/>
+  </g>
+
+  <!-- 2. the reverse shot: the pointer whizzes round and round in loops over his head, and his pupils are pulled the
+       other way after it, strained -->
+  <g transform="translate(607 228)">
+    <g clip-path="url(#small)">
+      <rect width="579" height="436" fill="#ffe7a3"/>
+      <!-- the pointer's path: round and round in loops over his head, from the left to where it is now -->
+      <path d="M-6 85L2 73C4 70 11 62 16 58C21 54 27 50 33 47C39 44 45 41 51 39C58 37 65 36 72 35C78 34 85 34 92 35C99 35 106 36 112 38C118 40 125 43 131 46C137 49 142 53 147 57C152 61 157 66 161 72C165 77 168 83 170 90C172 96 173 104 172 110C170 116 167 124 162 127C157 129 148 128 143 125C139 122 136 113 136 107C135 101 137 93 139 87C141 81 145 75 149 70C153 64 159 60 164 56C169 52 175 48 182 46C188 43 194 41 201 40C207 39 215 39 221 39C228 39 235 40 241 42C248 43 254 46 260 49C266 52 272 55 277 60C283 64 287 69 291 75C295 80 299 86 301 92C303 99 305 105 305 112C305 119 304 126 301 132C298 137 293 144 287 146C282 147 273 146 268 143C264 139 261 131 260 125C260 118 262 111 265 105C267 99 272 94 276 89C281 84 287 80 293 77C299 74 305 72 312 71C318 69 325 69 332 69C339 69 345 70 352 72C358 73 365 76 371 79C377 82 382 86 387 91C392 95 397 101 400 106C404 112 407 118 409 124C411 131 412 138 412 144C412 151 411 158 408 164C405 170 401 177 396 179C390 182 380 182 377 179C374 176 374 165 377 160C380 155 387 151 393 148C398 146 406 145 412 145C419 145 426 146 432 149C438 151 444 154 449 158C455 162 459 167 464 173C468 178 472 189 474 192" fill="none" stroke="#0c3630" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+      <use xlink:href="#pointer" transform="translate(476 222) scale(1.1)"/>
+      <g transform="translate(200 322) rotate(-3) scale(1.5)" stroke-linejoin="round" stroke-linecap="round">
+        <use xlink:href="#poomp"/>
+        <circle cx="-39" cy="-15.2" r="13" fill="#0c3630"/><circle cx="51" cy="-22.8" r="9" fill="#0c3630"/>
+        <path d="M-40 52 52 45" fill="none" stroke="#0c3630" stroke-width="10"/>
+        <!-- strain: the eyes tremble -->
+        <g fill="none" stroke="#0c3630" stroke-width="7">
+          <path d="M-96-36C-103-24-103-6-96 6"/><path d="M-108-42C-117-26-117-2-108 12"/>
+          <path d="M74-42C81-32 81-14 74-4"/><path d="M86-48C95-34 95-10 86 2"/>
+        </g>
+      </g>
+    </g>
+    <rect width="579" height="436" fill="none" stroke="#0c3630" stroke-width="8"/>
+  </g>
+
+  <!-- 3. dizzy: oops arms and mouth, a spiral in each eye, stars round his head. ok stop. am dizy -->
+  <g transform="translate(14 678)">
+    <g clip-path="url(#wide)">
+      <rect width="1172" height="508" fill="#d6f6e2"/>
+      <path d="M-10 462C220 450 470 452 700 462 900 470 1060 458 1182 454V520H-10Z" fill="#b6f0d0" stroke="#0c3630" stroke-width="7" stroke-linejoin="round"/>
+      <g transform="translate(800 312) rotate(-10) scale(1.4)" stroke-linejoin="round" stroke-linecap="round">
+        <path d="M-130 26-174-8" fill="none" stroke="#0c3630" stroke-width="30"/><path d="M-130 26-174-8" fill="none" stroke="#4ed290" stroke-width="12"/>
+        <path d="M130 24 174-10" fill="none" stroke="#0c3630" stroke-width="30"/><path d="M130 24 174-10" fill="none" stroke="#fcfcfc" stroke-width="12"/>
+        <use xlink:href="#poomp"/>
+        <!-- a spiral in each eye white instead of pupils -->
+        <g fill="none" stroke="#0c3630" stroke-linecap="round">
+          <path d="M-52-16.3a4.6 4.6 0 0 1 9.2 0a9.2 9.2 0 0 1-18.4 0a13.8 13.8 0 0 1 27.6 0a18.4 18.4 0 0 1-36.8 0" stroke-width="6"/>
+          <path d="M38.1-20.1a3.9 3.9 0 0 1 7.8 0a7.8 7.8 0 0 1-15.6 0a11.7 11.7 0 0 1 23.4 0" stroke-width="5"/>
+        </g>
+        <path d="M-38 48C-24 36-10 58 6 48 22 38 38 58 56 42" fill="none" stroke="#0c3630" stroke-width="10"/>
+        <path d="M96-112C104-98 110-90 110-82 110-72 102-66 96-66 90-66 82-72 82-82 82-90 88-98 96-112Z" fill="#c9f5e0" stroke="#0c3630" stroke-width="7"/>
+        <!-- the stars, circling over his head -->
+        <ellipse cx="-8" cy="-160" rx="120" ry="28" fill="none" stroke="#0c3630" stroke-width="5"/>
+        <use xlink:href="#star" transform="translate(-76.8 -182.9) rotate(-14) scale(1.05)"/>
+        <use xlink:href="#star" transform="translate(111.5 -162.4) rotate(16) scale(1.2)"/>
+        <use xlink:href="#star" transform="translate(-49 -133.7) rotate(8) scale(1.4)"/>
+      </g>
+      <path d="M136 56H456A40 40 0 0 1 496 96V180L556 262 496 226V236A40 40 0 0 1 456 276H136A40 40 0 0 1 96 236V96A40 40 0 0 1 136 56Z" fill="#fcfffc" stroke="#0c3630" stroke-width="9" stroke-linejoin="round"/>
+      <g class="h" font-size="76" fill="#1f3329" text-anchor="middle">
+        <text x="296" y="145">ok stop.</text>
+        <text x="296" y="225">am dizy</text>
+      </g>
+    </g>
+    <rect width="1172" height="508" fill="none" stroke="#0c3630" stroke-width="8"/>
+  </g>
+</svg>

@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="1200" viewBox="0 0 1200 1200" role="img" aria-label="Caption: update day. A living room with striped wallpaper, a floor lamp, a picture frame hanging crooked on the wall, and a small cabinet with its drawer pulled open. Poomp the brick stands behind the cabinet and peers down into the open drawer, his pupils turned down into it and his mouth a small round dot. Right above his head the couch is stuck upside down on the ceiling, its legs planted on the ceiling and its cushions sagging out of it, about to drop, and he has not seen it. He says: pump.fun moved the furniture. im checking where the couch went.">
+<!-- Poomp's brick is copied from apps/web/components/brick-art.tsx (looking pose, pupils turned down into a drawer,
+     no arms) in the colours of app/globals.css. It does not update itself: if poomp's drawing
+     changes there, redraw him here. pump.fun is named in words only: never draw its logo here.
+     The fonts are the nearest system stand-ins for the site's League Spartan and Patrick Hand. -->
+  <style>
+    .d { font-family: "Avenir Next", Futura, Impact, sans-serif; font-weight: 900; letter-spacing: -4px; }
+    .h { font-family: "Chalkboard SE", "Marker Felt", "Comic Sans MS", cursive; font-weight: 700; }
+  </style>
+  <defs>
+    <!-- poomp's body and eye whites (BrickBody, then the eyes of BrickFace) -->
+    <g id="poomp" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M-142-44C-142-70-128-84-104-84L80-86C92-86 100-80 100-68 100-56 106-48 118-48L124-48C134-48 142-40 142-30L140 50C140 72 126 84 104 84L-106 86C-128 86-142 74-142 52Z" fill="#fcfcfc" stroke="#0c3630" stroke-width="13"/>
+      <path d="M-142-44C-142-70-128-84-104-84L-8-85-2 85-106 86C-128 86-142 74-142 52Z" fill="#4ed290"/>
+      <path d="M122-30C128-4 126 38 122 56 120 66 106 68 106 58 110 28 110-6 106-32 106-42 120-40 122-30Z" fill="#bad2d2"/>
+      <path d="M-120 18C-124 42-116 60-98 66" fill="none" stroke="#2fa873" stroke-width="12"/>
+      <path d="M-114-56C-106-64-92-64-82-60" fill="none" stroke="#c9f5e0" stroke-width="9"/>
+      <path d="M-11-100 3 99" fill="none" stroke="#0c3630" stroke-width="10"/>
+      <path d="M-142-44C-142-70-128-84-104-84L80-86C92-86 100-80 100-68 100-56 106-48 118-48L124-48C134-48 142-40 142-30L140 50C140 72 126 84 104 84L-106 86C-128 86-142 74-142 52Z" fill="none" stroke="#0c3630" stroke-width="13"/>
+      <circle cx="-52" cy="-14" r="30" fill="#fcfcfc" stroke="#0c3630" stroke-width="9"/>
+      <circle cx="42" cy="-22" r="21" fill="#fcfcfc" stroke="#0c3630" stroke-width="9"/>
+    </g>
+  </defs>
+
+  <!-- the room: wall, floor, baseboard, ceiling -->
+  <rect width="1200" height="1200" fill="#d6f6e2"/>
+  <path d="M60 186V898M180 186V898M300 186V898M420 186V898M540 186V898M660 186V898M780 186V898M900 186V898M1020 186V898M1140 186V898" fill="none" stroke="#c9f5e0" stroke-width="36"/>
+  <rect y="932" width="1200" height="268" fill="#ffe7a3"/>
+  <path d="M0 958H1200M0 1176H1200" fill="none" stroke="#0c3630" stroke-width="5"/>
+  <rect y="898" width="1200" height="34" fill="#fcfffc" stroke="#0c3630" stroke-width="8"/>
+  <rect y="146" width="1200" height="40" fill="#fcfffc" stroke="#0c3630" stroke-width="8"/>
+
+  <!-- the caption band -->
+  <rect width="1200" height="150" fill="#1f3329"/>
+  <text x="600" y="113" class="d" font-size="108" fill="#fcfffc" text-anchor="middle">UPDATE DAY</text>
+
+  <!-- the couch, upside down, its legs planted on the ceiling. Drawn the right way up, then flipped. -->
+  <g transform="translate(340 190) scale(1 -1)" stroke="#0c3630" stroke-width="9" stroke-linejoin="miter">
+    <path d="M-262-40H-226L-232 0H-256ZM226-40H262L256 0H232Z" fill="#2c4638"/>
+    <rect x="-214" y="-190" width="428" height="90" fill="#ffd3b8"/>
+    <rect x="-208" y="-112" width="138" height="44" fill="#ffe7a3"/>
+    <rect x="-69" y="-112" width="138" height="44" fill="#ffe7a3"/>
+    <rect x="70" y="-112" width="138" height="44" fill="#ffe7a3"/>
+    <rect x="-284" y="-72" width="568" height="32" fill="#ffd3b8"/>
+    <rect x="-284" y="-160" width="76" height="120" fill="#ffd3b8"/>
+    <rect x="208" y="-160" width="76" height="120" fill="#ffd3b8"/>
+  </g>
+  <!-- its back cushions, sagging out of it, about to drop -->
+  <g stroke="#0c3630" stroke-width="9" stroke-linejoin="miter" fill="#ffe7a3">
+    <rect x="-66" y="-34" width="132" height="66" transform="translate(228 352) rotate(-5)"/>
+    <rect x="-66" y="-34" width="132" height="66" transform="translate(342 356) rotate(3)"/>
+    <rect x="-66" y="-34" width="132" height="66" transform="translate(456 362) rotate(12)"/>
+  </g>
+
+  <!-- the floor lamp -->
+  <g stroke="#0c3630" stroke-width="8" stroke-linejoin="miter">
+    <rect x="44" y="940" width="104" height="18" fill="#2c4638"/>
+    <rect x="89" y="526" width="14" height="416" fill="#2c4638"/>
+    <path d="M52 438H140L172 526H20Z" fill="#ffe7a3"/>
+  </g>
+
+  <!-- the crooked picture: a little field, on a nail -->
+  <path d="M1036 612 956 652M1036 612 1124 668" fill="none" stroke="#0c3630" stroke-width="5"/>
+  <circle cx="1036" cy="612" r="7" fill="#0c3630"/>
+  <g transform="translate(1040 722) rotate(8)" stroke="#0c3630" stroke-linejoin="miter">
+    <rect x="-92" y="-70" width="184" height="140" fill="#ffe7a3" stroke-width="9"/>
+    <clipPath id="picture"><rect x="-70" y="-48" width="140" height="96"/></clipPath>
+    <rect x="-70" y="-48" width="140" height="96" fill="#c9f5e0" stroke-width="6"/>
+    <g clip-path="url(#picture)" stroke-width="5">
+      <circle cx="38" cy="-20" r="14" fill="#ffe7a3"/>
+      <path d="M-76 14C-44-4-12 0 22 12 44 20 64 14 76 8V60H-76Z" fill="#b6f0d0"/>
+      <path d="M-76 32C-22 22 32 24 76 30V60H-76Z" fill="#cfeeb0"/>
+    </g>
+    <rect x="-70" y="-48" width="140" height="96" fill="none" stroke-width="6"/>
+  </g>
+
+  <!-- poomp, behind the cabinet, peering down into its open drawer -->
+  <g transform="translate(476 878) rotate(3) scale(1.65)" stroke-linejoin="round" stroke-linecap="round">
+    <use xlink:href="#poomp"/>
+    <circle cx="-49" cy="-1" r="13" fill="#0c3630"/><circle cx="44" cy="-13" r="9" fill="#0c3630"/>
+    <circle cx="8" cy="48" r="8" fill="#0c3630"/>
+  </g>
+
+  <!-- the small cabinet in front of him: a thin top, its drawer pulled far out toward us, its inside showing -->
+  <g stroke="#0c3630" stroke-width="9" stroke-linejoin="miter">
+    <rect x="334" y="1132" width="30" height="34" fill="#2c4638"/>
+    <rect x="756" y="1132" width="30" height="34" fill="#2c4638"/>
+    <rect x="318" y="1002" width="484" height="134" fill="#ffd3b8"/>
+    <rect x="306" y="990" width="508" height="16" fill="#ffd3b8"/>
+    <rect x="346" y="1018" width="428" height="40" fill="#1f3329"/>
+    <path d="M346 1040H774L806 1100H314Z" fill="#2c4638"/>
+    <path d="M370 1052H750L770 1088H350Z" fill="#1f3329" stroke-width="5"/>
+    <rect x="314" y="1100" width="492" height="50" fill="#ffe7a3"/>
+    <rect x="530" y="1117" width="60" height="16" fill="#2c4638"/>
+  </g>
+  <!-- the speech bubble -->
+  <path d="M690 206H1136A40 40 0 0 1 1176 246V542A40 40 0 0 1 1136 582H752L628 736 698 582H690A40 40 0 0 1 650 542V246A40 40 0 0 1 690 206Z" fill="#fcfffc" stroke="#0c3630" stroke-width="9" stroke-linejoin="round"/>
+  <g class="h" font-size="58" fill="#1f3329" text-anchor="middle">
+    <text x="913" y="287">pump.fun moved</text>
+    <text x="913" y="351">the furniture.</text>
+    <text x="913" y="415">im checking</text>
+    <text x="913" y="479">where the</text>
+    <text x="913" y="543">couch went.</text>
+  </g>
+</svg>

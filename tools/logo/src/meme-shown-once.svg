@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="1200" viewBox="0 0 1200 1200" role="img" aria-label="The classic this will only be shown once joke. A big browser window fills the picture. Its one tab is labelled claim link and has a small x to close it. The page says, big and clear: Save this now. It cannot be shown again. Below that, a long box shows nothing but a row of dots. At the bottom, poomp the brick stands in front of the window, cheerful and oblivious, with his googly idle eyes and his tongue out. He stretches one long green arm all the way up, so his hand is right on the little x of the tab, about to close it. He says: k bye.">
+<!-- Poomp's brick is copied from apps/web/components/brick-art.tsx (idle pose, with one long green arm reaching up,
+     drawn like the house arms) in the colours of app/globals.css. It does not update itself: if poomp's drawing
+     changes there, redraw him here. pump.fun is named in words only: never draw its logo here.
+     The fonts are the nearest system stand-ins for the site's League Spartan and Patrick Hand. -->
+  <style>
+    .d { font-family: "Avenir Next", Futura, Impact, sans-serif; font-weight: 900; letter-spacing: -4px; }
+    .h { font-family: "Chalkboard SE", "Marker Felt", "Comic Sans MS", cursive; font-weight: 700; }
+  </style>
+  <defs>
+    <!-- poomp's body and eye whites (BrickBody, then the eyes of BrickFace) -->
+    <g id="poomp" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M-142-44C-142-70-128-84-104-84L80-86C92-86 100-80 100-68 100-56 106-48 118-48L124-48C134-48 142-40 142-30L140 50C140 72 126 84 104 84L-106 86C-128 86-142 74-142 52Z" fill="#fcfcfc" stroke="#0c3630" stroke-width="13"/>
+      <path d="M-142-44C-142-70-128-84-104-84L-8-85-2 85-106 86C-128 86-142 74-142 52Z" fill="#4ed290"/>
+      <path d="M122-30C128-4 126 38 122 56 120 66 106 68 106 58 110 28 110-6 106-32 106-42 120-40 122-30Z" fill="#bad2d2"/>
+      <path d="M-120 18C-124 42-116 60-98 66" fill="none" stroke="#2fa873" stroke-width="12"/>
+      <path d="M-114-56C-106-64-92-64-82-60" fill="none" stroke="#c9f5e0" stroke-width="9"/>
+      <path d="M-11-100 3 99" fill="none" stroke="#0c3630" stroke-width="10"/>
+      <path d="M-142-44C-142-70-128-84-104-84L80-86C92-86 100-80 100-68 100-56 106-48 118-48L124-48C134-48 142-40 142-30L140 50C140 72 126 84 104 84L-106 86C-128 86-142 74-142 52Z" fill="none" stroke="#0c3630" stroke-width="13"/>
+      <circle cx="-52" cy="-14" r="30" fill="#fcfcfc" stroke="#0c3630" stroke-width="9"/>
+      <circle cx="42" cy="-22" r="21" fill="#fcfcfc" stroke="#0c3630" stroke-width="9"/>
+    </g>
+  </defs>
+
+  <rect width="1200" height="1200" fill="#ffe7a3"/>
+
+  <!-- the browser window: paper, one tab, no address and no logo -->
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <rect x="40" y="40" width="1120" height="960" rx="36" fill="#fcfffc"/>
+    <path d="M40 160V76A36 36 0 0 1 76 40H1124A36 36 0 0 1 1160 76V160Z" fill="#b6f0d0"/>
+    <path d="M40 160H56M434 160H1160" fill="none" stroke="#0c3630" stroke-width="9"/>
+    <path d="M56 160Q70 160 70 146V78Q70 58 90 58H400Q420 58 420 78V146Q420 160 434 160V170H56Z" fill="#fcfffc"/>
+    <path d="M56 160Q70 160 70 146V78Q70 58 90 58H400Q420 58 420 78V146Q420 160 434 160" fill="none" stroke="#0c3630" stroke-width="9"/>
+    <text x="94" y="126" class="h" font-size="52" fill="#1f3329">claim link</text>
+    <circle cx="378" cy="107" r="26" fill="#d6f6e2"/>
+    <path d="M364 93 392 121M392 93 364 121" fill="none" stroke="#0c3630" stroke-width="9"/>
+    <rect x="40" y="40" width="1120" height="960" rx="36" fill="none" stroke="#0c3630" stroke-width="11"/>
+  </g>
+
+  <!-- the page -->
+  <g class="d" fill="#1f3329" text-anchor="middle">
+    <text x="690" y="400" font-size="108">Save this now.</text>
+    <text x="690" y="510" font-size="66" style="letter-spacing:-1px">It cannot be shown again.</text>
+  </g>
+  <rect x="262" y="578" width="856" height="100" rx="16" fill="#f1fbf2" stroke="#0c3630" stroke-width="8"/>
+  <g fill="#1f3329">
+    <circle cx="301" cy="628" r="11"/><circle cx="342" cy="628" r="11"/><circle cx="383" cy="628" r="11"/><circle cx="424" cy="628" r="11"/><circle cx="465" cy="628" r="11"/>
+    <circle cx="506" cy="628" r="11"/><circle cx="547" cy="628" r="11"/><circle cx="588" cy="628" r="11"/><circle cx="629" cy="628" r="11"/><circle cx="670" cy="628" r="11"/>
+    <circle cx="711" cy="628" r="11"/><circle cx="752" cy="628" r="11"/><circle cx="793" cy="628" r="11"/><circle cx="834" cy="628" r="11"/><circle cx="875" cy="628" r="11"/>
+    <circle cx="916" cy="628" r="11"/><circle cx="957" cy="628" r="11"/><circle cx="998" cy="628" r="11"/><circle cx="1039" cy="628" r="11"/><circle cx="1080" cy="628" r="11"/>
+  </g>
+
+  <!-- poomp, idle, one green arm stretched up to the tab's x -->
+  <g transform="translate(395 985) rotate(3) scale(1.9)" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M-98-72C-149.3-184.5-147.1-342.8-41.5-440.5" fill="none" stroke="#0c3630" stroke-width="30"/><path d="M-98-72C-149.3-184.5-147.1-342.8-41.5-440.5" fill="none" stroke="#4ed290" stroke-width="12"/>
+    <use xlink:href="#poomp"/>
+    <circle cx="-62" cy="-4" r="12" fill="#0c3630"/><circle cx="50" cy="-30" r="8" fill="#0c3630"/>
+    <path d="M-40 40C-10 52 30 50 58 36" fill="none" stroke="#0c3630" stroke-width="10"/>
+    <path d="M4 48C2 72 10 84 24 82 36 80 38 64 34 46Z" fill="#ffc7d4" stroke="#0c3630" stroke-width="8"/>
+  </g>
+
+  <!-- k bye -->
+  <path d="M760 815H980A40 40 0 0 1 1020 855V915A40 40 0 0 1 980 955H760A40 40 0 0 1 720 915V902L672 886 720 864V855A40 40 0 0 1 760 815Z" fill="#fcfffc" stroke="#0c3630" stroke-width="9" stroke-linejoin="round"/>
+  <text x="870" y="904" class="h" font-size="76" fill="#1f3329" text-anchor="middle">k bye</text>
+</svg>
