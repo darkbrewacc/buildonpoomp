@@ -1690,9 +1690,11 @@ export class Keeper {
       // there at all says that no other sample can come before the next stratum. The answer for "not yet" is the
       // same 404 as for "no such sample", so polling learns nothing. A round's own snapshot belongs to no period
       // and is served as soon as it is stored: the round that names it is posted in the same pass.
-      const row = (await this.repo.listSamples(m[1]!)).find((s) => s.id === m![2]);
+      // Both reads run for every request, found or not, so the two 404s also cost the same work (review 30).
+      const [samples, periods] = await Promise.all([this.repo.listSamples(m[1]!), this.repo.listSamplePeriods(m[1]!)]);
+      const row = samples.find((s) => s.id === m![2]);
       if (!row) return null;
-      if (row.periodIdx !== null && !(await this.repo.listSamplePeriods(m[1]!)).some((p) => p.idx === row.periodIdx && p.status === "revealed")) return null;
+      if (row.periodIdx !== null && !periods.some((p) => p.idx === row.periodIdx && p.status === "revealed")) return null;
       const body = await this.repo.getSampleBody(m[1]!, m[2]!);
       return body ? { contentType: "application/octet-stream", body } : null;
     }

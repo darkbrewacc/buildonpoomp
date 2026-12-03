@@ -263,6 +263,7 @@ class MemRepo {
   calls: [string, ...unknown[]][] = [];
   accruals = new Map<string, bigint>();
   resets: string[] = [];
+  readLog: string[] = [];
   epochFiles: { asset: 0 | 1; epochId: bigint; commitment: string }[] = [];
   earlyFile: { commitment: string; body: string } | null = null;
   coinRows = new Map<string, { createdSlot: bigint | null }>();
@@ -311,9 +312,11 @@ class MemRepo {
   sampleRows: { id: string; periodIdx: bigint | null }[] = [];
   sampleBodies = new Map<string, Uint8Array>();
   async listSamplePeriods() {
+    this.readLog.push("listSamplePeriods");
     return this.periodRows;
   }
   async listSamples() {
+    this.readLog.push("listSamples");
     return this.sampleRows;
   }
   async insertSample(row: unknown) {
@@ -1497,6 +1500,14 @@ test("SR-15: a sample of a sampling period is served only once its period is rev
   const get = (id: string) => keeper.files(`/samples/${mint}/${id}.bin`);
   assert.equal(await get("p3-0"), null, "the open period's sample is not there for anybody yet");
   assert.equal(await get("p9-9"), null, "exactly like a sample that does not exist");
+  // review 30: and by the same work, so the two answers cannot be told apart by what the keeper had to read
+  const reads = async (id: string) => {
+    repo.readLog.length = 0;
+    await get(id);
+    return [...repo.readLog].sort();
+  };
+  assert.deepEqual(await reads("p9-9"), await reads("p3-0"));
+  assert.deepEqual(await reads("p9-9"), ["listSamplePeriods", "listSamples"]);
   assert.deepEqual((await get("p2-1"))?.body, new Uint8Array([1, 2, 3]), "a revealed period's sample is public");
   assert.deepEqual((await get("cut-0-7"))?.body, new Uint8Array([1, 2, 3]), "a round's own snapshot belongs to no period");
   // an abandoned period never reveals, so its samples stay private
