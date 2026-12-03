@@ -57,6 +57,13 @@ pub fn update_platform(ctx: Context<UpdatePlatform>, args: UpdatePlatformArgs) -
     let p = &mut ctx.accounts.platform;
     if let Some(v) = args.new_admin {
         // The default key cancels a pending transfer.
+        if v != Pubkey::default() {
+            // SA-2: the admin proposes rewards-authority changes and the guardian vetoes them, so no key may
+            // come to hold the admin role together with either of the other two.
+            require_keys_neq!(v, p.guardian, VaultError::InvalidAddress);
+            require_keys_neq!(v, p.rewards_authority, VaultError::InvalidAddress);
+            require_keys_neq!(v, p.pending_rewards_authority, VaultError::InvalidAddress);
+        }
         p.pending_admin = v;
     }
     if let Some(v) = args.treasury {
@@ -70,6 +77,9 @@ pub fn update_platform(ctx: Context<UpdatePlatform>, args: UpdatePlatformArgs) -
             p.rewards_authority_effective_at = 0;
         } else {
             require_keys_neq!(v, p.guardian, VaultError::InvalidAddress);
+            // SA-2: not the admin, nor a key that is on its way to being the admin.
+            require_keys_neq!(v, p.admin, VaultError::InvalidAddress);
+            require_keys_neq!(v, p.pending_admin, VaultError::InvalidAddress);
             p.pending_rewards_authority = v;
             p.rewards_authority_effective_at = now
                 .checked_add(REWARDS_AUTHORITY_TIMELOCK_SECS)
@@ -94,6 +104,10 @@ pub fn update_platform(ctx: Context<UpdatePlatform>, args: UpdatePlatformArgs) -
 
 pub fn accept_admin(ctx: Context<AcceptAdmin>) -> Result<()> {
     let p = &mut ctx.accounts.platform;
+    // SA-2: the roles may have moved since the proposal was made, so they are checked again here.
+    require_keys_neq!(p.pending_admin, p.guardian, VaultError::InvalidAddress);
+    require_keys_neq!(p.pending_admin, p.rewards_authority, VaultError::InvalidAddress);
+    require_keys_neq!(p.pending_admin, p.pending_rewards_authority, VaultError::InvalidAddress);
     p.admin = p.pending_admin;
     p.pending_admin = Pubkey::default();
     emit_platform_updated(p);
@@ -105,6 +119,11 @@ pub fn apply_rewards_authority(ctx: Context<ApplyRewardsAuthority>) -> Result<()
     let p = &mut ctx.accounts.platform;
     require_keys_neq!(p.pending_rewards_authority, Pubkey::default(), VaultError::NoPendingRewardsAuthority);
     require!(now >= p.rewards_authority_effective_at, VaultError::TimelockNotElapsed);
+    // SA-2: checked again at the moment the key takes the role. A proposal that fails here stays pending
+    // until the admin withdraws it or the guardian vetoes it.
+    require_keys_neq!(p.pending_rewards_authority, p.guardian, VaultError::InvalidAddress);
+    require_keys_neq!(p.pending_rewards_authority, p.admin, VaultError::InvalidAddress);
+    require_keys_neq!(p.pending_rewards_authority, p.pending_admin, VaultError::InvalidAddress);
     p.rewards_authority = p.pending_rewards_authority;
     p.pending_rewards_authority = Pubkey::default();
     p.rewards_authority_effective_at = 0;
@@ -127,6 +146,8 @@ pub fn set_guardian(ctx: Context<SetGuardian>) -> Result<()> {
     require_keys_neq!(new_guardian, p.admin, VaultError::InvalidAddress);
     require_keys_neq!(new_guardian, p.rewards_authority, VaultError::InvalidAddress);
     require_keys_neq!(new_guardian, p.pending_rewards_authority, VaultError::InvalidAddress);
+    // SA-2: nor a key that is on its way to being the admin.
+    require_keys_neq!(new_guardian, p.pending_admin, VaultError::InvalidAddress);
     p.guardian = new_guardian;
     emit_platform_updated(p);
     Ok(())

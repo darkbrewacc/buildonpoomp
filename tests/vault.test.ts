@@ -1554,6 +1554,8 @@ test("platform governance: treasury, claim window, time-locked rewards authority
   const newRewards = Keypair.generate();
   await airdrop(conn, newRewards.publicKey, 5);
   await expectFail(conn, "propose the guardian as rewards authority", [await ix({ rewardsAuthority: guardian.publicKey }, admin.publicKey)], [admin], /InvalidAddress/);
+  // SA-2: nor the admin itself, which would then propose and hold the role it proposes for
+  await expectFail(conn, "propose the admin as rewards authority", [await ix({ rewardsAuthority: admin.publicKey }, admin.publicKey)], [admin], /InvalidAddress/);
   const prop = await mustSend(conn, "propose a new rewards authority", [await ix({ rewardsAuthority: newRewards.publicKey }, admin.publicKey)], [admin]);
   let p = await fetchP();
   const proposedAt = (await conn.getBlockTime(prop.slot!))!;
@@ -1592,6 +1594,20 @@ test("platform governance: treasury, claim window, time-locked rewards authority
   assert.equal(p.pendingAdmin.toBase58(), newAdmin.publicKey.toBase58());
   await expectFail(conn, "accept by somebody else", [await acceptIx(attacker.publicKey)], [attacker], /NotPendingAdmin/);
   await expectFail(conn, "pending admin acts as admin", [await ix({ platformFeeBps: 0 }, newAdmin.publicKey)], [newAdmin], /NotPlatformAdmin/);
+  // SA-2: the three roles stay with three keys, also while a hand-over is pending
+  await expectFail(conn, "guardian role handed to the pending admin", [await setGuardianIx(newGuardian.publicKey, newAdmin.publicKey)], [newAdmin, newGuardian], /InvalidAddress/); // the pending admin pays: the new guardian key holds no SOL
+  await expectFail(conn, "propose the pending admin as rewards authority", [await ix({ rewardsAuthority: newAdmin.publicKey }, admin.publicKey)], [admin], /InvalidAddress/);
+  await expectFail(conn, "propose the guardian as admin", [await ix({ newAdmin: newGuardian.publicKey }, admin.publicKey)], [admin], /InvalidAddress/);
+  await expectFail(conn, "propose the rewards authority as admin", [await ix({ newAdmin: newRewards.publicKey }, admin.publicKey)], [admin], /InvalidAddress/);
+  const thirdRewards = Keypair.generate();
+  await mustSend(conn, "propose another rewards authority", [await ix({ rewardsAuthority: thirdRewards.publicKey }, admin.publicKey)], [admin]);
+  await expectFail(conn, "propose the pending rewards authority as admin", [await ix({ newAdmin: thirdRewards.publicKey }, admin.publicKey)], [admin], /InvalidAddress/);
+  const both = Keypair.generate().publicKey;
+  await expectFail(conn, "one call that names the same key for both roles", [await ix({ newAdmin: both, rewardsAuthority: both }, admin.publicKey)], [admin], /InvalidAddress/);
+  await mustSend(conn, "withdraw the rewards proposal", [await ix({ rewardsAuthority: PublicKey.default }, admin.publicKey)], [admin]);
+  p = await fetchP();
+  assert.equal(p.pendingAdmin.toBase58(), newAdmin.publicKey.toBase58(), "the refused calls changed nothing");
+  assert.equal(p.pendingRewardsAuthority.toBase58(), PublicKey.default.toBase58());
   // a typo can be corrected: the current admin is still in charge and withdraws the proposal
   await mustSend(conn, "withdraw the proposal", [await ix({ newAdmin: PublicKey.default }, admin.publicKey)], [admin]);
   await expectFail(conn, "accept a withdrawn proposal", [await acceptIx(newAdmin.publicKey)], [newAdmin], /NotPendingAdmin/);
