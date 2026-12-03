@@ -1100,7 +1100,7 @@ test("SR-02: a pool authority with no account of its own is kept out of the roun
 
 // ---- SR-04 / SR-16 / M2: the independent round watcher ---------------------------------------------
 test("the round watcher passes a round the keeper posted, and names a forged file, a missing file and a broken chain", async () => {
-  const { watchRounds, formatReport, loadWatchConfig } = await import("../src/watch-rounds.js");
+  const { watchRounds, formatReport, loadWatchConfig, exitCodeOf, watchedCluster } = await import("../src/watch-rounds.js");
   const { encodeSampleFile, epochFileCommitment, fromHex, canonicalJson } = await import("@bop/sdk");
   const conn = await cluster();
   const { mint, alice, bob } = await rewardsCoin(conn, (r) => Object.assign(r, { nextEpoch: bn(0) }));
@@ -1128,7 +1128,26 @@ test("the round watcher passes a round the keeper posted, and names a forged fil
   });
   const clean = await watchRounds(deps());
   assert.deepEqual([clean.coins, clean.roundsChecked, clean.findings, clean.notes], [1, 1, [], []]);
-  assert.deepEqual(formatReport(clean), ["1 coins, 1 rounds checked, 0 with problems"]);
+  assert.deepEqual(formatReport(clean), ["1 coins, 1 rounds checked, 0 with problems; not looked at: 0 closed rounds, 0 older than the lookback"]);
+  assert.equal(exitCodeOf(clean), 0);
+
+  // review 4: a run that looked at nothing is not green. No vault at all, or a watched coin with no vault
+  const nothing = await watchRounds(deps({ vaults: async () => [] }));
+  assert.deepEqual([nothing.roundsChecked, nothing.findings.length, exitCodeOf(nothing)], [0, 0, 1]);
+  assert.match(formatReport(nothing)[1]!, /^ALERT nothing to rely on: no vault was found/);
+  const stranger = k().toBase58();
+  const partly = await watchRounds(deps({ wantedMints: [mint.toBase58(), stranger] }));
+  assert.deepEqual([partly.roundsChecked, exitCodeOf(partly)], [1, 1]);
+  assert.deepEqual(partly.coverage, [`${stranger} is in WATCH_MINTS and has no vault under this program on this cluster: its rounds were not checked`]);
+  // what was skipped is counted: a closed round, and ids older than the lookback
+  const skipped = await watchRounds(deps({ vaults: async () => [{ mint, nextEpoch: 5n, nextDevEpoch: 0n, sniperWindowSlots: 0 }], lookback: 3 }));
+  assert.deepEqual([skipped.roundsChecked, skipped.closedSkipped, skipped.belowLookback], [0, 3, 2]);
+
+  // review 5: the file must be the file of the round being checked. The same file served for a dev-token round is refused
+  const wrongKind = await watchRounds(deps({ vaults: async () => [{ mint, nextEpoch: 0n, nextDevEpoch: 1n, sniperWindowSlots: 0 }], epoch: async (_m: PublicKey, asset: 0 | 1) => (asset === 1 ? onChain.get("0")! : null), fetchText: async () => file.body }));
+  assert.ok(wrongKind.findings[0]!.problems.includes("the file says it is a fee round, and the round checked is a dev-token round"), wrongKind.findings[0]!.problems.join(" | "));
+  // review 6: on a program that never wrote older files, a version 3 file passes and the floor is handed on
+  assert.deepEqual((await watchRounds(deps({ minVersion: 3 }))).findings, []);
 
   // a file that shares out more than the chain held before the round is a finding
   const short = await watchRounds(deps({ bucketBefore: async () => BigInt(f.bucket) - 1n }));
@@ -1138,7 +1157,12 @@ test("the round watcher passes a round the keeper posted, and names a forged fil
     const unread = await watchRounds(deps(over));
     assert.deepEqual(unread.findings, []);
     assert.deepEqual(unread.notes.map((x) => x.notChecked), [["the file's bucket was not compared with the chain: the round's posted event was not given"]]);
+    // review 7: where every round carries the field, the same unread event is a finding and the run is red
+    const strict = await watchRounds(deps({ ...over, requireBucket: true }));
+    assert.equal(exitCodeOf(strict), 1);
+    assert.match(strict.findings[0]!.problems[0]!, /^the round's posted event could not be read/);
   }
+  assert.deepEqual((await watchRounds(deps({ requireBucket: true }))).findings, [], "a read event passes under the strict setting");
 
   // a round on chain that nobody published a file for: what a round posted with a stolen key looks like
   onChain.set("1", { commitment: new Uint8Array(32).fill(7), merkleRoot: new Uint8Array(32).fill(8) });
@@ -1168,7 +1192,14 @@ test("the round watcher passes a round the keeper posted, and names a forged fil
   assert.match(down.findings[0]!.problems[0]!, /could not be fetched: connection refused/);
 
   // the watcher's own configuration: read-only, https, and never a key
-  const base = { WATCH_RPC_URL: "https://rpc.example", WATCH_FILES_URL: "https://files.example/", BOP_VAULT_PROGRAM_ID: PROGRAM.toBase58() };
+  const base = { WATCH_RPC_URL: "https://rpc.example", WATCH_FILES_URL: "https://files.example/", BOP_VAULT_PROGRAM_ID: PROGRAM.toBase58(), WATCH_EXPECTED_CLUSTER: "devnet" };
+  // the cluster the watcher expects is required, and is compared with the node's genesis hash before anything is read
+  assert.throws(() => loadWatchConfig({ ...base, WATCH_EXPECTED_CLUSTER: "" }), /WATCH_EXPECTED_CLUSTER is not set/);
+  assert.throws(() => loadWatchConfig({ ...base, WATCH_EXPECTED_CLUSTER: "mainnet" }), /must be one of localnet, devnet, mainnet-beta/);
+  assert.deepEqual([watchedCluster("EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG"), watchedCluster("5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"), watchedCluster("somethingelse"), watchedCluster(null)], ["devnet", "mainnet-beta", "localnet", "unknown"]);
+  assert.deepEqual([loadWatchConfig(base).minVersion, loadWatchConfig(base).requireBucket], [undefined, false]);
+  assert.deepEqual([loadWatchConfig({ ...base, WATCH_MIN_FILE_VERSION: "3", WATCH_REQUIRE_BUCKET: "yes" }).minVersion, loadWatchConfig({ ...base, WATCH_REQUIRE_BUCKET: "yes" }).requireBucket], [3, true]);
+  assert.throws(() => loadWatchConfig({ ...base, WATCH_REQUIRE_BUCKET: "true" }), /must be yes or no/);
   assert.equal(loadWatchConfig(base).filesUrl, "https://files.example");
   assert.equal(loadWatchConfig({ ...base, WATCH_RPC_URL: "http://127.0.0.1:8999" }).lookback, 8);
   assert.throws(() => loadWatchConfig({ ...base, WATCH_RPC_URL: "http://rpc.example" }), /must be https/);

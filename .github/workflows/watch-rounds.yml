@@ -3,7 +3,8 @@
 # Every hour it recomputes each coin's newest reward rounds from the published
 # files and compares them with what the chain holds (apps/keeper/src/watch-rounds.ts).
 # It is read-only: it holds no key and sends nothing. A red run is the alert;
-# the guardian has 24 hours from a round's start to cancel it.
+# the guardian can cancel a round until it expires, and only a cancel in the
+# first 24 hours (before claims open) saves all of it.
 #
 # It does nothing until the owner sets these, so it is safe to merge as is:
 #   repository variable WATCH_ENABLED         "true" switches it on
@@ -12,7 +13,11 @@
 #   repository secret   WATCH_RPC_URL         an RPC of the watched cluster. Use one that is NOT the keeper's
 #                                             own, so a lying node cannot fool both. A secret because RPC URLs
 #                                             often carry an API key.
-# Optional variables: WATCH_MINTS, WATCH_LOOKBACK, WATCH_ALLOWED_OFFCURVE.
+#   repository variable WATCH_EXPECTED_CLUSTER  devnet or mainnet-beta: the run stops if the RPC is another cluster
+# Optional variables: WATCH_MINTS, WATCH_LOOKBACK, WATCH_ALLOWED_OFFCURVE,
+# WATCH_MIN_FILE_VERSION (3 on a program that never wrote older files) and
+# WATCH_REQUIRE_BUCKET (yes where every round's posted event carries bucket_before).
+# A run that finds no vault, or no vault for a WATCH_MINTS entry, is red.
 # GitHub may delay or skip scheduled runs, and stops them in a repository with no
 # activity for 60 days: for mainnet, also run the watcher somewhere the owner controls.
 name: watch rounds
@@ -56,4 +61,7 @@ jobs:
           WATCH_MINTS: ${{ vars.WATCH_MINTS }}
           WATCH_LOOKBACK: ${{ vars.WATCH_LOOKBACK }}
           WATCH_ALLOWED_OFFCURVE: ${{ vars.WATCH_ALLOWED_OFFCURVE }}
+          WATCH_EXPECTED_CLUSTER: ${{ vars.WATCH_EXPECTED_CLUSTER }}
+          WATCH_MIN_FILE_VERSION: ${{ vars.WATCH_MIN_FILE_VERSION }}
+          WATCH_REQUIRE_BUCKET: ${{ vars.WATCH_REQUIRE_BUCKET }}
         run: npm run watch-rounds
