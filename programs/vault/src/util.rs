@@ -267,8 +267,20 @@ pub fn inbox_token_account_problem(inbox: &Pubkey, program: &Pubkey, data: &[u8]
 /// signature passes into whatever the called program calls next, and the balance
 /// checks that follow would not notice a change of ownership or a spending
 /// approval. So the inbox must still be a plain System account with no data, and
-/// every token account of the inbox that was passed in must still belong to the
-/// inbox alone: no delegate, no close authority, not frozen.
+/// each token account in `token_accounts` must still belong to the inbox alone:
+/// no delegate, no close authority, not frozen.
+///
+/// What this does NOT cover. The callers pass two accounts: the inbox's coin
+/// account and its quote account. The same signed call also forwards other
+/// writable accounts that this function never reads (the curve's own token
+/// accounts, the volume accumulator, the fee recipient's account), and on a SOL
+/// coin's curve path the quote slot is not pinned to the inbox's own account
+/// before the call. A token account whose authority is the inbox and that a
+/// caller places in one of those slots (the dev lock is such an account) is
+/// therefore signed for and not looked at afterwards. Closing that needs the
+/// forwarded slots pinned or screened before the call; it is left for the
+/// audit (review finding 1, 2026-12-03), and it changes nothing about what a
+/// correct pump.fun program does.
 pub fn assert_inbox_unchanged<'info>(inbox: &AccountInfo<'info>, token_accounts: &[&AccountInfo<'info>]) -> Result<()> {
     require_keys_eq!(*inbox.owner, system_program::ID, VaultError::InboxChanged);
     require!(inbox.data_is_empty(), VaultError::InboxChanged);
