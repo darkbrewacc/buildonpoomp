@@ -610,7 +610,7 @@ test("fixture: a real local curve's created_at_slot against its create transacti
 // ---- SR-06: the window read block by block -------------------------------------------------------------
 
 /** The same fake node, with blocks: every transaction of `history` in its slot's block, naming the address it is filed under. */
-function fakeBlockNode(o: { accounts: Map<string, { owner: PublicKey; data: Buffer }>; history: Map<string, Fake[]>; firstAvailable?: number; missing?: number[]; noise?: Map<number, Fake[]> }) {
+function fakeBlockNode(o: { accounts: Map<string, { owner: PublicKey; data: Buffer }>; history: Map<string, Fake[]>; firstAvailable?: number; missing?: number[]; noise?: Map<number, Fake[]>; tip?: number; unlisted?: number[] }) {
   const base = fakeConnection({ accounts: o.accounts, history: o.history });
   const calls = { blocks: 0, lists: 0 };
   const bySlot = new Map<number, { signature: string; named: PublicKey | null; f: Fake }[]>();
@@ -622,7 +622,8 @@ function fakeBlockNode(o: { accounts: Map<string, { owner: PublicKey; data: Buff
     getFirstAvailableBlock: async () => o.firstAvailable ?? 0,
     getBlocks: async (from: number, to: number) => {
       calls.lists += 1;
-      return [...bySlot.keys()].filter((s) => s >= from && s <= to).sort((a, b) => a - b);
+      // `tip`: the node's own view ends there, and it answers with a short list without saying so. `unlisted`: a hole in its list.
+      return [...bySlot.keys()].filter((s) => s >= from && s <= to && s <= (o.tip ?? Infinity) && !o.unlisted?.includes(s)).sort((a, b) => a - b);
     },
     getBlock: async (slot: number) => {
       calls.blocks += 1;
@@ -630,6 +631,8 @@ function fakeBlockNode(o: { accounts: Map<string, { owner: PublicKey; data: Buff
       const rows = bySlot.get(slot) ?? [];
       return {
         blockTime: 1_764_000_000,
+        // the chain's real parent, whatever the list said
+        parentSlot: Math.max(-1, ...[...bySlot.keys()].filter((s) => s < slot)),
         transactions: rows.map(({ signature, named, f }) => ({
           meta: f.tx.meta,
           version: 0,
@@ -669,7 +672,13 @@ test("SR-06: a curve whose history is too long to page is read block by block, a
   assert.deepEqual(viaFallback, viaHistory);
   assert.deepEqual(viaFallback.map((b) => [b.wallet, b.tokens]), [[A, 100n], [B, 200n], [E, 40n]]);
   assert.equal(node.calls.lists, 1);
-  assert.equal(node.calls.blocks, 4, "one call per block in the window (slots +0, +1, +2, +3), none for the spam after it");
+  assert.equal(node.calls.blocks, 5, "one call per block in the window (slots +0, +1, +2, +3) and one for the first block after it (+11, its parent link), none for the spam");
+  // review 31 and 33: a node whose view ends inside the window answers with a short list. That is refused, not taken for skipped slots
+  await assert.rejects(fetchEarlyBuyersByBlock(fakeBlockNode({ accounts, history, noise, tip: Number(CREATED) + 2 }).connection, o), /lists no block after slot \d+, the window's last/);
+  await assert.rejects(fetchEarlyBuyersByBlock(fakeBlockNode({ accounts, history, noise, tip: Number(CREATED) + 10 }).connection, o), /lists no block after slot/);
+  // and a list with a hole in it does not link up: B's buy in slot +2 would otherwise be silently lost
+  await assert.rejects(fetchEarlyBuyersByBlock(fakeBlockNode({ accounts, history, noise, unlisted: [Number(CREATED) + 2] }).connection, o), /a block is missing from it/);
+  await assert.rejects(fetchEarlyBuyersByBlock(fakeBlockNode({ accounts, history, noise, unlisted: [Number(CREATED) + 3] }).connection, o), /a block is missing from it/);
   // asked for directly it never touches the address history
   const direct = fakeBlockNode({ accounts, history, noise });
   assert.deepEqual(await fetchEarlyBuyersByBlock(direct.connection, o), viaHistory);

@@ -52,6 +52,9 @@ export interface CreatedSlot {
 /** The connection calls this file makes, so a test or a verifier can pass something smaller than a `Connection`. */
 export type EarlyConnection = Pick<Connection, "getAccountInfo" | "getSignaturesForAddress" | "getTransaction">;
 /** What the block-by-block read needs on top of that (SR-06). A node object without these simply has no such read. */
+/** How far past a window's last slot the block list is asked for, to find a block that proves the node is past the window. */
+const BLOCKS_PAST_WINDOW = 1_000;
+
 export type EarlyBlockConnection = EarlyConnection & Pick<Connection, "getBlocks" | "getBlock" | "getFirstAvailableBlock">;
 const canReadBlocks = (c: EarlyConnection): c is EarlyBlockConnection => {
   const x = c as Partial<EarlyBlockConnection>;
@@ -268,8 +271,10 @@ export interface FetchEarlyOptions {
  * history read, so the two reads give the same list.
  *
  * Throws rather than return part of a window: when the node's first available block is after the creation slot,
- * when the creation slot has no block (a coin is created in a block, so the node or the slot is wrong), or when a
- * block the node lists cannot be fetched.
+ * when the creation slot has no block (a coin is created in a block, so the node or the slot is wrong), when a
+ * block the node lists cannot be fetched, when the node lists no block after the window (its view may end inside
+ * the window: a node that is behind answers with a short list, which looks exactly like skipped slots), or when
+ * the blocks do not link up (each block names its parent, so a block missing from the list shows as a break).
  */
 export async function fetchEarlyBuyersByBlock(connection: EarlyBlockConnection, o: FetchEarlyOptions): Promise<EarlyBuyer[]> {
   const commitment = o.commitment ?? "finalized";
@@ -278,14 +283,21 @@ export async function fetchEarlyBuyersByBlock(connection: EarlyBlockConnection, 
   const pool = canonicalPoolPda(o.mint, quoteMint);
   const first = await connection.getFirstAvailableBlock();
   if (BigInt(first) > o.createdSlot) throw new Error(`the node's first available block is ${first}, after the coin's creation slot ${o.createdSlot}: the window cannot be read from it`);
-  const slots = await connection.getBlocks(Number(o.createdSlot), Number(last), commitment);
+  // asked for past the window's end: a listed block after `last` is what shows the node has the whole window
+  const slots = (await connection.getBlocks(Number(o.createdSlot), Number(last) + BLOCKS_PAST_WINDOW, commitment)).filter((s) => BigInt(s) >= o.createdSlot).sort((a, b) => a - b);
   if (!slots.includes(Number(o.createdSlot))) throw new Error(`the node lists no block at the coin's creation slot ${o.createdSlot}: the window cannot be read from it`);
+  const after = slots.find((s) => BigInt(s) > last);
+  if (after === undefined) throw new Error(`the node lists no block after slot ${last}, the window's last: it may not have the whole window yet, so the window cannot be read from it`);
   const wanted = [bondingCurvePda(o.mint).toBase58(), pool.toBase58()];
   const txs: { signature: string; tx: VersionedTransactionResponse | null }[] = [];
-  for (const slot of [...slots].sort((a, b) => a - b)) {
-    if (BigInt(slot) < o.createdSlot || BigInt(slot) > last) continue;
+  let previous: number | null = null;
+  // the window's blocks, and the first one after it for its parent link only
+  for (const slot of slots.filter((s) => s <= after)) {
     const block = await connection.getBlock(slot, { commitment, maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION, transactionDetails: "full", rewards: false });
     if (!block) throw new Error(`the node lists block ${slot} and does not serve it: the window cannot be read from it`);
+    if (previous !== null && block.parentSlot !== previous) throw new Error(`block ${slot} follows block ${block.parentSlot}, and the node's list goes from ${previous} to ${slot}: a block is missing from it, so the window cannot be read from it`);
+    previous = slot;
+    if (slot === after) break;
     for (const t of block.transactions) {
       if (!t.meta || t.meta.err) continue;
       // every buy of the coin names its curve or its pool, in the message itself or through a lookup table
