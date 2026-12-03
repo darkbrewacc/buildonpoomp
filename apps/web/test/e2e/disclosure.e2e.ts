@@ -104,7 +104,7 @@ test("a junk mint is refused and an unknown one has no panel; both answers carry
   for (const [mint, status, error] of [["x", 400, FINE.apiBadMint], [Keypair.generate().publicKey.toBase58(), 404, FINE.apiNone]] as const) {
     const answer = await ask(mint);
     assert.equal(answer.status, status);
-    assert.deepEqual([answer.body.cluster, answer.body.notice, answer.body.preview, answer.body.error], ["localnet", "Not affiliated with pump.fun", "devnet preview", error]);
+    assert.deepEqual([answer.body.cluster, answer.body.notice, answer.body.preview, answer.body.error], ["localnet", "Not affiliated with pump.fun", "localnet preview", error]);
     assert.equal(answer.cache, "no-store");
   }
 });
@@ -113,7 +113,7 @@ test("after a default launch: /api/disclosure equals getDisclosure, and the form
   const k = await funded(5);
   const { input, mint, feeBps } = await launch(k);
   const { answer, chain } = await settled(mint);
-  assert.deepEqual([answer.body.cluster, answer.body.notice, answer.body.preview], ["localnet", "Not affiliated with pump.fun", "devnet preview"]);
+  assert.deepEqual([answer.body.cluster, answer.body.notice, answer.body.preview], ["localnet", "Not affiliated with pump.fun", "localnet preview"]);
   const page = answer.body.disclosure;
   assert.deepEqual([page.schema, page.mint, page.programId, page.state, page.locked], [1, mint, programId.toBase58(), "active", true]);
   // the keys are the chain's, each with the kind of account behind it

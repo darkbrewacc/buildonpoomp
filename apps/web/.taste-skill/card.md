@@ -223,3 +223,7 @@ Left as it was: where he stands beside the button on a narrow column (phones, ta
 - Changes: the example coin's fine print (`EXAMPLE_DISCLOSURE`) had "devnet" typed in, so its pop-up said "This is a devnet preview. The money here is test money." on every build. It now takes the build's own network, the same way the launch form's panel does: localnet says localnet, a refused build says "preview" and names no network, and an approved mainnet build prints no preview sentence for the example.
 - Found by the independent review of the branch, not by a browser.
 - Checked: typecheck clean, 220 site tests pass (the example test now compares the example's network with the build's). Not checked in a browser for this change: on devnet, the only network the site has run on, the strings are the same as before.
+
+## The disclosure e2e expects the localnet wording, 2026-12-03
+
+Short path, the existing site is the direction. No page, component, style or copy changed. `test/e2e/disclosure.e2e.ts` still expected "devnet preview" from a localnet build; since W1 a localnet build says "localnet preview" (`lib/network.ts`), and the test now expects that. Checked: the suite, 3 of 3, against a production build on a local dev stack.
