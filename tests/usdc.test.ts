@@ -260,6 +260,7 @@ test("USDC on the curve: fees collected, split with team and reserve, bought bac
   const pr = await mustSend(conn, "post_rewards_epoch (USDC)", [await post(1000n)], [rewardsAuthority]);
   const pe = eventOf(pr.logs, "rewardsepochposted");
   assert.equal(pe.data.asset, 0);
+  assert.equal(big(pe.data.bucketBefore ?? pe.data.bucket_before), big(v.rewardsAmount), "bucket_before is the holder bucket before the round (SR-04)");
   assert.deepEqual([...pe.data.commitment], [...Buffer.alloc(32, 5)], "the epoch file hash is stored and emitted");
   const claimTok = (l: RewardLeaf, create: boolean, payer = cranker.publicKey) =>
     m

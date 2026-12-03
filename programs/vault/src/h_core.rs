@@ -24,6 +24,8 @@ pub fn initialize_platform(ctx: Context<InitializePlatform>, args: InitializePla
     }
     require_keys_neq!(args.guardian, args.admin, VaultError::InvalidAddress);
     require_keys_neq!(args.guardian, args.rewards_authority, VaultError::InvalidAddress);
+    // SA-2: the admin proposes a new rewards authority, so the two are never one key, from the first slot on
+    require_keys_neq!(args.admin, args.rewards_authority, VaultError::InvalidAddress);
     #[cfg(feature = "short-timelocks")]
     msg!("WARNING: bop_vault TEST BUILD with short time locks. Do not use.");
     let p = &mut ctx.accounts.platform;

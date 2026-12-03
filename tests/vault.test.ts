@@ -364,6 +364,7 @@ test("initialize_platform: only the upgrade authority, fee capped", async () => 
   await expectFail(conn, "fee above cap", [await ix({ ...args, platformFeeBps: 1001 }, admin.publicKey)], [admin], /PlatformFeeTooHigh/);
   await expectFail(conn, "guardian = admin", [await ix({ ...args, guardian: admin.publicKey }, admin.publicKey)], [admin], /InvalidAddress/);
   await expectFail(conn, "guardian = rewards authority", [await ix({ ...args, guardian: rewardsAuthority.publicKey }, admin.publicKey)], [admin], /InvalidAddress/);
+  await expectFail(conn, "admin = rewards authority (SA-2)", [await ix({ ...args, rewardsAuthority: admin.publicKey }, admin.publicKey)], [admin], /InvalidAddress/);
   await expectFail(conn, "claim window below the hard floor", [await ix({ ...args, minClaimWindowSecs: bn(MIN_CLAIM_WINDOW - 1) }, admin.publicKey)], [admin], /ClaimWindowTooShort/);
   const r = await mustSend(conn, "initialize_platform", [await ix(args, admin.publicKey)], [admin]);
   assert.ok(r.logs!.some((l) => /TEST BUILD with short time locks/.test(l)), "the tests must run against the short-timelocks build");
@@ -949,7 +950,10 @@ test("holder rewards: merkle epochs, challenge delay, proofs, double claim, over
 
   const authBefore = await bal(conn, rewardsAuthority.publicKey);
   const post = await mustSend(conn, "post_rewards_epoch", [await postIx(rewardsAuthority.publicKey, epoch, tree.root, total, 3, WINDOW)], [rewardsAuthority]);
-  assert.ok(eventOf(post.logs, "rewardsepochposted"));
+  const posted = eventOf(post.logs, "rewardsepochposted");
+  assert.ok(posted);
+  // SR-04: the event says what the holder bucket held just before this round was taken from it
+  assert.equal(big(posted.data.bucketBefore ?? posted.data.bucket_before), bucket, "bucket_before is the bucket before the round");
   let v = await fetchVault(mint);
   assert.equal(big(v.rewardsAmount), bucket - total);
   assert.equal(big(v.rewardsReservedAmount), total);
