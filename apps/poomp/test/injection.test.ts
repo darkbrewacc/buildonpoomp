@@ -5,7 +5,8 @@
 //     nothing it writes gets queued or posted, because code rejects it
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FACT_CHECK_SYSTEM, PERSONA_STATUS_EXAMPLE, PERSONA_STATUS_LINE, draftSystemPrompt, draftUserPrompt, factCheckUserPrompt, loadPersona, personaFor } from "../src/brain.ts";
+import { FACT_CHECK_SYSTEM, PERSONA_STATUS_EXAMPLE, PERSONA_STATUS_LINE, draftSystemPrompt, draftUserPrompt, factCheckUserPrompt, loadPersona, personaFor, projectSheet } from "../src/brain.ts";
+import { loadConfig } from "../src/config.ts";
 import { handleMention } from "../src/mentions.ts";
 import { sanitizeText, wrapAsData } from "../src/sanitize.ts";
 import { tick } from "../src/scheduler.ts";
@@ -143,6 +144,12 @@ test("the persona says \"devnet preview\" only while the network is devnet (W1)"
   // the keeper and the site call the same network mainnet-beta: it is the same persona, never "a mainnet-beta preview"
   assert.equal(personaFor(persona, "mainnet-beta"), main);
   assert.equal(personaFor(persona, "Mainnet-Beta"), main);
+  // the fact sheet both model calls treat as true says the same thing, and so does the config
+  assert.equal(projectSheet("mainnet-beta"), projectSheet("mainnet"));
+  assert.equal(/test network|preview/.test(projectSheet("mainnet-beta")), false);
+  assert.match(projectSheet("devnet"), /a devnet preview\. devnet is a test network/);
+  assert.equal(loadConfig({ POOMP_GITHUB_REPO: "bop/platform", PLATFORM_NETWORK: "Mainnet-Beta" }).platformNetwork, "mainnet");
+  assert.equal(loadConfig({ POOMP_GITHUB_REPO: "bop/platform" }).platformNetwork, "devnet");
   assert.equal(/devnet preview/i.test(main), false);
   assert.equal(/test network only/.test(main), false);
   assert.match(main, /the operator has set the network to mainnet\. He states no status of his own\./);

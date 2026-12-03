@@ -8,7 +8,7 @@
 // are the other two layers. Treat this file as the floor, not the ceiling.
 
 import { printable } from "./sanitize.ts";
-import { eventSigValid, noteGrants, type Grant } from "./trust.ts";
+import { eventSigValid, networkName, noteGrants, type Grant } from "./trust.ts";
 import type { Event, PolicyResult } from "./types.ts";
 
 export interface PolicyContext {
@@ -252,7 +252,7 @@ function linkViolations(text: string, ctx: PolicyContext): string[] {
 export function policyCheck(text: string, ctx: PolicyContext): PolicyResult {
   const v: string[] = [];
   const limit = ctx.maxLength ?? X_POST_LIMIT;
-  const network = (ctx.network ?? "devnet").toLowerCase();
+  const network = networkName(ctx.network);
 
   if (typeof text !== "string" || text.trim().length === 0) return { ok: false, violations: ["empty: nothing to post"] };
   if (text.length > MAX_SCAN) return { ok: false, violations: [`length: far over the ${limit} limit`] };

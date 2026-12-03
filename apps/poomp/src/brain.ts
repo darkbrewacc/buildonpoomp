@@ -21,7 +21,7 @@ import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import type { Effort } from "./config.ts";
 import { sanitizeText, wrapAsData } from "./sanitize.ts";
-import { CLAIMS_KEY, SIG_KEY, eventTrusted, noteGrants } from "./trust.ts";
+import { CLAIMS_KEY, SIG_KEY, eventTrusted, networkName, noteGrants } from "./trust.ts";
 import { CATEGORIES, type Candidate, type Event, type FactCheckResult } from "./types.ts";
 
 export interface BrainMemory {
@@ -73,10 +73,11 @@ export function personaFor(persona: string, network: string): string {
  * both calls may treat it as true. `network` is the PLATFORM_NETWORK setting.
  */
 export function projectSheet(network: string): string {
+  const net = networkName(network);
   const status =
-    network === "mainnet"
+    net === "mainnet"
       ? "Status: the operator has set the network to mainnet."
-      : `Status: a ${network} preview. ${network} is a test network. Nothing is on mainnet.`;
+      : `Status: a ${net} preview. ${net} is a test network. Nothing is on mainnet.`;
   return [
     "buildonpoomp.fun is an independent launcher built on top of pump fun (Solana). It is not affiliated with pump fun.",
     "A coin made through it is a normal pump fun coin whose creator fees go to an on-chain vault.",

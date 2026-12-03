@@ -85,3 +85,14 @@ export function eventTrusted(e: Event): boolean {
   if (e.source === "github") return e.data.trusted === true;
   return true; // render, platform and note events are written by this code or by the operator
 }
+
+/**
+ * One name for mainnet. The keeper and the site call the network
+ * "mainnet-beta" and this agent's README says "mainnet": both are mainnet,
+ * and every other value is a test network. Used by the config, the persona,
+ * the fact sheet and the policy, so they cannot disagree.
+ */
+export function networkName(raw: string | undefined | null): string {
+  const n = (raw ?? "devnet").trim().toLowerCase();
+  return n === "mainnet-beta" ? "mainnet" : n || "devnet";
+}

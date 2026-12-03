@@ -288,6 +288,9 @@ test("on a test network a live claim must say so, and mainnet cannot be claimed 
   const main = signedNote("the platform is on mainnet", ["mainnet"]);
   assert.ok(policyCheck("we are on mainnet", signed([main])).violations.some((x) => x.startsWith("claim_mainnet")));
   assert.deepEqual(policyCheck("we are on mainnet", signed([main], { network: "mainnet" })).violations, []);
+  // the keeper and the site call the same network mainnet-beta: a granted mainnet claim passes there too
+  assert.deepEqual(policyCheck("we are on mainnet", signed([main], { network: "mainnet-beta" })).violations, []);
+  assert.deepEqual(policyCheck("we are on mainnet", signed([main], { network: "Mainnet-Beta" })).violations, []);
 });
 
 test('"deployed" needs a cited deploy event', () => {

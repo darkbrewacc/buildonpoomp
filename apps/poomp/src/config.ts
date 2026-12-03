@@ -2,6 +2,7 @@
 // Defaults are the safe ones: dry run on, approval mode, replies off.
 
 import { renderKey } from "./sources/render.ts";
+import { networkName } from "./trust.ts";
 
 export type PostMode = "approval" | "auto";
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
@@ -142,7 +143,7 @@ export function loadConfig(env: Env = process.env): Config {
     databaseUrl: str(env, "DATABASE_URL"),
     // No default on purpose: the platform's database is a different trust zone (see README).
     platformDatabaseUrl: str(env, "PLATFORM_DATABASE_URL"),
-    platformNetwork: (str(env, "PLATFORM_NETWORK") ?? "devnet").toLowerCase(),
+    platformNetwork: networkName(str(env, "PLATFORM_NETWORK")),
     model,
     factCheckModel: str(env, "POOMP_FACTCHECK_MODEL") ?? model,
     effort,
