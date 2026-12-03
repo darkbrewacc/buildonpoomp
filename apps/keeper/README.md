@@ -79,12 +79,12 @@ This covers a keeper that has stopped. It does not cover a rewards key that post
 A stall release moves the whole holder bucket to buy and burn, so nothing a wallet was still owed from earlier rounds exists any more. Three things keep the books honest:
 
 1. The indexer sets that coin's `reward_accruals` to zero **in the database transaction that stores the event**, including anything a not-yet-confirmed round had staged.
-2. The next fee round for the coin plans from no accruals, is written as epoch file **version 2** with `resets: [{ "kind": "stall_release", "signature": ... }]`, and stores the signature in `reward_epochs.reset_signature`. `verifyEpochFile` accepts the marker only when the chain holds a `StalledRewardsReleased` of that coin under that signature.
+2. The next fee round for the coin plans from no accruals, is written with `resets: [{ "kind": "stall_release", "signature": ... }]`, and stores the signature in `reward_epochs.reset_signature`. `verifyEpochFile` accepts the marker only when the chain holds a `StalledRewardsReleased` of that coin under that signature.
 3. `planEpoch` drops accruals that exceed the bucket, so "bucket minus what is owed" cannot go below zero even if 1 and 2 were skipped.
 
 Before it plans a round for a coin with the stall rule, `rewards` brings that coin's event index up to now, so a release that landed a moment ago is seen.
 
-Every other epoch file is still version 1 and is written byte for byte as before.
+Every epoch file this keeper writes is version 3 (see "Hardening before mainnet" below).
 
 ### The early rule (F3)
 
@@ -94,9 +94,9 @@ The program stores a coin's early window and nothing else: the rule is applied b
 - the `early` task has read the window and published its file,
 - the trade index has caught up with the round's newest sample. `trade_cursors.last_slot` is the slot of the last transaction a venue had, so on a quiet coin the gate also asks the node for that venue's transactions newer than the cursor (the curve and the canonical pool): a successful one at or before the sample slot means wait, none means the index is complete. A full page of 1000 or a node error means wait.
 
-Until then **the coin gets no round**, the keeper says so once, and no snapshot is kept for a round that waits. When it is cut, the weights are the SDK's `computeEarlyWeights` over the counted buys (`src/tasks/counted.ts`): coins bought inside the window never count, coins that arrived by transfer never count, and a sale comes off counted coins first. The epoch file is version 2 and carries the `early` block, so anyone can recompute it.
+Until then **the coin gets no round**, the keeper says so once, and no snapshot is kept for a round that waits. When it is cut, the weights are the SDK's `computeEarlyWeights` over the counted buys (`src/tasks/counted.ts`): coins bought inside the window never count, coins that arrived by transfer never count, and a sale comes off counted coins first. The epoch file carries the `early` block, so anyone can recompute it.
 
-Known limit: while a rule coin's window cannot be read (the node no longer serves the coin's first transactions, or a venue has more than `EARLY_MAX_SIGNATURES` transactions) it gets no reward round. On a coin that also has the stall rule this can end with the holders' bucket going to buy and burn.
+Known limit: while a rule coin's window cannot be read (the node no longer serves the coin's first transactions, or a venue has more than `EARLY_MAX_SIGNATURES` transactions and the node does not serve the window's blocks either) it gets no reward round. On a coin that also has the stall rule this can end with the holders' bucket going to buy and burn.
 
 ### bop-crank
 
@@ -137,8 +137,8 @@ Each item names the finding in `docs/MAINNET_READINESS.md` it answers.
 ## Holder rewards
 
 - Eligible holders are the owners of the coin's Token-2022 accounts, minus the bonding curve, the pool, the vault, **every inbox of this program**, the dev lock, burn addresses, `EXCLUDED_HOLDERS`, a built-in list of venue authorities (`KNOWN_VENUE_OWNERS` in the SDK), every owner that is off the ed25519 curve (a program-derived address: no private key exists, so nobody could spend the reward) unless `ALLOWED_OFFCURVE_HOLDERS` names it, every owner that is itself a program-owned or executable account, and (F2) every wallet under the vault's `min_eligible_balance`.
-- Every round file says why each excluded owner is excluded (`excludedReasons`) and lists any allowed off-curve owner it pays (`offCurveAllowed`). The claims task never cranks a claim to an off-curve owner that is not allowed: it logs an ALERT and leaves the leaf to expire.
-- Rounds form a chain: a fee file states what it leaves owed (`accrualsAfter`) and names the fee round before it by file hash (`previous`). `npm run watch-rounds` is the independent, read-only watcher: it holds no key, reads the chain through `WATCH_RPC_URL` and the published files through `WATCH_FILES_URL`, recomputes every round still on chain (file hash against the on-chain commitment, samples, weights, leaves, exclusions, the chain of accruals) and exits 1 with one `ALERT` line per problem. A round on chain with no published file is a problem: that is what a round posted with a stolen key looks like. Run it at least hourly from somewhere the keeper is not.
+- Every round file says why each excluded owner is excluded (`excludedReasons`) and lists every off-curve owner the keeper was told to count (`offCurveAllowed`), paid in that round or not. The claims task never cranks a claim to an off-curve owner that is not allowed: it logs an ALERT and leaves the leaf to expire.
+- Rounds form a chain: a fee file states what it leaves owed (`accrualsAfter`) and names the fee round before it by file hash (`previous`). `npm run watch-rounds` is the independent, read-only watcher: it holds no key, reads the chain through `WATCH_RPC_URL` and the published files through `WATCH_FILES_URL`, recomputes every round still on chain (file hash against the on-chain commitment, samples, weights, leaves, exclusions, the chain of accruals, and the bucket a fee file shares out against `bucket_before` in the round's `RewardsEpochPosted` event; when that event cannot be read the round is listed as not checked, not passed) and exits 1 with one `ALERT` line per problem. A round on chain with no published file is a problem: that is what a round posted with a stolen key looks like. Run it at least hourly from somewhere the keeper is not.
 - **One-snapshot vaults** (`loyalty_mode` 0): the bucket is shared pro rata by balance at one snapshot taken when the epoch is cut, as in version 1.
 - **Loyalty-weighted vaults** (`loyalty_mode` 1): each sampling period is committed on chain as a hash of a secret seed, sampled 8 times at slots derived from that seed (one per eighth of the period), and revealed when it ends. A fee epoch's window is every sample of the revealed periods no earlier epoch used (at least `MIN_WINDOW_SAMPLES`). Weight = average balance over the window x 10000 + the smallest balance held through the lookback x the vault's boost. A wallet that buys before one sample is in one eighth of a period's samples and gets no boost.
 - The seed of a period is `HMAC-SHA256(master secret, "bop-sample-seed" || vault || index)`. Nothing but the master secret (`SAMPLE_MASTER_SECRET`, or derived from the rewards key) is needed to reveal any period, so a restored database loses no period. A missed sample stays missed: the keeper never backfills a slot it did not see.

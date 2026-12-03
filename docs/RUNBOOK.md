@@ -30,7 +30,7 @@ These are the owner's to decide. They are slots, not suggestions.
 | A log line starting `ALERT` | The keeper's log | Something a person must look at. The codes: `foreign_round`, `round_mismatch`, `round_closed_unseen`, and a pass that ran out of its time budget. |
 | Exit code 1 and lines starting `ALERT` on stderr | `npm run watch-rounds` | The independent watcher found a round on chain with no published file, a file that does not hash to the round's commitment, or a file that does not recompute. |
 | `upstream` flags | `GET /healthz` | pump.fun's programs or fee settings are not what this code was written for. |
-| The keeper exits at start with a refusal | The keeper's log | The mainnet guard (wrong cluster, test build on mainnet, missing approval) or the instance lock (a second copy). |
+| The keeper exits at start with a refusal | The keeper's log | The mainnet guard (wrong cluster, missing approval, a shared or wrong hot key) or the instance lock (a second copy). |
 
 Run the watcher at least hourly, somewhere the keeper does not run, with its own RPC URL:
 

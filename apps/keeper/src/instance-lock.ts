@@ -51,9 +51,16 @@ export async function takeInstanceLock(client: LockClient, lockName: string, onL
   client.on("error", (e) => lose(`the lock's database connection failed: ${e instanceof Error ? e.message : String(e)}`));
   client.on("end", () => lose("the lock's database connection ended"));
   // a connection can die without an event (a dropped route): ask it something now and then
+  // (and a dead connection may never answer at all, so an answer that takes longer than one interval is a loss too)
+  const probeMs = opts.probeMs ?? 30_000;
   const probe = setInterval(() => {
-    client.query("SELECT 1").catch((e) => lose(`the lock's database connection stopped answering: ${e instanceof Error ? e.message : String(e)}`));
-  }, opts.probeMs ?? 30_000);
+    const late = setTimeout(() => lose("the lock's database connection did not answer in time"), probeMs);
+    late.unref();
+    client
+      .query("SELECT 1")
+      .catch((e) => lose(`the lock's database connection stopped answering: ${e instanceof Error ? e.message : String(e)}`))
+      .finally(() => clearTimeout(late));
+  }, probeMs);
   probe.unref();
   return {
     release: async () => {

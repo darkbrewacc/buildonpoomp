@@ -1238,8 +1238,6 @@ test("SR-06: the event index reads a bounded number of transactions per pass, an
   assert.equal(read.length, 25);
   assert.deepEqual([labels(chain), repo.of("createPendingEpoch").length], [[], 0], "no round while the index is behind");
   // with room for the whole history the same coin gets its round
-  const keeper2 = new Keeper(loadConfig(env), fakeChain(conn), asRepo(new MemRepo()), quiet);
-  await keeper2.runTask("discover");
   const repo3 = new MemRepo();
   const chain3 = fakeChain(conn);
   const keeper3 = new Keeper(loadConfig(env), chain3, asRepo(repo3), quiet);
@@ -1494,6 +1492,38 @@ test("SR-13: one claim that cannot pass no longer blocks its batch: the others a
   repo.unclaimed = [...repo.unclaimed, { leafIndex: 2, holder: k().toBase58(), amount: 1_000_000n, proof: [] }];
   await keeper.runTask("claims");
   assert.deepEqual(attempts, [[2]]);
+});
+
+test("SR-13: a batch that timed out is not a claim that cannot pass: nothing is split and nothing is made to wait", async () => {
+  const conn = await cluster();
+  const { mint } = await rewardsCoin(conn, (r) => Object.assign(r, { nextEpoch: bn(1), nextDevEpoch: bn(0) }));
+  const ep = await epochAccount(mint, 0n);
+  const raw = coder.decode("rewardEpoch", ep.acc.data);
+  Object.assign(raw, { numLeaves: 3, claimStart: bn(NOW - 10), claimedBitmap: Buffer.alloc(1) });
+  conn.put(ep.address, await encoded("rewardEpoch", raw));
+  const repo = new MemRepo();
+  repo.epochFiles = [{ asset: 0, epochId: 0n, commitment: "03".repeat(32) }];
+  repo.openEpochs = [{ mint: mint.toBase58(), asset: 0, epochId: 0n, status: "posted", claimStart: NOW - 10, expiresAt: NOW + 86_400, merkleRoot: "09".repeat(32) }];
+  repo.unclaimed = [0, 1, 2].map((leafIndex) => ({ leafIndex, holder: k().toBase58(), amount: 1_000_000n, proof: [] }));
+  const leavesOf = (ixs: TransactionInstruction[]) => ixs.map((ix) => (anchor.coder.instruction as unknown as { decode(d: Buffer): { data: { index: number } } | null }).decode(ix.data)!.data.index);
+  const attempts: number[][] = [];
+  let down = true;
+  const chain = fakeChain(conn, {
+    sendResult: (label, _names, ixs) => {
+      if (label !== "claim_reward") return undefined;
+      attempts.push(leavesOf(ixs));
+      return down ? { ok: false, signature: null, error: "confirmation timed out" } : undefined;
+    },
+  });
+  const keeper = new Keeper(loadConfig(env), chain, asRepo(repo), quiet);
+  await keeper.runTask("discover");
+  await keeper.runTask("claims");
+  assert.deepEqual(attempts, [[0, 1, 2]], "the node did not answer: the batch is not taken apart");
+  // the node is back: the very next pass sends the same batch, with no wait on any leaf
+  down = false;
+  attempts.length = 0;
+  await keeper.runTask("claims");
+  assert.deepEqual(attempts, [[0, 1, 2]]);
 });
 
 // ---- SR-19: rent is the cluster's, read on every pass --------------------------------------------------

@@ -1114,8 +1114,10 @@ export class Keeper {
     // Every file is written as version 3: version 2's fields, plus who was kept out of the round and why.
     const resets = o.resets ?? [];
     const excludedOwners = [...o.excluded.keys()].sort();
-    // SR-02: an allowed off-curve owner is named in the file only when it is actually paid or weighed in this round
-    const offCurveAllowed = [...this.allowedOffCurve].filter((a) => o.weights.has(a) || o.leaves.some((l) => l.holder === a)).sort();
+    // SR-02: every off-curve owner this keeper was told to count is named in the file, paid this round or not.
+    // The reader refuses an off-curve owner in ANY sample of the file unless it is on this list, and such an
+    // owner can sit in an older sample without a weight or a leaf in this round.
+    const offCurveAllowed = [...this.allowedOffCurve].sort();
     const file: EpochFile = {
       version: EPOCH_FILE_VERSION,
       programId: this.cfg.programId.toBase58(),
@@ -1393,6 +1395,8 @@ export class Keeper {
           const fails = (this.claimBackoff.get(id)?.fails ?? 0) + 1;
           const waitSecs = Math.min(CLAIM_BACKOFF_BASE_SECS * 2 ** (fails - 1), CLAIM_BACKOFF_MAX_SECS);
           this.claimBackoff.set(id, { until: Date.now() + waitSecs * 1000, fails });
+          // the list cannot grow without end: once it is long, waits that are over are forgotten
+          if (this.claimBackoff.size > 5_000) for (const [k, w] of this.claimBackoff) if (w.until <= Date.now()) this.claimBackoff.delete(k);
           this.log.warn("a claim fails on its own; it is tried again later and no longer holds its batch back (the holder can still claim it themselves)", { mint: key, asset: e.asset, epochId: e.epochId, leaf, fails, retryInSecs: waitSecs });
         };
         const flush = async () => {
@@ -1402,13 +1406,16 @@ export class Keeper {
           const r = await sendClaims(sending);
           if (r.simulated) return;
           if (r.ok) return sending.forEach((b) => settle(b.leaf, true));
+          // A timeout, an expired blockhash or a node that did not answer says nothing about any one claim:
+          // the same batch is tried on the next pass, and no claim is made to wait for it.
+          if (!postCannotLand(r)) return;
           if (sending.length === 1) return settle(sending[0]!.leaf, false);
           // SR-13: one claim that cannot pass fails the whole transaction, and the same batch would form again on
           // every pass. Send each claim on its own: the good ones are paid now, and only the bad one waits.
           for (const b of sending) {
             if (this.stopping) return;
             const one = await sendClaims([b]);
-            if (!one.simulated) settle(b.leaf, one.ok);
+            if (!one.simulated && (one.ok || postCannotLand(one))) settle(b.leaf, one.ok);
           }
         };
         for (const row of open) {

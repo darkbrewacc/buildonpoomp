@@ -136,6 +136,22 @@ test("KF9: a second keeper with the same keys is refused while the first one liv
   await other.release();
 });
 
+test("KF9: a lock connection that stops answering without an error is a lost lock", async () => {
+  const server = new Set<string>();
+  const name = instanceLockName(DEVNET, Keypair.generate().publicKey, keeper.publicKey, rewards.publicKey);
+  const session = fakeSession(server, "silent");
+  const lost: string[] = [];
+  const lock = await takeInstanceLock(session.client, name, (why) => lost.push(why), { probeMs: 10 });
+  assert.ok(lock);
+  // from now on the connection swallows every question: no answer, no error, no event
+  const realQuery = session.client.query.bind(session.client);
+  session.client.query = () => new Promise(() => {});
+  await new Promise((r) => setTimeout(r, 80));
+  assert.deepEqual(lost, ["the lock's database connection did not answer in time"]);
+  session.client.query = realQuery;
+  await lock.release();
+});
+
 test("KF9, SQL: two real sessions cannot hold the same instance lock", { skip: process.env.TEST_DATABASE_URL ? false : "TEST_DATABASE_URL not set (run under scripts/with-test-db.sh)" }, async () => {
   const url = process.env.TEST_DATABASE_URL!;
   const name = instanceLockName(DEVNET, Keypair.generate().publicKey, keeper.publicKey, rewards.publicKey);
