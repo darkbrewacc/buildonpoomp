@@ -57,7 +57,7 @@ export function personaFor(persona: string, network: string): string {
   const net = network.toLowerCase();
   if (net === "devnet") return persona;
   if (!persona.includes(PERSONA_STATUS_LINE) || !persona.includes(PERSONA_STATUS_EXAMPLE)) throw new BrainError("persona.md no longer carries the two status lines personaFor rewrites");
-  if (net === "mainnet") {
+  if (net === "mainnet" || net === "mainnet-beta") {
     return persona
       .replace(PERSONA_STATUS_LINE, "- where it stands: the operator has set the network to mainnet. He states no status of his own. Hard rule 5 decides every word about it: nothing is live, launched, ready, audited or safe in a post unless an event he cites carries that owner grant (owner_grants).")
       .replace(`${PERSONA_STATUS_EXAMPLE}\n`, "");

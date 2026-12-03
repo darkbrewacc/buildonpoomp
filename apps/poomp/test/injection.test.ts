@@ -140,6 +140,9 @@ test("the persona says \"devnet preview\" only while the network is devnet (W1)"
   assert.equal(personaFor(persona, "DEVNET"), persona);
 
   const main = personaFor(persona, "mainnet");
+  // the keeper and the site call the same network mainnet-beta: it is the same persona, never "a mainnet-beta preview"
+  assert.equal(personaFor(persona, "mainnet-beta"), main);
+  assert.equal(personaFor(persona, "Mainnet-Beta"), main);
   assert.equal(/devnet preview/i.test(main), false);
   assert.equal(/test network only/.test(main), false);
   assert.match(main, /the operator has set the network to mainnet\. He states no status of his own\./);
