@@ -671,8 +671,10 @@ export interface GetDisclosureOptions {
  * The panel for one coin, read from the chain alone: the vault, the platform,
  * the milestones, every held share, the program's upgrade key and the kind of
  * account behind each address. Null when the mint has no vault of this
- * program. Throws when the platform account is missing or the RPC fails, so a
- * caller prints "could not be read" and never a guess.
+ * program. Throws when the platform account is missing, an account of the
+ * program (the vault, the platform, the milestones or a held share, see
+ * `getHeldShares`) does not decode with this SDK's layout, or the RPC fails,
+ * so a caller prints "could not be read" and never a guess.
  */
 export async function getDisclosure(connection: Connection, o: GetDisclosureOptions): Promise<Disclosure | null> {
   const ref = { programId: o.programId };

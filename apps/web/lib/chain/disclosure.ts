@@ -8,7 +8,7 @@ import { chain } from "./launch";
 
 export type ChainCheck =
   | { ok: true; slot: number; chain: Disclosure; differences: DisclosureDifference[] }
-  /** `no-vault`: the chain has no vault of this program for the mint. `unreadable`: the RPC or the platform account could not be read. */
+  /** `no-vault`: the chain has no vault of this program for the mint. `unreadable`: the read threw, so nothing was checked: the RPC failed, the platform account is missing, or an account of the program (a held share included) does not decode. See `getDisclosure`. */
   | { ok: false; why: "no-vault" | "unreadable" };
 
 /**

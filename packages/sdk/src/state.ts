@@ -556,19 +556,27 @@ export async function getHeldShare(connection: Connection, mint: PublicKey, slot
 
 /**
  * Every held share of a coin, by slot (one `getMultipleAccounts` call for the
- * eight addresses). A slot with no HeldShare account is left out, so an empty
- * list means the coin has no claim-link shares at all.
+ * eight addresses). A slot with no account at its address, or only lamports
+ * someone sent there (an account the program does not own), is left out, so
+ * an empty list means no slot has a HeldShare account now: none was
+ * registered, or each was closed (`close_held_share`) after its claim or
+ * expiry. An expired slot stays held for good: read `VaultState.heldExpired`,
+ * not this list, for it. Throws, naming the slot, when an account the program
+ * owns at that address does not read as a HeldShare: only the program writes
+ * there, so this SDK and the program disagree (most likely different builds),
+ * and a share must never pass for absent.
  */
 export async function getHeldShares(connection: Connection, mint: PublicKey, { programId }: ProgramRef): Promise<HeldShareState[]> {
   const addresses = Array.from({ length: MAX_TEAM }, (_, slot) => heldSharePda(programId, mint, slot));
   const infos = await connection.getMultipleAccountsInfo(addresses, "confirmed");
   const out: HeldShareState[] = [];
-  for (const [i, info] of infos.entries()) {
-    if (!info || !info.owner.equals(programId) || info.data.length < 8) continue;
+  for (const [slot, info] of infos.entries()) {
+    if (!info || !info.owner.equals(programId)) continue;
+    const address = addresses[slot]!;
     try {
-      out.push(decodeHeldShare(connection, programId, addresses[i]!, info.data));
-    } catch {
-      // an account of ours at that address holding something else: not a held share
+      out.push(decodeHeldShare(connection, programId, address, info.data));
+    } catch (e) {
+      throw new Error(`the held share of slot ${slot} (${address.toBase58()}) does not read as a HeldShare of this program (is this SDK the program's own build?): ${e instanceof Error ? e.message : String(e)}`, { cause: e });
     }
   }
   return out;

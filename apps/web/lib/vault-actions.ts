@@ -137,7 +137,9 @@ export type ClaimFragment = { slot: number; secret: string };
 
 /**
  * Reads `#claim-<slot>-<secret>` out of a URL fragment, with or without the leading "#". Null for anything else,
- * including a secret that is not a 32-byte base58 seed, so a mistyped link never looks like a real one.
+ * including a secret that is not a 32-byte base58 seed. It reads the text only: a mistyped secret that still reads as
+ * 32 bytes is taken for a link, and the claim refuses its key before anything is signed (`claimKeyMatches` in
+ * lib/chain/vault-actions.ts).
  * The same reading as the SDK's `parseClaimFragment` (held to it by a test), without loading a chain library.
  */
 export function parseClaimFragment(hash: string): ClaimFragment | null {

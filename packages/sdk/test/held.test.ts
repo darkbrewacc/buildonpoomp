@@ -4,10 +4,12 @@
 // never reaches a server, and that only the key's hash goes on chain.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { utils } from "@coral-xyz/anchor";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import * as sdk from "../src/index.js";
 
 const SITE = "example.test";
+const bs58 = utils.bytes.bs58;
 
 test("newClaimKey: a fresh random key every time, and nothing derived from a wallet", () => {
   const keys = Array.from({ length: 64 }, () => sdk.newClaimKey());
@@ -70,6 +72,12 @@ test("claimLink refuses a slot or a secret that is not one", () => {
 
 test("parseClaimFragment: anything that is not a claim link is null", () => {
   const secret = sdk.claimSecret(sdk.newClaimKey());
+  // one byte short of a seed and one byte over, made from fixed bytes so each reads back at exactly that length on
+  // every run; at 41 and 44 characters both fit the pattern, so the byte count is what refuses them (a character
+  // added to a random secret does not always read back one byte longer: see the next test)
+  const short = bs58.encode(Uint8Array.from({ length: 31 }, (_, i) => i + 1));
+  const over = bs58.encode(Uint8Array.from({ length: 33 }, (_, i) => i + 1));
+  assert.deepEqual([bs58.decode(short).length, bs58.decode(over).length], [31, 33]);
   const no = [
     "",
     "#",
@@ -82,7 +90,8 @@ test("parseClaimFragment: anything that is not a claim link is null", () => {
     "claim-0-notbase58-0OIl",
     `claim-8-${secret}`, // slot 8 does not exist
     `claim-99-${secret}`,
-    `claim-0-${secret}x`, // 33 bytes once decoded
+    `claim-0-${short}`, // 31 bytes once decoded
+    `claim-0-${over}`, // 33 bytes once decoded
     `CLAIM-0-${secret}`,
     `claim-0-${secret} `.replace(" ", "-extra"),
     `claimed-0-${secret}`,
@@ -90,6 +99,17 @@ test("parseClaimFragment: anything that is not a claim link is null", () => {
   for (const h of no) assert.equal(sdk.parseClaimFragment(h), null, JSON.stringify(h));
   // a slot with a leading zero is still that slot: the link is generated, not typed
   assert.deepEqual(sdk.parseClaimFragment(`claim-00-${secret}`), { slot: 0, secret });
+});
+
+test("parseClaimFragment reads the text only: a mistyped secret that still reads as 32 bytes parses, and the share's hash refuses its key", () => {
+  // A character added to a secret multiplies its number by 58, so the result can still read as 32 bytes: it does for
+  // about 1 random secret in 75. The seed 01 00 ... 00 is one of them.
+  const key = Keypair.fromSeed(Uint8Array.from({ length: 32 }, (_, i) => (i === 0 ? 1 : 0)));
+  const parsed = sdk.parseClaimFragment(`claim-0-${sdk.claimSecret(key)}x`);
+  assert.ok(parsed, "the parser takes it for a link");
+  const other = sdk.claimKeyFromSecret(parsed.secret).publicKey;
+  assert.ok(!other.equals(key.publicKey), "to another key");
+  assert.ok(!sdk.claimKeyMatches(sdk.claimKeyHash(key.publicKey), other), "which the share's hash does not match");
 });
 
 test("claimKeyHash: keccak256 of the tag and the key, the same vector the program's unit test holds", () => {

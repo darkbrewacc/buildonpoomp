@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { AddressLookupTableAccount, Keypair, PublicKey } from "@solana/web3.js";
+import { AddressLookupTableAccount, Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
 import { AMM_GLOBAL_PDA, GLOBAL_PDA, PUMP_SDK, ammCreatorVaultPda, boostVaultAuthorityPda, canonicalPumpPoolPda, canonicalPumpPoolPdaWithQuote } from "@pump-fun/pump-sdk";
 import BN from "bn.js";
 import * as sdk from "../src/index.js";
@@ -655,6 +655,72 @@ test("HeldShare: 260 bytes, decoded by slot, and the status byte read out", asyn
     .filter((a) => a.name === "Vault")
     .forEach((a) => Buffer.from(a.discriminator).copy(vaultBytes, 0));
   assert.throws(() => sdk.decodeHeldShare(conn, programId, address, vaultBytes), /Invalid account discriminator|Unable to find account/);
+});
+
+test("getHeldShares: no account, or only lamports, at a held address is no share; an account of the program there that does not read as one is an error, never no share", async () => {
+  const programId = Keypair.generate().publicKey;
+  const mint = Keypair.generate().publicKey;
+  const program = sdk.getProgram({} as never, programId);
+  const addresses = Array.from({ length: sdk.MAX_TEAM }, (_, slot) => sdk.heldSharePda(programId, mint, slot));
+  type Info = { owner: PublicKey; data: Buffer; lamports: number; executable: boolean; rentEpoch: number };
+  const account = (owner: PublicKey, data: Uint8Array): Info => ({ owner, data: Buffer.from(data), lamports: 2_700_000, executable: false, rentEpoch: 0 });
+  const share = async (slot: number) =>
+    account(
+      programId,
+      await program.coder.accounts.encode("heldShare", {
+        vault: sdk.vaultPda(programId, mint),
+        mint,
+        payer: Keypair.generate().publicKey,
+        claimKeyHash: Array.from(sdk.claimKeyHash(sdk.newClaimKey().publicKey)),
+        wallet: PublicKey.default,
+        slot,
+        bump: 254,
+        kind: sdk.HELD_KIND_LINK,
+        status: sdk.HELD_STATUS.open,
+        deadlineTs: new BN(1_900_000_000),
+        createdAt: new BN(1_800_000_000),
+        claimedAt: new BN(0),
+        _reserved: Array(64).fill(0),
+      }),
+    );
+  const read = (infos: (Info | null)[]) =>
+    sdk.getHeldShares(
+      {
+        getMultipleAccountsInfo: async (asked: PublicKey[]) => {
+          assert.deepEqual(asked.map((a) => a.toBase58()), addresses.map((a) => a.toBase58()), "the eight held addresses, in slot order");
+          return infos;
+        },
+      } as never,
+      mint,
+      { programId },
+    );
+
+  const infos: (Info | null)[] = Array(sdk.MAX_TEAM).fill(null);
+  assert.deepEqual(await read(infos), [], "no account at all: no share");
+  infos[1] = await share(1);
+  infos[2] = account(SystemProgram.programId, new Uint8Array(0)); // lamports someone sent to the address
+  infos[4] = await share(4);
+  assert.deepEqual(
+    (await read(infos)).map((h) => [h.slot, h.address.toBase58()]),
+    [[1, addresses[1]!.toBase58()], [4, addresses[4]!.toBase58()]],
+  );
+
+  // Only the program writes at a held address, so an account of the program there that does not read as a HeldShare
+  // means the SDK and the program disagree. Zero bytes, too short for a discriminator, another account's
+  // discriminator, a HeldShare cut short: each is an error that names the slot, where it used to be no share.
+  const vaultDiscriminator = (sdk.BOP_VAULT_IDL_JSON as { accounts: { name: string; discriminator: number[] }[] }).accounts.find((a) => a.name === "Vault")!.discriminator;
+  const notShares = [
+    new Uint8Array(sdk.HELD_SHARE_SIZE),
+    new Uint8Array(4),
+    new Uint8Array(0),
+    Buffer.concat([Buffer.from(vaultDiscriminator), Buffer.alloc(1_022)]),
+    (await share(6)).data.subarray(0, 40),
+  ];
+  for (const [n, data] of notShares.entries()) {
+    const withBad = [...infos];
+    withBad[6] = account(programId, data);
+    await assert.rejects(read(withBad), (e: Error) => e.message.startsWith(`the held share of slot 6 (${addresses[6]!.toBase58()}) does not read as a HeldShare of this program`), `case ${n}`);
+  }
 });
 
 // ---------------------------------------------------------------------------

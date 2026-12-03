@@ -531,6 +531,75 @@ test("discover: a crank somebody else already sent fails in simulation and is si
   assert.equal((repo.of("upsertHeldShares")[0]![1] as HeldShareRow[])[0]!.status, "open", "and the row says what the chain says, not what we hoped");
 });
 
+test("discover: held shares that do not read are an ALERT and a row of their own; the rest of the coin's discover runs, nothing is expired, and payout still leaves the slot alone", async () => {
+  const mint = k();
+  const alice = k();
+  const conn = await cluster();
+  const share = heldSharePda(PROGRAM, mint, 1);
+  conn.put(vaultPda(PROGRAM, mint), await vaultAccount(mint, (r) => setTeam(r, [{ wallet: alice, bps: 5000, owed: 20_000_000n }, { wallet: share, bps: 5000, owed: 20_000_000n }])));
+  // an account of the program at the held address that is not a HeldShare: what a keeper built from another SDK than the program's sees
+  conn.put(share, { owner: PROGRAM, data: Buffer.alloc(260), executable: false, lamports: 1_000_000, rentEpoch: 0 });
+  // a curve that carries its creation slot, so the rest of discover has something to write
+  const curve = Buffer.alloc(PUMP_LAYOUT.bondingCurve.size);
+  inboxPda(PROGRAM, mint).toBuffer().copy(curve, PUMP_LAYOUT.bondingCurve.creator);
+  curve.writeBigUInt64LE(30_000_000_000n, PUMP_LAYOUT.bondingCurve.seed);
+  curve.writeBigUInt64LE(1234n, PUMP_LAYOUT.bondingCurve.createdAtSlot);
+  conn.put(bondingCurvePda(mint), { owner: PUMP_PROGRAM_ID, data: curve, executable: false, lamports: 1, rentEpoch: 0 });
+  const lines: string[] = [];
+  const repo = new MemRepo();
+  const chain = fakeChain(conn);
+  const keeper = new Keeper(loadConfig(env), chain, asRepo(repo), createLogger("error", {}, (line) => lines.push(line)));
+  assert.equal(await keeper.runTask("discover"), true);
+  assert.deepEqual(chain.sent, [], "nothing is expired or sent");
+  const runs = repo.of("recordRun").map((c) => c[0] as { task: string; mint: string; status: string; error: string });
+  assert.deepEqual(runs.map((r) => [r.task, r.mint, r.status]), [["read_held_shares", mint.toBase58(), "error"]], "one row, under its own label: not a failed discover, which would hold up the site's cleanup of unused uploads");
+  assert.ok(runs[0]!.error.startsWith(`the held share of slot 1 (${share.toBase58()}) does not read as a HeldShare of this program`), runs[0]!.error);
+  const logged = lines.map((l) => JSON.parse(l) as { msg: string; mint?: string });
+  assert.deepEqual(logged.map((l) => [l.msg.startsWith("ALERT: this keeper's SDK and the program disagree about this coin's held shares"), l.mint]), [[true, mint.toBase58()]], "one error line, an ALERT that names the coin");
+  // the rest of the coin's discover ran
+  assert.ok(repo.coinRows.has(mint.toBase58()), "the coin row is written");
+  assert.deepEqual(repo.of("setCreatedSlot"), [[mint.toBase58(), 1234n, "curve"]], "and its creation slot");
+  assert.deepEqual(repo.of("upsertHeldShares"), [], "and nothing about the shares");
+  // payout takes the held slots from the vault, not from the share: still nothing for slot 1
+  assert.equal(await keeper.runTask("payout"), true);
+  assert.deepEqual(labels(chain), ["pay_team_member"]);
+  const paid = repo.of("recordRun").map((c) => c[0] as { task: string; detail?: { index?: number } });
+  assert.deepEqual(paid.filter((r) => r.task === "pay_team_member").map((r) => r.detail?.index), [0]);
+});
+
+test("discover: a node that fails the held read is one more failure, not an ALERT; nothing about the shares is written that pass, and the next pass reads again", async () => {
+  const mint = k();
+  const conn = await cluster();
+  const share = heldSharePda(PROGRAM, mint, 0);
+  conn.put(vaultPda(PROGRAM, mint), await vaultAccount(mint, (r) => setTeam(r, [{ wallet: share, bps: 10_000 }])));
+  // a share past its deadline: a pass that reads it closes it off
+  conn.put(share, await heldShareAccount(mint, 0, { status: HELD_STATUS.open, deadline: NOW - 1 }));
+  const read = conn.getMultipleAccountsInfo.bind(conn);
+  conn.getMultipleAccountsInfo = async (keys: PublicKey[]) => {
+    if (keys.some((x) => x.equals(share))) throw new Error("503 Service Unavailable");
+    return read(keys);
+  };
+  const lines: string[] = [];
+  const repo = new MemRepo();
+  const chain = fakeChain(conn);
+  const keeper = new Keeper(loadConfig(env), chain, asRepo(repo), createLogger("error", {}, (line) => lines.push(line)));
+  assert.equal(await keeper.runTask("discover"), true);
+  assert.deepEqual(chain.sent, [], "nothing is expired, though the share is due");
+  const runs = repo.of("recordRun").map((c) => c[0] as { task: string; mint: string; status: string; error: string });
+  assert.deepEqual(runs.map((r) => [r.task, r.mint, r.status]), [["read_held_shares", mint.toBase58(), "error"]]);
+  assert.match(runs[0]!.error, /503 Service Unavailable/);
+  const logged = lines.map((l) => JSON.parse(l) as { msg: string; mint?: string });
+  assert.deepEqual(logged.map((l) => [l.msg.startsWith("this coin's held shares could not be read from the node"), l.mint]), [[true, mint.toBase58()]], "one plain error line that names the coin");
+  assert.ok(!logged.some((l) => l.msg.startsWith("ALERT")), "and no ALERT: a node failure is not a person's job");
+  assert.ok(repo.coinRows.has(mint.toBase58()), "the coin row is written");
+  assert.deepEqual(repo.of("upsertHeldShares"), [], "and nothing about the shares");
+  // the next pass reads again: the node answers, and the share past its deadline is closed off as usual
+  conn.getMultipleAccountsInfo = read;
+  assert.equal(await keeper.runTask("discover"), true);
+  assert.deepEqual(labels(chain), ["expire_held_share"]);
+  assert.equal((repo.of("upsertHeldShares")[0]![1] as HeldShareRow[])[0]!.status, "expired");
+});
+
 test("discover in DRY_RUN sends nothing for the new cranks either", async () => {
   const mint = k();
   const conn = await cluster();

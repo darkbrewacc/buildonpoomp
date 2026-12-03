@@ -540,11 +540,29 @@ export class Keeper {
           if (r?.ok && !r.simulated) await reread();
         }
         // F7: team shares held for a claim link. Past its deadline an open one is closed off (its share goes to buy and burn).
+        // The read is all or nothing. When one account of the program at a held address is not a HeldShare (this keeper's
+        // SDK and the program disagree) or the node fails, none of this coin's held shares is written or expired this pass,
+        // a readable one past its deadline included. That gets a row under a label of its own, and the disagreement an ALERT
+        // (a node failure is one more failure, read again next pass). Nothing below depends on the shares, so the coin's
+        // discover goes on, and no failed discover (which holds up the site's cleanup of unused uploads) is recorded for it.
+        // Payout reads the held slots from the vault.
         let heldRows: HeldShareRow[] | null = null;
         const heldSlots = this.heldSlots(coin.vault);
-        if (heldSlots.length > 0) {
+        const readAt = new Date();
+        const shares =
+          heldSlots.length > 0
+            ? await getHeldShares(conn, v.mint, { programId: this.cfg.programId }).catch(async (e: unknown) => {
+                const error = errorMessage(e);
+                // the SDK's words for an account of the program it cannot read as a HeldShare (its test and this keeper's pin them)
+                if (error.startsWith("the held share of slot ")) this.log.error("ALERT: this keeper's SDK and the program disagree about this coin's held shares; none of them is written or expired this pass, and the rest of its discover goes on", { mint: key, error });
+                else this.log.error("this coin's held shares could not be read from the node; none of them is written or expired this pass, and the rest of its discover goes on", { mint: key, error });
+                await this.repo.recordRun({ task: "read_held_shares", mint: key, status: "error", error, startedAt: readAt }).catch(() => {});
+                return null;
+              })
+            : null;
+        if (shares) {
           heldRows = [];
-          for (const h of await getHeldShares(conn, v.mint, { programId: this.cfg.programId })) {
+          for (const h of shares) {
             if (!heldSlots.includes(h.slot)) continue; // registered and then left off the team: not a slot of this vault
             let status: HeldShareRow["status"] = h.claimed ? "claimed" : h.expired ? "expired" : "open";
             if (h.status === HELD_STATUS.open && BigInt(now) >= h.deadlineTs) {

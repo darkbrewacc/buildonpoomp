@@ -99,8 +99,9 @@ export interface ClaimFragment {
 /**
  * Reads `#claim-<slot>-<secret>` out of a URL fragment (with or without the
  * leading `#`, and a whole URL works too). Returns null for anything else,
- * including a fragment whose secret is not a 32-byte base58 seed, so a
- * mistyped link never looks like a real one.
+ * including a fragment whose secret is not a 32-byte base58 seed. It reads
+ * the text only: a mistyped secret that still reads as 32 bytes comes back as
+ * another key, which the share's hash then refuses (`claimKeyMatches`).
  */
 export function parseClaimFragment(hash: string): ClaimFragment | null {
   const raw = hash.includes("#") ? hash.slice(hash.indexOf("#") + 1) : hash;

@@ -389,12 +389,12 @@ claimKeyMatches(held.claimKeyHash, signer.publicKey);       // true for this sha
 | `claimSecret(key)` | the key's 32-byte seed in base58. This is the whole secret. |
 | `claimKeyFromSecret(secret)` | the signer back from that text; throws on anything that is not a 32-byte base58 seed. |
 | `claimLink(site, mint, slot, secret)` | the link. The secret sits after the `#`, which browsers never send to a server. This string is the only copy: show it once, say so, and store nothing. |
-| `parseClaimFragment(hash)` (`ClaimFragment`), `CLAIM_FRAGMENT_PREFIX` | reads `#claim-<slot>-<secret>` out of a fragment or a whole link; null for anything else, a mistyped secret included. |
+| `parseClaimFragment(hash)` (`ClaimFragment`), `CLAIM_FRAGMENT_PREFIX` | reads `#claim-<slot>-<secret>` out of a fragment or a whole link; null for anything else, a secret that does not read as 32 bytes included. It reads the text only: a mistyped secret that still reads as 32 bytes comes back as another key, and `claimKeyMatches` is what refuses it. |
 | `validateHeldShare(input, now)` (`HeldShareInput`) | the checks `register_held_share` makes, before anything is signed: slot 0 to 7, a real claim key, deadline 30 to 730 days out. |
 | `claimKeyHash(key)`, `HELD_CLAIM_KEY_TAG` | keccak256 of the tag `bop_vault:held_claim_key:v1` and the key's 32 bytes. The program stores this hash, never the key, and `claim_held_share` hashes its signer the same way. `registerHeldShareInstruction` sends it for you. Nothing on chain shows the public key until a claim attempt, which shows it to the wallet asked to sign and to the RPC, and on chain for good if the attempt lands and fails. So give each held row a claim key of its own: `buildLaunchTransaction` refuses one key in two rows. |
 | `claimKeyMatches(hash, key)` | true when `key` is the claim key behind a stored hash (`HeldShareState.claimKeyHash`). |
 | `heldSharePda(programId, mint, slot)`, `heldSharePdaWithBump` | the address a held slot waits on: `["held", mint, [slot]]`, canonical bump. `HELD_SEED` is the seed. |
-| `getHeldShare`, `getHeldShares`, `decodeHeldShare` (`HeldShareState`) | reading them back. `HELD_SHARE_SIZE` is 260 bytes, `HELD_KIND_LINK` the only kind, `HELD_STATUS` the status byte (0 open, 2 claimed, 3 expired; 1 is deliberately unused). |
+| `getHeldShare`, `getHeldShares`, `decodeHeldShare` (`HeldShareState`) | reading them back. `getHeldShares` leaves out a slot with no account at its address, or only lamports someone sent there, and throws, naming the slot, when an account of the program there does not read as a HeldShare: the SDK and the program then disagree (most likely different builds), and a share must not pass for absent. `HELD_SHARE_SIZE` is 260 bytes, `HELD_KIND_LINK` the only kind, `HELD_STATUS` the status byte (0 open, 2 claimed, 3 expired; 1 is deliberately unused). |
 
 ### The version 3 readings (`math.ts`)
 
