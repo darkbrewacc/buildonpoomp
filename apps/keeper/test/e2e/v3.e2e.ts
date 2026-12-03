@@ -47,7 +47,9 @@ import {
   TRIAL_STATE,
   buildBuyTransaction,
   buildLaunchTransaction,
+  epochAddress,
   epochFileCommitment,
+  fetchPostedBucketBefore,
   getLaunchLookupAddresses,
   getPlatformState,
   getRewardEpoch,
@@ -396,14 +398,14 @@ test("F3 through the real loop: a window buyer, a later buyer, a wallet that bou
   const coin = await one("SELECT sniper_window_slots, created_slot::text AS created_slot, early_collected_at IS NOT NULL AS collected FROM coins WHERE mint = $1", [key]);
   assert.deepEqual([coin.sniper_window_slots, coin.created_slot, coin.collected], [WINDOW_SLOTS, String(createdSlot), true]);
 
-  // the round's file: version 2, with the rule's inputs, and its hash on chain
+  // the round's file: version 3 (it names the bucket it was cut from), with the rule's inputs, and its hash on chain
   const epoch = (await getRewardEpoch(conn, mint, 0, { programId }))!;
   assert.ok(epoch, "epoch 0 exists on chain");
   const file = (await keeper.files(`/epoch-files/${key}/0/0.json`))!.body as string;
   assert.equal(toHex(epochFileCommitment(file)), toHex(epoch.commitment), "the on-chain commitment is the hash of the published file");
   assert.equal(row.commitment, toHex(epoch.commitment));
   const parsed = JSON.parse(file);
-  assert.equal(parsed.version, 2, "a round of a coin with the rule is a version 2 file");
+  assert.equal(parsed.version, 3, "a round is a version 3 file");
   assert.deepEqual([parsed.early.windowSlots, parsed.early.createdSlot], [WINDOW_SLOTS, String(createdSlot)]);
   assert.ok(BigInt(parsed.early.tradesThroughSlot) >= BigInt(parsed.early.lastSlot), "the trade history had caught up with the balances the round weighs");
   assert.ok(BigInt(parsed.early.lastSlot) > BigInt(windowLast));
@@ -432,7 +434,9 @@ test("F3 through the real loop: a window buyer, a later buyer, a wallet that bou
   assert.equal(Number(row.num_leaves), 2);
 
   // anyone can recompute it from the published inputs
-  const verdict = await verifyEpochFile(file, { fetchSample: async (s: { path: string }) => (await keeper.files(s.path))!.body as Uint8Array, onChain: { commitment: epoch.commitment, merkleRoot: epoch.merkleRoot } });
+  const bucketBefore = await fetchPostedBucketBefore(conn, programId, epochAddress(programId, mint, 0n, 0));
+  assert.equal(typeof bucketBefore, "bigint", "the posted event carries the bucket before the round");
+  const verdict = await verifyEpochFile(file, { fetchSample: async (s: { path: string }) => (await keeper.files(s.path))!.body as Uint8Array, onChain: { commitment: epoch.commitment, merkleRoot: epoch.merkleRoot, bucketBefore: bucketBefore! } });
   assert.deepEqual(verdict, { ok: true, problems: [] }, "the round recomputes from its published file");
   const tampered = JSON.parse(file);
   tampered.weights = tampered.weights.map((x: any) => (x.wallet === later.publicKey.toBase58() ? { ...x, countable: (BigInt(x.countable) + 1n).toString() } : x));

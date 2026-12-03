@@ -26,7 +26,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { Connection, Keypair, LAMPORTS_PER_SOL, PublicKey, Transaction, type VersionedTransaction } from "@solana/web3.js";
-import { buildBuyTransaction, buildLaunchTransaction, getPlatformState, getRewardEpoch, getVaultState, postRewardsEpochInstruction, programDataPda, type Ctx } from "@bop/sdk";
+import { buildBuyTransaction, buildLaunchTransaction, createdSlotOf, fetchEarlyBuyers, getPlatformState, getRewardEpoch, getVaultState, postRewardsEpochInstruction, programDataPda, type Ctx } from "@bop/sdk";
 import { Chain } from "../../src/chain.js";
 import { loadConfig } from "../../src/config.js";
 import { startHealthServer } from "../../src/health.js";
@@ -505,6 +505,20 @@ test("a foreign round: the keeper raises it, the watcher names it, and the guard
     bad.partialSign(guardian);
     await assert.rejects(conn.sendRawTransaction(bad.serialize()));
     note(`foreign round of ${total} lamports raised by the keeper, named by the watcher, cancelled by the guardian`);
+
+    // SR-06 on a real node: the coin's first slots read block by block are the buys the address history gives
+    const created = (await createdSlotOf(conn, mint))!;
+    assert.ok(created, "the curve says when the coin was made");
+    const windowSlots = 150;
+    await waitFor("the window to be final", async () => BigInt(await conn.getSlot("finalized")) > created.slot + BigInt(windowSlots), 300_000);
+    const want = { programId, mint, createdSlot: created.slot, windowSlots };
+    const fromHistory = await fetchEarlyBuyers(conn, { ...want, blocks: "never" });
+    const fromBlocks = await fetchEarlyBuyers(conn, { ...want, blocks: "only" });
+    assert.deepEqual(fromBlocks, fromHistory);
+    assert.deepEqual(fromBlocks.map((b) => b.wallet).sort(), [alice.publicKey.toBase58(), bob.publicKey.toBase58()].sort(), "both buyers, and nobody else");
+    // a history cut short at one page falls back to the blocks by itself
+    assert.deepEqual(await fetchEarlyBuyers(conn, { ...want, maxSignatures: 1 }), fromHistory);
+    note(`early window of ${windowSlots} slots: ${fromBlocks.length} buyers, the same from blocks as from the address history`);
   } finally {
     await new Promise<void>((r) => files.close(() => r()));
     await repo.close().catch(() => {});

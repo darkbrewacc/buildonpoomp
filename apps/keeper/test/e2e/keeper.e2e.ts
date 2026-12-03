@@ -64,6 +64,8 @@ import {
   verifyEpochFile,
   verifyRewardProof,
   epochFileCommitment,
+  epochAddress,
+  fetchPostedBucketBefore,
   USDC_QUOTE,
   type Ctx,
   type LaunchPlan,
@@ -619,7 +621,10 @@ test("F2: sampling periods at secret slots, loyalty-weighted epochs published wi
     assert.ok(file && typeof file.body === "string");
     assert.equal(toHex(epochFileCommitment(file.body as string)), toHex(epoch.commitment), "the on-chain commitment is the hash of the published file");
     const fetchSample = async (s: { path: string }) => (await k0.files(s.path))!.body as Uint8Array;
-    const verdict = await verifyEpochFile(file.body as string, { fetchSample, onChain: { commitment: epoch.commitment, merkleRoot: epoch.merkleRoot } });
+    // the vault's bucket before the round, from the round's own posted event (SR-04)
+    const bucketBefore = await fetchPostedBucketBefore(conn, programId, epochAddress(programId, k.mint, 0n, 0));
+    assert.equal(typeof bucketBefore, "bigint", `${k.name}: the posted event carries the bucket before the round`);
+    const verdict = await verifyEpochFile(file.body as string, { fetchSample, onChain: { commitment: epoch.commitment, merkleRoot: epoch.merkleRoot, bucketBefore: bucketBefore! } });
     assert.deepEqual(verdict, { ok: true, problems: [] }, `${k.name}: the epoch recomputes from its published inputs`);
     const tampered = JSON.parse(file.body as string);
     tampered.leaves[0].amount = (BigInt(tampered.leaves[0].amount) + 1n).toString();
@@ -1137,7 +1142,9 @@ test("version 1 behaviours kept: atomic launch with the lookup table, one-snapsh
   const file = (await k.files(`/epoch-files/${key}/0/0.json`))!.body as string;
   const parsed = JSON.parse(file);
   assert.deepEqual([parsed.loyaltyMode, parsed.window, parsed.lookback, parsed.periods], [0, ["cut-0-0"], ["cut-0-0"], []]);
-  assert.deepEqual(await verifyEpochFile(file, { fetchSample: async (s) => (await k.files(s.path))!.body as Uint8Array, onChain: { commitment: epoch.commitment, merkleRoot: epoch.merkleRoot } }), { ok: true, problems: [] });
+  const bucketBefore = await fetchPostedBucketBefore(conn, programId, epochAddress(programId, mint, 0n, 0));
+  assert.equal(typeof bucketBefore, "bigint", "the posted event carries the bucket before the round");
+  assert.deepEqual(await verifyEpochFile(file, { fetchSample: async (s) => (await k.files(s.path))!.body as Uint8Array, onChain: { commitment: epoch.commitment, merkleRoot: epoch.merkleRoot, bucketBefore: bucketBefore! } }), { ok: true, problems: [] });
   const claims = await many("SELECT leaf_index, holder, amount_lamports::text AS amount, proof FROM reward_claims WHERE mint = $1 AND asset = 0 AND epoch_id = 0 ORDER BY leaf_index", [key]);
   // exactly the two buyers, largest first: not the curve, the inbox or the dev lock (which hold far more)
   assert.deepEqual(claims.map((c) => c.holder), [alice.publicKey.toBase58(), bob.publicKey.toBase58()]);
