@@ -24,3 +24,5 @@ tools/logo/banner-work/*/r*.png
 .lighthouse/
 .impeccable/
 .a7-tx-accounts.jsonl
+# evidence logs and run helpers of local gate runs: they carry home-folder paths
+build/
