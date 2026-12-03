@@ -174,6 +174,22 @@ test("the read-back compares the chain with what was expected and never passes w
   assert.match(statusReport({ LOOKUP_TABLE: pk().toBase58() }, { programData: data, platform: null, table: null }).problems[0]!, /names no lookup table/);
 });
 
+test("status names the role overlaps a platform set up by an older build can still hold (SA-2)", () => {
+  const keys = { admin: pk(), guardian: pk(), treasury: pk(), rewardsAuthority: pk() };
+  const platform = { ...keys, pendingAdmin: PublicKey.default, pendingRewardsAuthority: PublicKey.default, platformFeeBps: 100, minClaimWindowSecs: 604800n };
+  const problemsOf = (p: typeof platform) => statusReport({}, { programData: null, platform: p, table: null }).problems.filter((x) => !/not deployed/.test(x));
+  assert.deepEqual(problemsOf(platform), [], "distinct roles and nothing pending: no problem");
+  assert.deepEqual(problemsOf({ ...platform, rewardsAuthority: keys.admin }), ["the admin is also the rewards authority"]);
+  assert.deepEqual(problemsOf({ ...platform, pendingAdmin: keys.guardian }), ["the pending admin already holds the guardian role: the program will refuse the hand-over"]);
+  assert.deepEqual(problemsOf({ ...platform, pendingAdmin: keys.rewardsAuthority }), ["the pending admin already holds the rewards authority role: the program will refuse the hand-over"]);
+  assert.deepEqual(problemsOf({ ...platform, pendingRewardsAuthority: keys.admin }), ["the pending rewards authority already holds the admin role: the program will refuse the hand-over"]);
+  assert.deepEqual(problemsOf({ ...platform, pendingRewardsAuthority: keys.guardian }), ["the pending rewards authority already holds the guardian role: the program will refuse the hand-over"]);
+  const both = pk();
+  assert.deepEqual(problemsOf({ ...platform, pendingAdmin: both, pendingRewardsAuthority: both }), ["one key is both the pending admin and the pending rewards authority"]);
+  // a key proposed again for the role it already holds is not an overlap
+  assert.deepEqual(problemsOf({ ...platform, pendingAdmin: keys.admin, pendingRewardsAuthority: keys.rewardsAuthority }), []);
+});
+
 test("a transaction that hides accounts in a lookup table is called out", async () => {
   const { MessageV0, TransactionMessage } = await import("@solana/web3.js");
   const payer = pk();

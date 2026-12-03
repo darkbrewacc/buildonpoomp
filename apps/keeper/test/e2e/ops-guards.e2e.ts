@@ -22,6 +22,7 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
@@ -88,15 +89,35 @@ interface Ran {
   stdout: string;
   stderr: string;
 }
+/** Every child this file starts runs in a process group of its own; these are killed whole, in every way the file can end. */
+const groups = new Set<ChildProcess>();
+function killGroup(child: ChildProcess): void {
+  try {
+    if (child.pid) process.kill(-child.pid, "SIGKILL");
+  } catch {
+    // the whole group has already exited
+  }
+}
+// A run stopped from outside (a time limit, Ctrl-C) never reaches `after`: kill the groups here too, then end as the
+// signal would have ended this process.
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+  process.once(sig, () => {
+    for (const c of groups) killGroup(c);
+    process.exit(128 + (os.constants.signals[sig] ?? 0));
+  });
+}
 /** A child with an environment built from nothing: PATH, HOME for node, and what the caller names. No key can leak in from this process. */
 function run(script: string, args: string[], env: Record<string, string>, timeoutMs = 60_000): Promise<Ran> {
   return new Promise((resolve, reject) => {
-    const child = spawn(TSX, [script, ...args], { cwd: KEEPER_DIR, env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ...env } });
+    // A group of its own, as for the keepers below: tsx runs the script in a child of the process spawned here, so a
+    // kill of the wrapper alone would leave the script running, holding the pipes open, and "close" would never come.
+    const child = spawn(TSX, [script, ...args], { cwd: KEEPER_DIR, detached: true, env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ...env } });
+    groups.add(child);
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (d) => (stdout += d));
     child.stderr.on("data", (d) => (stderr += d));
-    const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    const timer = setTimeout(() => killGroup(child), timeoutMs);
     child.once("error", reject);
     child.once("close", (code) => {
       clearTimeout(timer);
@@ -156,6 +177,7 @@ function startKeeper(env: Record<string, string>, port: number): Proc {
   // A group of its own: tsx runs the keeper in a child of the process spawned here, and a SIGKILL to that wrapper
   // alone leaves the keeper running with no parent, which keeps the test runner from ever exiting.
   const child = spawn(TSX, ["src/main.ts"], { cwd: KEEPER_DIR, detached: true, env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", PORT: String(port), ...env } });
+  groups.add(child);
   const lines: Record<string, unknown>[] = [];
   let buf = "";
   const take = (d: Buffer) => {
@@ -228,14 +250,8 @@ before(async () => {
 });
 
 after(async () => {
-  // every keeper this file started, and whatever it started, whether or not its wrapper has already gone
-  for (const p of procs) {
-    try {
-      if (p.child.pid) process.kill(-p.child.pid, "SIGKILL");
-    } catch {
-      // the whole group has already exited
-    }
-  }
+  // every child this file started, and whatever it started, whether or not its wrapper has already gone
+  for (const c of groups) killGroup(c);
   await db?.end().catch(() => {});
 });
 
@@ -428,8 +444,10 @@ test("instance lock on a real database: one keeper per pair of keys; a lost lock
   // with the first one gone its lock is gone, and a new copy starts
   const third = startKeeper(env, await freePort());
   procs.push(third);
-  await waitFor("a new keeper to take the freed lock", () => said(third, /instance lock taken/) || third.child.exitCode !== null);
+  // "health endpoint listening" is the line that says the keeper can stop cleanly; the lock is taken before it
+  await waitFor("a new keeper to listen", () => said(third, /health endpoint listening/) || third.child.exitCode !== null);
   assert.equal(third.child.exitCode, null, JSON.stringify(third.lines.slice(-3)));
+  assert.ok(said(third, /instance lock taken/), "the new keeper took the freed lock");
   third.child.kill("SIGTERM");
   assert.equal(await withTimeout(third.exited, 60_000, "the third keeper to stop"), 0);
   assert.ok(said(third, /^stopped$/));
