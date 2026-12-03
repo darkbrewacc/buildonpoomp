@@ -460,6 +460,10 @@ export async function buildLaunchTransaction(p: BuildLaunchParams): Promise<Laun
     if (!isHeldTeamMember(t)) continue;
     problems.push(...validateHeldShare({ slot: i, claimKey: t.held.claimKey, deadline: t.held.deadline }, Math.floor(Date.now() / 1000)).map((m) => `team slot ${i + 1}: ${m}`));
   }
+  // Only a claim key's hash is on chain until a claim shows the key, so one key in two rows would let
+  // the first claim show the key of a share that is still open.
+  const heldKeys = team.filter(isHeldTeamMember).map((t) => t.held.claimKey.toBase58());
+  if (new Set(heldKeys).size !== heldKeys.length) problems.push("each held team row needs a claim key of its own");
   const minEligibleBalance = p.minEligibleBalance ?? (p.loyalty || devHasShares ? MIN_ELIGIBLE_BALANCE_FLOOR : 0n);
   const loyalty = { loyaltyMode: p.loyalty ? 1 : 0, loyaltyBoostBps: p.loyalty?.boostBps ?? 0, loyaltyLookbackSecs: p.loyalty?.lookbackSeconds ?? 0, minEligibleBalance, devHasShares };
   problems.push(...validateLoyalty(loyalty));

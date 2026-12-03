@@ -5,6 +5,7 @@
 // refuses anything but 127.0.0.1.
 import { Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
 import { TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
+import { keccak_256 } from "@noble/hashes/sha3";
 import BN from "bn.js";
 import { devLockPda, heldSharePda, inboxPda, milestonesPda, vaultPda } from "./helpers";
 import { acc, m } from "./v2-helpers";
@@ -48,19 +49,23 @@ export const settleTrialIx = (mint: PublicKey) =>
 // ---- F7: team shares held for a claim link --------------------------------
 
 /**
- * Registers team slot `slot` for a one-off claim key. Runs BEFORE init_vault,
- * and the coin's mint keypair must sign (there is no vault authority yet), so
- * both the payer and the mint keypair sign the transaction.
+ * What a HeldShare stores for a claim key: keccak256("bop_vault:held_claim_key:v1" || key).
+ * Written out here rather than imported from the SDK, so these tests hold the
+ * program to a second, independent copy of the rule.
  */
-export const registerHeldShareIx = (
+export const claimKeyHashOf = (key: PublicKey): Uint8Array =>
+  keccak_256(Buffer.concat([Buffer.from("bop_vault:held_claim_key:v1", "utf8"), key.toBuffer()]));
+
+/** register_held_share with any 32 bytes as the stored hash. */
+export const registerHeldShareHashIx = (
   mint: PublicKey,
   slot: number,
-  claimKey: PublicKey,
+  claimKeyHash: Uint8Array,
   deadlineTs: number | bigint,
   payer: PublicKey,
 ) =>
   m
-    .registerHeldShare(slot, claimKey, new BN(deadlineTs.toString()))
+    .registerHeldShare(slot, Array.from(claimKeyHash), new BN(deadlineTs.toString()))
     .accountsPartial({
       payer,
       mint,
@@ -69,6 +74,20 @@ export const registerHeldShareIx = (
       systemProgram: SystemProgram.programId,
     })
     .instruction();
+
+/**
+ * Registers team slot `slot` for a one-off claim key. Runs BEFORE init_vault,
+ * and the coin's mint keypair must sign (there is no vault authority yet), so
+ * both the payer and the mint keypair sign the transaction. Only the key's
+ * hash is sent.
+ */
+export const registerHeldShareIx = (
+  mint: PublicKey,
+  slot: number,
+  claimKey: PublicKey,
+  deadlineTs: number | bigint,
+  payer: PublicKey,
+) => registerHeldShareHashIx(mint, slot, claimKeyHashOf(claimKey), deadlineTs, payer);
 
 /** The claim key points the slot at a wallet. Once. */
 export const claimHeldShareIx = (mint: PublicKey, slot: number, claimKey: PublicKey, newWallet: PublicKey) =>

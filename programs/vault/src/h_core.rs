@@ -1184,7 +1184,7 @@ mod tests {
             vault: Pubkey::new_unique(),
             mint,
             payer: Pubkey::new_unique(),
-            claim_key: Pubkey::new_unique(),
+            claim_key_hash: [7u8; 32],
             wallet: Pubkey::default(),
             slot,
             bump: 255,

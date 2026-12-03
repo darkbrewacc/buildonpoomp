@@ -1637,7 +1637,8 @@ export const BOP_VAULT_IDL_JSON: unknown = {
     {
       "name": "claim_held_share",
       "docs": [
-        "The claim key only, once: points the slot at a real wallet."
+        "The claim key only, once: points the slot at a real wallet. The signer's",
+        "hash must be the one the share stores."
       ],
       "discriminator": [
         92,
@@ -1652,6 +1653,10 @@ export const BOP_VAULT_IDL_JSON: unknown = {
       "accounts": [
         {
           "name": "claim_key",
+          "docs": [
+            "The link's key. The handler checks that its hash is the one the share",
+            "stores (`held_claim_key_hash`)."
+          ],
           "signer": true
         },
         {
@@ -4991,7 +4996,8 @@ export const BOP_VAULT_IDL_JSON: unknown = {
       "name": "register_held_share",
       "docs": [
         "Launcher and the coin's mint keypair, before the vault exists. Reserves",
-        "team slot `slot` for a one-off claim key with a deadline."
+        "team slot `slot` for a one-off claim key with a deadline. Takes only the",
+        "key's hash, keccak256(HELD_CLAIM_KEY_TAG || key)."
       ],
       "discriminator": [
         82,
@@ -5056,8 +5062,13 @@ export const BOP_VAULT_IDL_JSON: unknown = {
           "type": "u8"
         },
         {
-          "name": "claim_key",
-          "type": "pubkey"
+          "name": "claim_key_hash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
         },
         {
           "name": "deadline_ts",
@@ -7852,12 +7863,19 @@ export const BOP_VAULT_IDL_JSON: unknown = {
             "type": "pubkey"
           },
           {
-            "name": "claim_key",
+            "name": "claim_key_hash",
             "docs": [
-              "The random one-off key inside the claim link. Never derived from a",
-              "wallet signature, so one leaked signature cannot open another slot."
+              "keccak256(HELD_CLAIM_KEY_TAG || claim key), never the key itself. The",
+              "key is the random one-off key inside the claim link, never derived",
+              "from a wallet signature, so one leaked signature cannot open another",
+              "slot. It reaches the chain only in the claim that uses it."
             ],
-            "type": "pubkey"
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
           },
           {
             "name": "wallet",
@@ -7993,8 +8011,16 @@ export const BOP_VAULT_IDL_JSON: unknown = {
             "type": "pubkey"
           },
           {
-            "name": "claim_key",
-            "type": "pubkey"
+            "name": "claim_key_hash",
+            "docs": [
+              "The hash the share stores, never the claim key itself."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
           },
           {
             "name": "deadline_ts",

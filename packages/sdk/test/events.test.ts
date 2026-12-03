@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { BorshCoder, type Idl } from "@coral-xyz/anchor";
 import BN from "bn.js";
 import { Keypair } from "@solana/web3.js";
-import { BOP_VAULT_IDL_JSON, FORFEIT_REASON, VAULT_EVENT_NAMES, VAULT_V3_EVENT_NAMES, bopVaultIdl, eventDataToJson, feesCollectedIdentity, parseVaultEvents } from "../src/index.js";
+import { BOP_VAULT_IDL_JSON, FORFEIT_REASON, VAULT_EVENT_NAMES, VAULT_V3_EVENT_NAMES, bopVaultIdl, claimKeyHash, claimKeyMatches, eventDataToJson, feesCollectedIdentity, parseVaultEvents } from "../src/index.js";
 
 test("parseVaultEvents: camelCase fields, bigint amounts, only this program's events", () => {
   const programId = Keypair.generate().publicKey;
@@ -105,7 +105,7 @@ test("version 3: every event of PLAN 4.6 is decoded, and FeesCollected still add
     encode("TrialCommitted", { mint, released: new BN(9), team_len: 2, at: new BN(2_500) }),
     encode("TrialForfeited", { mint, amount: new BN(11), reason: FORFEIT_REASON.lapsed, at: new BN(3_001) }),
     encode("DevVestingStarted", { mint, start_ts: new BN(4_000), cliff_end_ts: new BN(4_100), vest_end_ts: new BN(4_500) }),
-    encode("HeldShareRegistered", { mint, slot: 1, held_share: heldShare, claim_key: claimKey, deadline_ts: new BN(5_000) }),
+    encode("HeldShareRegistered", { mint, slot: 1, held_share: heldShare, claim_key_hash: Array.from(claimKeyHash(claimKey)), deadline_ts: new BN(5_000) }),
     encode("HeldShareClaimed", { mint, slot: 1, wallet }),
     encode("HeldShareExpired", { mint, slot: 1, moved: new BN(13) }),
     encode("HeldShareClosed", { mint, slot: 1 }),
@@ -118,7 +118,8 @@ test("version 3: every event of PLAN 4.6 is decoded, and FeesCollected still add
   assert.deepEqual([by("StalledDevTokensBurned").milestoneIndex, by("StalledDevTokensBurned").tokens], [2, 500n]);
   assert.deepEqual([by("TrialStarted").endTs, by("TrialStarted").commitByTs], [2_000n, 3_000n]);
   assert.deepEqual([by("TrialForfeited").amount, by("TrialForfeited").reason], [11n, FORFEIT_REASON.lapsed]);
-  assert.ok(by("HeldShareRegistered").heldShare.equals(heldShare) && by("HeldShareRegistered").claimKey.equals(claimKey));
+  assert.ok(by("HeldShareRegistered").heldShare.equals(heldShare) && claimKeyMatches(by("HeldShareRegistered").claimKeyHash, claimKey));
+  assert.ok(by("HeldShareRegistered").claimKeyHash instanceof Uint8Array && !("claimKey" in by("HeldShareRegistered")), "the event carries the hash, not the key");
   assert.equal(String(by("HeldShareRegistered").deadlineTs), "5000");
   assert.ok(by("HeldShareClaimed").wallet.equals(wallet));
   assert.deepEqual([by("HeldShareExpired").slot, by("HeldShareExpired").moved], [1, 13n]);

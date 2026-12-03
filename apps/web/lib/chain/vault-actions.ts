@@ -8,7 +8,7 @@
 import { PublicKey, type Connection } from "@solana/web3.js";
 import {
   HELD_STATUS, TRIAL_STATE,
-  buildUnsignedTransaction, claimHeldShareInstruction, claimKeyFromSecret, commitTrialInstruction, createTokenAccountInstruction, devLockStatus,
+  buildUnsignedTransaction, claimHeldShareInstruction, claimKeyFromSecret, claimKeyMatches, commitTrialInstruction, createTokenAccountInstruction, devLockStatus,
   getHeldShare, getVaultState, heldSharePda, releaseDevTokensInstruction, settleTrialInstruction, trialStatus, walkAwayInstruction,
   type TrialStatus, type VaultState,
 } from "@bop/sdk";
@@ -147,7 +147,8 @@ export async function claimHeldShare(ticket: ClaimTicket, signer: Signer, on: On
     if (held.status === HELD_STATUS.expired) return refuse(HELD.expired(stamp(held.deadlineTs)));
     // The slot must still be the held one: its team wallet is the HeldShare address itself until a claim sets a wallet.
     if (!vault.team[ticket.slot].wallet.equals(heldSharePda(programId, mint, ticket.slot))) return refuse(HELD.used);
-    if (!held.claimKey.equals(key.publicKey)) return refuse(HELD.wrongLink);
+    // The share stores only the claim key's hash; the program hashes the signer the same way.
+    if (!claimKeyMatches(held.claimKeyHash, key.publicKey)) return refuse(HELD.wrongLink);
     if ((await clusterNow(connection)) >= held.deadlineTs) return refuse(HELD.expired(stamp(held.deadlineTs)));
     if (vault.team.some((member) => member.wallet.equals(wallet))) return refuse(HELD.onTeam);
     // A plain wallet only: the program refuses an address a program owns, and the vault's own addresses.

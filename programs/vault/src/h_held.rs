@@ -8,7 +8,15 @@
 //! The link's key is random and shown once. Nothing here derives a key from a
 //! wallet signature, so one leaked signature can never open another slot, and
 //! the site cannot show a link again.
+//!
+//! Only a hash of the key is on chain until the claim: the share stores
+//! keccak256(HELD_CLAIM_KEY_TAG || key), and the claim hashes its signer and
+//! compares. The key first shows in a claim attempt: to the wallet asked to
+//! sign it, to the RPC, and on chain for good if the attempt lands and fails
+//! (docs/POST_QUANTUM.md). The claim key still signs the claim, and the new
+//! wallet is inside what it signs.
 use anchor_lang::prelude::*;
+use anchor_lang::solana_program::keccak;
 
 use crate::constants::*;
 use crate::ctx::*;
@@ -17,13 +25,20 @@ use crate::events::*;
 use crate::state::*;
 use crate::util::*;
 
+/// What a HeldShare stores for a claim key: keccak256(HELD_CLAIM_KEY_TAG || key).
+pub fn held_claim_key_hash(key: &Pubkey) -> [u8; 32] {
+    keccak::hashv(&[HELD_CLAIM_KEY_TAG, key.as_ref()]).to_bytes()
+}
+
 /// Launcher and the coin's mint keypair, BEFORE the vault exists. That order
 /// is the guarantee: a share can never be registered for a coin that already
 /// trades, and `init_vault` is the only thing that can put it on a team.
+/// `claim_key_hash` is `held_claim_key_hash` of the link's key, made off
+/// chain: the key itself never reaches this instruction.
 pub fn register_held_share(
     ctx: Context<RegisterHeldShare>,
     slot: u8,
-    claim_key: Pubkey,
+    claim_key_hash: [u8; 32],
     deadline_ts: i64,
 ) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
@@ -34,7 +49,11 @@ pub fn register_held_share(
         VaultError::VaultAlreadyExists
     );
     require!((slot as usize) < MAX_TEAM, VaultError::InvalidHeldShare);
-    require_keys_neq!(claim_key, Pubkey::default(), VaultError::InvalidHeldShare);
+    // An empty hash, or the hash of the zero key, means no claim key was set.
+    require!(
+        claim_key_hash != [0u8; 32] && claim_key_hash != held_claim_key_hash(&Pubkey::default()),
+        VaultError::InvalidHeldShare
+    );
     let lo = now.checked_add(MIN_HELD_DEADLINE_SECS).ok_or(VaultError::MathOverflow)?;
     let hi = now.checked_add(MAX_HELD_DEADLINE_SECS).ok_or(VaultError::MathOverflow)?;
     require!(
@@ -49,7 +68,7 @@ pub fn register_held_share(
     hs.vault = vault;
     hs.mint = mint;
     hs.payer = ctx.accounts.payer.key();
-    hs.claim_key = claim_key;
+    hs.claim_key_hash = claim_key_hash;
     hs.wallet = Pubkey::default();
     hs.slot = slot;
     hs.bump = ctx.bumps.held_share;
@@ -63,7 +82,7 @@ pub fn register_held_share(
         mint,
         slot,
         held_share: held_key,
-        claim_key,
+        claim_key_hash,
         deadline_ts,
     });
     Ok(())
@@ -71,7 +90,8 @@ pub fn register_held_share(
 
 /// The claim key points the slot at a wallet. Once, and only while the link is
 /// open and inside its deadline. The wallet is part of the message the key
-/// signs, so the transaction cannot be re-pointed in flight.
+/// signs, so the transaction cannot be re-pointed in flight. The signer is the
+/// claim key when its hash is the one the share stores.
 pub fn claim_held_share(ctx: Context<ClaimHeldShare>, slot: u8) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
     let held_key = ctx.accounts.held_share.key();
@@ -86,7 +106,10 @@ pub fn claim_held_share(ctx: Context<ClaimHeldShare>, slot: u8) -> Result<()> {
         require_keys_eq!(v.team[idx].wallet, held_key, VaultError::InvalidHeldShare);
         require!(hs.status == HELD_STATUS_OPEN, VaultError::HeldShareNotOpen);
         require!(now < hs.deadline_ts, VaultError::HeldDeadlinePassed);
-        require_keys_eq!(ctx.accounts.claim_key.key(), hs.claim_key, VaultError::WrongClaimKey);
+        require!(
+            held_claim_key_hash(&ctx.accounts.claim_key.key()) == hs.claim_key_hash,
+            VaultError::WrongClaimKey
+        );
 
         // The new wallet must pass the same rules as any team wallet. An
         // account of ours is refused outright, and the mint-keyed addresses of
@@ -172,4 +195,43 @@ pub fn close_held_share(ctx: Context<CloseHeldShare>, slot: u8) -> Result<()> {
     );
     emit!(HeldShareClosed { mint: hs.mint, slot });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    /// The same vector is in packages/sdk/test/held.test.ts: the program and
+    /// the SDK hash the same bytes in the same order.
+    #[test]
+    fn claim_key_hash_matches_the_sdk_vector() {
+        let mut k = [0u8; 32];
+        for (i, b) in k.iter_mut().enumerate() {
+            *b = i as u8 + 1;
+        }
+        assert_eq!(HELD_CLAIM_KEY_TAG, b"bop_vault:held_claim_key:v1");
+        assert_eq!(
+            hex(&held_claim_key_hash(&Pubkey::new_from_array(k))),
+            "95430a8012892bd95527f60ae338d0259c38988942d7719fdf5d29469ac429a4"
+        );
+        assert_eq!(
+            hex(&held_claim_key_hash(&Pubkey::default())),
+            "08ed05e80f555820de1de46d8f68933de4efc0ac6ddb36010016b692427d7452"
+        );
+    }
+
+    #[test]
+    fn claim_key_hash_is_tagged_and_never_the_key() {
+        let a = Pubkey::new_unique();
+        let b = Pubkey::new_unique();
+        let ha = held_claim_key_hash(&a);
+        assert_ne!(ha, a.to_bytes(), "the hash is not the key");
+        assert_ne!(ha, held_claim_key_hash(&b));
+        assert_ne!(ha, keccak::hash(a.as_ref()).to_bytes(), "the tag is part of it");
+        assert_eq!(ha, held_claim_key_hash(&a));
+    }
 }

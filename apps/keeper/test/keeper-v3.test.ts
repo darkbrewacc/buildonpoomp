@@ -33,6 +33,7 @@ import {
   TRIAL_STATE,
   WSOL_MINT,
   bondingCurvePda,
+  claimKeyHash,
   getProgram,
   getVaultState,
   heldSharePda,
@@ -119,7 +120,7 @@ function setTeam(raw: any, members: { wallet: PublicKey; bps: number; owed?: big
 }
 async function heldShareAccount(mint: PublicKey, slot: number, o: { status: number; deadline: number; wallet?: PublicKey }): Promise<Acc> {
   const raw = blank("heldShare");
-  Object.assign(raw, { vault: vaultPda(PROGRAM, mint), mint, payer: k(), claimKey: k(), wallet: o.wallet ?? PublicKey.default, slot, kind: 1, status: o.status, deadlineTs: bn(o.deadline), createdAt: bn(NOW - 1000), claimedAt: bn(o.wallet ? NOW - 5 : 0) });
+  Object.assign(raw, { vault: vaultPda(PROGRAM, mint), mint, payer: k(), claimKeyHash: Array.from(claimKeyHash(k())), wallet: o.wallet ?? PublicKey.default, slot, kind: 1, status: o.status, deadlineTs: bn(o.deadline), createdAt: bn(NOW - 1000), claimedAt: bn(o.wallet ? NOW - 5 : 0) });
   return encoded("heldShare", raw);
 }
 async function platformAccount(over: Record<string, unknown> = {}): Promise<Acc> {
@@ -396,14 +397,19 @@ test("new kinds: every version 3 event lands in one of the five new kinds with t
   assert.equal(row("FeesCollected", { amount: 3n }).kind, "collect");
 });
 
-test("fee payer: every event row carries the wallet that sent its transaction, and the claim key is never stored", () => {
+test("fee payer: every event row carries the wallet that sent its transaction, and nothing about the claim key is stored", () => {
   const mint = k();
   const claimKey = k();
+  const hash = claimKeyHash(claimKey);
   const held = k();
-  const r = eventToRow({ name: "HeldShareRegistered", index: 2, data: { mint, slot: 3, heldShare: held, claimKey, deadlineTs: 99n } }, "sig", 1, null, "SENDER");
+  const r = eventToRow({ name: "HeldShareRegistered", index: 2, data: { mint, slot: 3, heldShare: held, claimKeyHash: hash, deadlineTs: 99n } }, "sig", 1, null, "SENDER");
   assert.equal(r.feePayer, "SENDER");
   assert.deepEqual(Object.keys(r.data).sort(), ["deadlineTs", "heldShare", "mint", "slot"]);
-  assert.ok(!JSON.stringify(r).includes(claimKey.toBase58()), "not even the public half of the claim key");
+  const text = JSON.stringify(r);
+  assert.ok(!text.includes(claimKey.toBase58()) && !text.includes(Buffer.from(hash).toString("hex")), "not even the claim key's hash");
+  // an older SDK copy names the same bytes claimKey: dropped the same way
+  const old = eventToRow({ name: "HeldShareRegistered", index: 2, data: { mint, slot: 3, heldShare: held, claimKey, deadlineTs: 99n } }, "sig", 1, null, "SENDER");
+  assert.deepEqual(Object.keys(old.data).sort(), ["deadlineTs", "heldShare", "mint", "slot"]);
   assert.equal(eventToRow({ name: "FeesCollected", index: 0, data: { mint, amount: 1n } }, "s", 1, null).feePayer, null, "unknown stays unknown: the site then prints nothing");
 
   const payer = k();

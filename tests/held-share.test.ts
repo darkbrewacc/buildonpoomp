@@ -25,7 +25,8 @@ import {
   launch, launcher, m, payTeamIx, setupPlatform, split, traderBuyCurve, updateRulesIx,
 } from "./v2-helpers";
 import {
-  claimHeldShareIx, closeHeldShareIx, expireHeldShareIx, fetchHeldShare, newClaimKey, registerHeldShareIx,
+  claimHeldShareIx, claimKeyHashOf, closeHeldShareIx, expireHeldShareIx, fetchHeldShare, newClaimKey,
+  registerHeldShareHashIx, registerHeldShareIx,
 } from "./v3-helpers";
 
 before(setupPlatform);
@@ -39,6 +40,7 @@ const expireWith = (mint: PublicKey, slot: number, heldShare: PublicKey) =>
 /** claim_held_share with an explicitly chosen held_share account. */
 const claimWith = (mint: PublicKey, slot: number, heldShare: PublicKey, claimKey: PublicKey, newWallet: PublicKey) =>
   m.claimHeldShare(slot).accountsPartial({ claimKey, vault: vaultPda(mint), heldShare, newWallet }).instruction();
+const hex = (b: Uint8Array | number[]) => Buffer.from(b).toString("hex");
 
 test("F7: the slot is credited, cannot be paid or moved while the link is open, and pays the wallet the link chooses", async () => {
   const mintKp = Keypair.generate();
@@ -62,6 +64,7 @@ test("F7: the slot is credited, cannot be paid or moved while the link is open, 
   assert.equal((hs as any).mint.toBase58(), mint.toBase58());
   assert.equal((hs as any).payer.toBase58(), launcher.publicKey.toBase58());
   assert.equal((hs as any).wallet.toBase58(), PublicKey.default.toBase58(), "no wallet until the link is used");
+  assert.equal(hex((hs as any).claimKeyHash), hex(claimKeyHashOf(key1.publicKey)), "only the claim key's hash is stored");
 
   // ---- F7.6 case 1: fees credit the held slot like any other -----------------
   await traderBuyCurve(mint, Q_SOL, SOL(2));
@@ -346,4 +349,33 @@ test("F7: USDC coin, held share claimed, paid with create_if_missing", async () 
   assert.equal(await tokenBalance(conn, ata(Q.mint, wallet.publicKey, Q.program)), owed);
   assert.equal(big((await fetchVault(mint)).teamOwed[0]), 0n);
   await assertSolvent(mint, Q);
+});
+
+test("F7: only a hash of the claim key is on chain until the claim, and an empty hash is refused", async () => {
+  // A coin that never launches: the share is registered, read back and closed again.
+  const ghost = Keypair.generate();
+  const mint = ghost.publicKey;
+  const key = newClaimKey();
+  const far = (await chainTime(conn)) + 3_000;
+  const holdsKey = (bytes: Uint8Array) => Buffer.from(bytes).includes(key.publicKey.toBuffer());
+
+  // No claim key at all: an empty hash, or the hash of the zero key.
+  await expectFail(conn, "register_held_share with an empty hash", [await registerHeldShareHashIx(mint, 0, new Uint8Array(32), far, launcher.publicKey)], [launcher, ghost], /InvalidHeldShare/);
+  await expectFail(conn, "register_held_share with the zero key's hash", [await registerHeldShareIx(mint, 0, PublicKey.default, far, launcher.publicKey)], [launcher, ghost], /InvalidHeldShare/);
+
+  const ix = await registerHeldShareIx(mint, 0, key.publicKey, far, launcher.publicKey);
+  assert.ok(!holdsKey(ix.data) && !ix.keys.some((k) => k.pubkey.equals(key.publicKey)), "the instruction carries the hash, not the key");
+  const reg = await mustSend(conn, "register_held_share", [ix], [launcher, ghost]);
+  const ev = eventOf(reg.logs, "heldshareregistered");
+  assert.equal(hex(ev.data.claimKeyHash), hex(claimKeyHashOf(key.publicKey)));
+  const data = (reg.logs ?? []).filter((l) => l.startsWith("Program data: ")).map((l) => Buffer.from(l.slice("Program data: ".length), "base64"));
+  assert.ok(data.length > 0 && !data.some(holdsKey), "the event carries the hash, not the key");
+  assert.ok(!(reg.logs ?? []).some((l) => l.includes(key.publicKey.toBase58())));
+  const info = await conn.getAccountInfo(heldSharePda(mint, 0), "confirmed");
+  assert.ok(info && !holdsKey(info.data), "the account stores the hash, not the key");
+  assert.equal(hex((await fetchHeldShare(mint, 0) as any).claimKeyHash), hex(claimKeyHashOf(key.publicKey)));
+
+  // No vault exists, so the payer takes the rent back at once.
+  await mustSend(conn, "close_held_share", [await closeHeldShareIx(mint, 0, launcher.publicKey)], [launcher]);
+  assert.equal(await conn.getAccountInfo(heldSharePda(mint, 0), "confirmed"), null);
 });

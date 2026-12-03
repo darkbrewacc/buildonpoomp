@@ -370,7 +370,7 @@ Version 3 adds five options to a launch and nine instructions to the program. **
 | F3 the early-buy window | `earlyRule: { windowSlots }` | Coins bought in the first N slots after the create never count for rewards, and only coins a wallet bought itself after that do. 1 to `MAX_SNIPER_WINDOW_SLOTS` (150). The program records the number and nothing else: the rule is applied by whoever posts the rounds. |
 | F5 the creator holds its share first | `trial: { seconds }` | The creator's fee share waits in the vault for this long (`MIN_TRIAL_SECS` to `MAX_TRIAL_SECS`, 3 to 90 days), then there are `TRIAL_COMMIT_WINDOW_SECS` (14 days) to collect it (`commitTrialInstruction`) or give it up (`walkAwayInstruction`); miss them and it goes to buy and burn and the rules lock (`settleTrialInstruction`). SOL and USDC coins with a creator share and no dev-token milestones only. The clock starts at binding, which is in the launch transaction, so a launch with a hold is never split in two. |
 | F6 vesting from graduation | `devBuy.vestStart: "graduation"` | The dev lock's cliff and vesting clock starts at the graduation latch instead of at the dev buy. Needs a dev buy and cliff plus vesting of at least `MIN_GRAD_VEST_SECS` (7 days). Nothing vests at all until the coin graduates. |
-| F7 claim-link team shares | a `team` row `{ held: { claimKey, deadline }, bps }` | That slot's share waits in the vault at its own `heldSharePda` address until the claim link points it at a wallet (`claimHeldShareInstruction`), with a deadline `MIN_HELD_DEADLINE_SECS` to `MAX_HELD_DEADLINE_SECS` (30 to 730 days) away. After the deadline anyone may close it off (`expireHeldShareInstruction`) and the share books to buy and burn from then on. |
+| F7 claim-link team shares | a `team` row `{ held: { claimKey, deadline }, bps }` | That slot's share waits in the vault at its own `heldSharePda` address until the claim link points it at a wallet (`claimHeldShareInstruction`), with a deadline `MIN_HELD_DEADLINE_SECS` to `MAX_HELD_DEADLINE_SECS` (30 to 730 days) away. After the deadline anyone may close it off (`expireHeldShareInstruction`) and the share books to buy and burn from then on. Only the claim key's hash goes on chain at launch (`claimKeyHash`); the key itself first appears in the claim. |
 
 ### F7: claim keys and claim links (`held.ts`)
 
@@ -380,6 +380,7 @@ const link = claimLink(site, mint, slot, key);              // <site>/coins/<min
 // ... later, in the browser the link opened:
 const f = parseClaimFragment(location.hash);                // { slot, secret } | null
 const signer = claimKeyFromSecret(f.secret);                // signs claim_held_share
+claimKeyMatches(held.claimKeyHash, signer.publicKey);       // true for this share's link (getHeldShare)
 ```
 
 | Export | What it is |
@@ -390,6 +391,8 @@ const signer = claimKeyFromSecret(f.secret);                // signs claim_held_
 | `claimLink(site, mint, slot, secret)` | the link. The secret sits after the `#`, which browsers never send to a server. This string is the only copy: show it once, say so, and store nothing. |
 | `parseClaimFragment(hash)` (`ClaimFragment`), `CLAIM_FRAGMENT_PREFIX` | reads `#claim-<slot>-<secret>` out of a fragment or a whole link; null for anything else, a mistyped secret included. |
 | `validateHeldShare(input, now)` (`HeldShareInput`) | the checks `register_held_share` makes, before anything is signed: slot 0 to 7, a real claim key, deadline 30 to 730 days out. |
+| `claimKeyHash(key)`, `HELD_CLAIM_KEY_TAG` | keccak256 of the tag `bop_vault:held_claim_key:v1` and the key's 32 bytes. The program stores this hash, never the key, and `claim_held_share` hashes its signer the same way. `registerHeldShareInstruction` sends it for you. Nothing on chain shows the public key until a claim attempt, which shows it to the wallet asked to sign and to the RPC, and on chain for good if the attempt lands and fails. So give each held row a claim key of its own: `buildLaunchTransaction` refuses one key in two rows. |
+| `claimKeyMatches(hash, key)` | true when `key` is the claim key behind a stored hash (`HeldShareState.claimKeyHash`). |
 | `heldSharePda(programId, mint, slot)`, `heldSharePdaWithBump` | the address a held slot waits on: `["held", mint, [slot]]`, canonical bump. `HELD_SEED` is the seed. |
 | `getHeldShare`, `getHeldShares`, `decodeHeldShare` (`HeldShareState`) | reading them back. `HELD_SHARE_SIZE` is 260 bytes, `HELD_KIND_LINK` the only kind, `HELD_STATUS` the status byte (0 open, 2 claimed, 3 expired; 1 is deliberately unused). |
 

@@ -234,3 +234,8 @@ pub const HELD_KIND_LINK: u8 = 1;
 pub const HELD_STATUS_OPEN: u8 = 0;
 pub const HELD_STATUS_CLAIMED: u8 = 2;
 pub const HELD_STATUS_EXPIRED: u8 = 3;
+/// Domain tag of a claim key's hash. A HeldShare stores
+/// keccak256(HELD_CLAIM_KEY_TAG || claim key), never the key itself
+/// (`h_held::held_claim_key_hash`). The SDK hashes with the same bytes
+/// (`HELD_CLAIM_KEY_TAG` in packages/sdk/src/constants.ts).
+pub const HELD_CLAIM_KEY_TAG: &[u8] = b"bop_vault:held_claim_key:v1";

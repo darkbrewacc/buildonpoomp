@@ -204,3 +204,9 @@ export const HELD_KIND_LINK = 1;
 export const HELD_STATUS = { open: 0, claimed: 2, expired: 3 } as const;
 /** Bytes a HeldShare account takes (252 of data plus the 8-byte discriminator). */
 export const HELD_SHARE_SIZE = 260;
+/**
+ * Domain tag of a claim key's hash, as UTF-8 bytes. A HeldShare stores
+ * keccak256(tag || claim key), never the key (`claimKeyHash`). Must match
+ * `HELD_CLAIM_KEY_TAG` in programs/vault/src/constants.rs.
+ */
+export const HELD_CLAIM_KEY_TAG = "bop_vault:held_claim_key:v1";

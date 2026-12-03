@@ -227,3 +227,10 @@ Left as it was: where he stands beside the button on a narrow column (phones, ta
 ## The disclosure e2e expects the localnet wording, 2026-12-03
 
 Short path, the existing site is the direction. No page, component, style or copy changed. `test/e2e/disclosure.e2e.ts` still expected "devnet preview" from a localnet build; since W1 a localnet build says "localnet preview" (`lib/network.ts`), and the test now expects that. Checked: the suite, 3 of 3, against a production build on a local dev stack.
+
+## The claim check compares hashes, 2026-12-04 (short path, entry 0)
+
+- Stays: the direction, every token, the layout, every component, every word and every refusal the claim shows. No motion, no new library, colour or token. Logic only.
+- Changes: the program now stores only keccak256 of a held share's claim key, never the key (owner's decision of 2026-12-04, "Store only its hash"). `lib/chain/vault-actions.ts` therefore checks a claim link against the share with the SDK's `claimKeyMatches` instead of comparing keys. A link with the wrong key still gets the same "wrong link" sentence before anything is signed. A comment in `lib/chain/launch.ts` now says the vault stores only the key's hash; no code there changed.
+- Checked: typecheck and lint clean, 220 site tests pass, Taste's `lint.mjs` on `lib/chain/vault-actions.ts` 0 fail and 0 warn. Against a production build on a local dev stack: main 39 of 39, trade 9 of 9, crank 5 of 5, disclosure 3 of 3. The held-share test now claims through the site's own `claimHeldShare` (a wrong link refused before the wallet is asked, the right one paying the wallet it names) and reads the landed launch back for the claim key (none).
+- Not checked: `inspect.mjs` and a browser pass, since nothing rendered changed (no page, component, style or word); impeccable `audit` does not apply to a logic-only change.

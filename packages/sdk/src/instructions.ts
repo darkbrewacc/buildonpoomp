@@ -12,6 +12,7 @@ import { type AccountMeta, type Connection, PublicKey, SYSVAR_INSTRUCTIONS_PUBKE
 import { ASSOCIATED_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { PUMP_AMM_PROGRAM_ID, PUMP_FEE_PROGRAM_ID, QUOTE_PUMP_COIN } from "./constants.js";
 import { bondingCurvePda, canonicalPoolPda, devEpochPda, devLockPda, epochPda, heldSharePda, inboxPda, milestonesPda, platformPda, programDataPda, vaultPda } from "./pda.js";
+import { claimKeyHash } from "./held.js";
 import { getProgram } from "./program.js";
 import { buybackAmmAccounts, collectAccounts, collectAmmAccounts, feeRecipientRemainingAccounts, pumpBuyAccounts, tokenAta } from "./pump.js";
 import { SOL_QUOTE, isCustomQuote, isSolQuote, type QuoteRef } from "./quote.js";
@@ -45,7 +46,7 @@ export interface SplitInput {
 }
 /** F7: a team row whose share waits in the vault until a claim link points it at a wallet. */
 export interface HeldClaimInput {
-  /** The one-off key inside the claim link (`newClaimKey`). Never derived from a wallet signature. */
+  /** The one-off key inside the claim link (`newClaimKey`). Never derived from a wallet signature. Only its hash goes on chain. */
   claimKey: PublicKey;
   /** Unix seconds the link stays open until: 30 to 730 days from now. */
   deadline: number;
@@ -860,7 +861,7 @@ export interface RegisterHeldShareParams {
   slot: number;
   /** Pays the rent (about 0.0019 SOL) and is the only key that may close the account later. Signs. */
   payer: PublicKey;
-  /** The one-off key inside the claim link (`newClaimKey`). Signs nothing here. */
+  /** The one-off key inside the claim link (`newClaimKey`). Signs nothing here, and only its hash (`claimKeyHash`) is sent. */
   claimKey: PublicKey;
   /** Unix seconds: 30 to 730 days from now. */
   deadlineTs: number | bigint;
@@ -873,7 +874,7 @@ export interface RegisterHeldShareParams {
  */
 export function registerHeldShareInstruction({ connection, programId }: Ctx, p: RegisterHeldShareParams): Promise<TransactionInstruction> {
   return getProgram(connection, programId)
-    .methods.registerHeldShare(p.slot, p.claimKey, bn(p.deadlineTs))
+    .methods.registerHeldShare(p.slot, Array.from(claimKeyHash(p.claimKey)), bn(p.deadlineTs))
     .accountsStrict({
       payer: p.payer,
       mint: p.mint,

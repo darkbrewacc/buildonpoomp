@@ -337,9 +337,11 @@ pub struct HeldShare {
     pub mint: Pubkey,
     /// Paid the rent; the only key that can close an unused share.
     pub payer: Pubkey,
-    /// The random one-off key inside the claim link. Never derived from a
-    /// wallet signature, so one leaked signature cannot open another slot.
-    pub claim_key: Pubkey,
+    /// keccak256(HELD_CLAIM_KEY_TAG || claim key), never the key itself. The
+    /// key is the random one-off key inside the claim link, never derived
+    /// from a wallet signature, so one leaked signature cannot open another
+    /// slot. It reaches the chain only in the claim that uses it.
+    pub claim_key_hash: [u8; 32],
     /// Default until claimed.
     pub wallet: Pubkey,
     pub slot: u8,

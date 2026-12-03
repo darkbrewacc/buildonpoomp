@@ -90,7 +90,8 @@ export type Quote = {
 };
 /**
  * What a launch with held shares fixes when it is priced: one deadline, and one claim key per held row. `claimKey` is
- * the key's public half, which the vault stores. `link` carries the secret half after its "#": it is the only copy,
+ * the key's public half. It stays in this page's memory like the link and is never sent anywhere: the vault stores
+ * only its hash (`claimKeyHash`), and the key itself first shows in a claim. `link` carries the secret half after its "#": it is the only copy,
  * it lives in this page's memory and nowhere else (no storage, no address bar, no server), and the page shows it once,
  * after the network has confirmed the launch.
  */

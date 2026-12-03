@@ -53,7 +53,7 @@ New event kinds: `stalled_release` (`StalledRewardsReleased`), `dev_stall_burn` 
 
 ### Held team shares (claim links)
 
-`discover` reads the `HeldShare` account of every team slot whose wallet is its own HeldShare address, and keeps one row per slot in `held_shares`: the account's address, its status, its deadline, and once claimed the wallet. **The keeper never holds a claim key, and nothing about one is stored**, not even the public half that is in the on-chain event. A status never moves backwards in the table.
+`discover` reads the `HeldShare` account of every team slot whose wallet is its own HeldShare address, and keeps one row per slot in `held_shares`: the account's address, its status, its deadline, and once claimed the wallet. **The keeper never holds a claim key, and nothing about one is stored**, not even the claim key's hash that is in the on-chain event (`claimKeyHash`; an older SDK copy names the same bytes `claimKey`, and both are dropped). A status never moves backwards in the table.
 
 ### The platform account and its keys
 

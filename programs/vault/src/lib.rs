@@ -488,17 +488,19 @@ pub mod bop_vault {
     // ---- version 3: team shares held for a claim link (F7) ----------------
 
     /// Launcher and the coin's mint keypair, before the vault exists. Reserves
-    /// team slot `slot` for a one-off claim key with a deadline.
+    /// team slot `slot` for a one-off claim key with a deadline. Takes only the
+    /// key's hash, keccak256(HELD_CLAIM_KEY_TAG || key).
     pub fn register_held_share(
         ctx: Context<RegisterHeldShare>,
         slot: u8,
-        claim_key: Pubkey,
+        claim_key_hash: [u8; 32],
         deadline_ts: i64,
     ) -> Result<()> {
-        h_held::register_held_share(ctx, slot, claim_key, deadline_ts)
+        h_held::register_held_share(ctx, slot, claim_key_hash, deadline_ts)
     }
 
-    /// The claim key only, once: points the slot at a real wallet.
+    /// The claim key only, once: points the slot at a real wallet. The signer's
+    /// hash must be the one the share stores.
     pub fn claim_held_share(ctx: Context<ClaimHeldShare>, slot: u8) -> Result<()> {
         h_held::claim_held_share(ctx, slot)
     }

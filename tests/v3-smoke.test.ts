@@ -25,8 +25,8 @@ import {
   updateRulesIx,
 } from "./v2-helpers";
 import {
-  burnStalledDevTokensIx, claimHeldShareIx, closeHeldShareIx, commitTrialIx, expireHeldShareIx, fetchHeldShare,
-  newClaimKey, registerHeldShareIx, releaseStalledRewardsIx, settleTrialIx, walkAwayIx,
+  burnStalledDevTokensIx, claimHeldShareIx, claimKeyHashOf, closeHeldShareIx, commitTrialIx, expireHeldShareIx,
+  fetchHeldShare, newClaimKey, registerHeldShareIx, releaseStalledRewardsIx, settleTrialIx, walkAwayIx,
 } from "./v3-helpers";
 
 before(setupPlatform);
@@ -82,7 +82,7 @@ test("F7 smoke: register_held_share, claim_held_share, expire_held_share and clo
   const hs0 = await fetchHeldShare(mint, 0);
   assert.equal((hs0 as any).status, HELD_STATUS.open);
   assert.equal((hs0 as any).slot, 0);
-  assert.equal((hs0 as any).claimKey.toBase58(), key0.publicKey.toBase58());
+  assert.equal(Buffer.from((hs0 as any).claimKeyHash).toString("hex"), Buffer.from(claimKeyHashOf(key0.publicKey)).toString("hex"), "only the claim key's hash is stored");
   assert.equal((hs0 as any).wallet.toBase58(), PublicKey.default.toBase58());
 
   // A vault now exists, so the slot can never be registered again.

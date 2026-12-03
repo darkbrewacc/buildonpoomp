@@ -492,8 +492,11 @@ export interface HeldShareState {
   mint: PublicKey;
   /** Paid the rent; the only key that may close the account once it is spent. */
   payer: PublicKey;
-  /** The one-off key inside the claim link. Never derived from a wallet signature. */
-  claimKey: PublicKey;
+  /**
+   * keccak256(`HELD_CLAIM_KEY_TAG` || the claim key): the program stores only this hash, never the key. Test a key
+   * against it with `claimKeyMatches`.
+   */
+  claimKeyHash: Uint8Array;
   /** The wallet the link pointed the slot at; the zero address until claimed. */
   wallet: PublicKey;
   /** Team index 0 to 7. */
@@ -521,7 +524,7 @@ const toHeldShareState = (address: PublicKey, h: RawHeldShareAccount): HeldShare
   vault: h.vault,
   mint: h.mint,
   payer: h.payer,
-  claimKey: h.claimKey,
+  claimKeyHash: Uint8Array.from(h.claimKeyHash),
   wallet: h.wallet,
   slot: h.slot,
   bump: h.bump,

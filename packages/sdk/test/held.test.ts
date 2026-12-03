@@ -1,7 +1,7 @@
-// F7: claim keys and claim links. The two properties this file exists to
-// hold on to are that a claim key is RANDOM (never derived from a wallet
-// signature, review issue S9) and that the secret lives only in the URL
-// fragment, so it never reaches a server.
+// F7: claim keys and claim links. The properties this file exists to hold on
+// to are that a claim key is RANDOM (never derived from a wallet signature,
+// review issue S9), that the secret lives only in the URL fragment, so it
+// never reaches a server, and that only the key's hash goes on chain.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Keypair, PublicKey } from "@solana/web3.js";
@@ -90,6 +90,25 @@ test("parseClaimFragment: anything that is not a claim link is null", () => {
   for (const h of no) assert.equal(sdk.parseClaimFragment(h), null, JSON.stringify(h));
   // a slot with a leading zero is still that slot: the link is generated, not typed
   assert.deepEqual(sdk.parseClaimFragment(`claim-00-${secret}`), { slot: 0, secret });
+});
+
+test("claimKeyHash: keccak256 of the tag and the key, the same vector the program's unit test holds", () => {
+  const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
+  // programs/vault/src/h_held.rs, claim_key_hash_matches_the_sdk_vector
+  assert.equal(sdk.HELD_CLAIM_KEY_TAG, "bop_vault:held_claim_key:v1");
+  const vector = new PublicKey(Uint8Array.from({ length: 32 }, (_, i) => i + 1));
+  assert.equal(hex(sdk.claimKeyHash(vector)), "95430a8012892bd95527f60ae338d0259c38988942d7719fdf5d29469ac429a4");
+  assert.equal(hex(sdk.claimKeyHash(PublicKey.default)), "08ed05e80f555820de1de46d8f68933de4efc0ac6ddb36010016b692427d7452");
+
+  const key = sdk.newClaimKey().publicKey;
+  const hash = sdk.claimKeyHash(key);
+  assert.equal(hash.length, 32);
+  assert.notEqual(hex(hash), hex(key.toBytes()), "the hash is not the key");
+  assert.ok(sdk.claimKeyMatches(hash, key));
+  assert.ok(sdk.claimKeyMatches(Array.from(hash), key), "a number array from an IDL decode works too");
+  assert.ok(!sdk.claimKeyMatches(hash, sdk.newClaimKey().publicKey), "another key does not match");
+  assert.ok(!sdk.claimKeyMatches(key.toBytes(), key), "the key's own bytes are not its hash");
+  assert.ok(!sdk.claimKeyMatches(hash.subarray(0, 31), key), "a short hash never matches");
 });
 
 test("validateHeldShare: the checks register_held_share makes, before anything is signed", () => {

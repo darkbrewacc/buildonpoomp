@@ -10,13 +10,15 @@ import assert from "node:assert/strict";
 import { createPrivateKey, sign } from "node:crypto";
 import fs from "node:fs";
 import { AddressLookupTableAccount, Connection, Keypair, LAMPORTS_PER_SOL, PublicKey, SendTransactionError, Transaction, TransactionMessage, VersionedTransaction, sendAndConfirmTransaction } from "@solana/web3.js";
-import { PUMP_PROGRAM_ID, SOL_QUOTE, TRIAL_STATE, USDC_QUOTE, activateInstruction, buildLaunchTransaction, claimKeyFromSecret, getCoinMetadata, getHeldShares, getMilestones, getPlatformState, getVaultState, heldSharePda, lookupTableInstructions, parseClaimFragment, tokenAccountAmount, tokenAta, updatePlatformInstruction } from "@bop/sdk";
+import { PUMP_PROGRAM_ID, SOL_QUOTE, TRIAL_STATE, USDC_QUOTE, activateInstruction, buildLaunchTransaction, claimKeyFromSecret, claimKeyMatches, claimSecret, getCoinMetadata, getHeldShares, getMilestones, getPlatformState, getVaultState, heldSharePda, lookupTableInstructions, newClaimKey, parseClaimFragment, tokenAccountAmount, tokenAta, updatePlatformInstruction } from "@bop/sdk";
 import { createAssociatedTokenAccountIdempotentInstruction, createMintToInstruction } from "@solana/spl-token";
 import sharp from "sharp";
 import { base58Encode } from "../../lib/base58";
 import { CONFIG } from "../../lib/config";
 import { UNPRICED_BINDING_MARGIN, cancelDevBuy, chain, checkLaunch, checkSent, closeUnboundVault, executeLaunch, finishLaunch, lookupTableProblem, planMismatch, prepareLaunch, readLaunchFacts, retryDevBuy, steps, vaultRecovery, type Deps } from "../../lib/chain/launch";
 import { EARLY, GRAD as GRAD_COPY, HELD, HOLD, STALL } from "../../lib/copy/form";
+import { HELD as HELD_ACT } from "../../lib/copy/actions";
+import { claimHeldShare } from "../../lib/chain/vault-actions";
 import { DEFAULT_SPLIT, validate, type LaunchInput } from "../../lib/launch";
 import { NO_EXTRAS, SAY, wholeAtLeast, type LaunchExtras } from "../../lib/launch-extras";
 import type { Signer } from "../../lib/wallet/store";
@@ -1114,14 +1116,43 @@ test("v3, a team share held for a claim link: registered before the vault, its r
   assert.deepEqual(vault.team.map((t) => [t.wallet.toBase58(), t.bps]), [[a, 6000], [heldSharePda(programId, mint, 1).toBase58(), 4000]], "the held slot waits on its own HeldShare address");
   const shares = await getHeldShares(conn, mint, { programId });
   assert.equal(shares.length, 1);
-  assert.deepEqual([shares[0].slot, shares[0].open, shares[0].claimKey.toBase58(), Number(shares[0].deadlineTs), shares[0].payer.toBase58()], [1, true, held.keys[0].claimKey, held.deadlineTs, a]);
+  assert.deepEqual([shares[0].slot, shares[0].open, Number(shares[0].deadlineTs), shares[0].payer.toBase58()], [1, true, held.deadlineTs, a]);
+  assert.ok(claimKeyMatches(shares[0].claimKeyHash, new PublicKey(held.keys[0].claimKey)), "the vault stores the claim key's hash");
+  const account = await conn.getAccountInfo(heldSharePda(programId, mint, 1), "confirmed");
+  assert.ok(account && !account.data.includes(new PublicKey(held.keys[0].claimKey).toBuffer()), "and never the key itself");
+  // the launch as it landed carries the hash and never the key: not in its message, the table's
+  // addresses, its logs or the events in them (docs/POST_QUANTUM.md, F7)
+  const keyBytes = new PublicKey(held.keys[0].claimKey).toBuffer();
+  for (const sig of [out.signature, out.vaultSignature].filter((x): x is string => !!x)) {
+    const landed = await conn.getTransaction(sig, { commitment: "confirmed", maxSupportedTransactionVersion: 1 });
+    assert.ok(landed && landed.meta, `the launch transaction ${sig} can be read`);
+    assert.ok(!Buffer.from(landed.transaction.message.serialize()).includes(keyBytes), "no claim key in the launch as it landed");
+    const loaded = [...(landed.meta.loadedAddresses?.writable ?? []), ...(landed.meta.loadedAddresses?.readonly ?? [])];
+    assert.ok(!loaded.some((x) => x.toBase58() === held.keys[0].claimKey), "nor among the table's addresses");
+    const logs = landed.meta.logMessages ?? [];
+    assert.ok(logs.length > 0 && !logs.join("\n").includes(held.keys[0].claimKey), "nor in its logs");
+    const events = logs.filter((l) => l.startsWith("Program data: ")).map((l) => Buffer.from(l.slice("Program data: ".length), "base64"));
+    assert.ok(events.length > 0 && events.every((e) => !e.includes(keyBytes)), "nor in the events it emitted");
+  }
   assert.ok(Math.abs(held.deadlineTs - (Date.now() / 1000 + 90 * DAY_SECS)) < 600, "the deadline is 90 days from pricing");
-  // the link shown once after launch opens the coin's page on this site and holds the key the vault stored
+  // the link shown once after launch opens the coin's page on this site and holds the key whose hash the vault stored
   const link = held.keys[0].link;
   assert.ok(link.startsWith(`${CONFIG.siteUrl.replace(/\/+$/, "")}/coins/${out.mint}#claim-1-`), link);
   const fragment = parseClaimFragment(link);
   assert.ok(fragment && fragment.slot === 1);
   assert.equal(claimKeyFromSecret(fragment.secret).publicKey.toBase58(), held.keys[0].claimKey);
+  // the claim, through the site's own code: a link with another key is refused before the wallet opens, and the
+  // real link points the slot at the wallet that opened it (the program hashes the signer and compares)
+  const claimant = await funded(1);
+  const asClaimant = walletOf(claimant);
+  const wrong = await claimHeldShare({ mint: out.mint, slot: 1, secret: claimSecret(newClaimKey()) }, asClaimant);
+  assert.ok(!wrong.ok && wrong.reason === HELD_ACT.wrongLink, show(wrong));
+  assert.equal(asClaimant.asked, 0, "no wallet was opened for the wrong link");
+  const claimed = await claimHeldShare({ mint: out.mint, slot: 1, secret: fragment.secret }, asClaimant);
+  assert.ok(claimed.ok, show(claimed));
+  const [after] = await getHeldShares(conn, mint, { programId });
+  assert.ok(after && after.claimed && after.wallet.equals(claimant.publicKey), show(after));
+  assert.ok((await vaultOf(out.mint)).team[1].wallet.equals(claimant.publicKey), "the slot now pays the claimant");
 });
 
 test("v3, a hold together with a held share, the early window and the stall rule: one transaction or a plain refusal, never two", async () => {

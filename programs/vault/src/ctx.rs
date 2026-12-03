@@ -1159,6 +1159,8 @@ pub struct RegisterHeldShare<'info> {
 #[derive(Accounts)]
 #[instruction(slot: u8)]
 pub struct ClaimHeldShare<'info> {
+    /// The link's key. The handler checks that its hash is the one the share
+    /// stores (`held_claim_key_hash`).
     pub claim_key: Signer<'info>,
     #[account(mut, seeds = [VAULT_SEED, vault.mint.as_ref()], bump = vault.bump)]
     pub vault: Box<Account<'info, Vault>>,

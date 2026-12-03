@@ -611,7 +611,7 @@ test("HeldShare: 260 bytes, decoded by slot, and the status byte read out", asyn
     vault: sdk.vaultPda(programId, mint),
     mint,
     payer,
-    claimKey,
+    claimKeyHash: Array.from(sdk.claimKeyHash(claimKey)),
     wallet: PublicKey.default,
     slot,
     bump: 254,
@@ -629,7 +629,8 @@ test("HeldShare: 260 bytes, decoded by slot, and the status byte read out", asyn
     [open.address.toBase58(), open.slot, open.kind, open.status, open.open, open.claimed, open.expired],
     [address.toBase58(), slot, sdk.HELD_KIND_LINK, sdk.HELD_STATUS.open, true, false, false],
   );
-  assert.ok(open.claimKey.equals(claimKey) && open.payer.equals(payer) && open.mint.equals(mint));
+  assert.ok(sdk.claimKeyMatches(open.claimKeyHash, claimKey) && open.payer.equals(payer) && open.mint.equals(mint));
+  assert.ok(open.claimKeyHash instanceof Uint8Array && !Buffer.from(data).includes(claimKey.toBuffer()), "the account holds the hash, not the key");
   assert.ok(open.wallet.equals(PublicKey.default), "no wallet until the link is used");
   assert.deepEqual([open.deadlineTs, open.createdAt, open.claimedAt], [1_900_000_000n, 1_800_000_000n, 0n]);
 
@@ -858,6 +859,18 @@ test("launch: a held team slot is registered before init_vault, one instruction 
   // the rent of both HeldShare accounts is its own line in the cost
   assert.equal(plan.cost.heldShareRent, 2n * BigInt(890_880 + sdk.HELD_SHARE_SIZE * 6_960));
   assert.equal(plan.cost.totalLamports - sized.cost.totalLamports, plan.cost.heldShareRent);
+  // what is sent carries each claim key's hash and never the key (POST_QUANTUM.md, F7)
+  const wire = plan.transactions.map((t) => Buffer.from(t.transaction.serialize()));
+  for (const k of keys) {
+    assert.ok(wire.every((w) => !w.includes(k.publicKey.toBuffer())), "no claim key in any transaction of the launch");
+    assert.ok(wire.some((w) => w.includes(Buffer.from(sdk.claimKeyHash(k.publicKey)))), "its hash is there");
+  }
+
+  // one claim key in two rows is refused: the first claim would show the other share's key
+  await assert.rejects(
+    sdk.buildLaunchTransaction({ ...base, team: [{ held: { claimKey: keys[0]!.publicKey, deadline }, bps: 6_000 }, { held: { claimKey: keys[0]!.publicKey, deadline }, bps: 4_000 }] }),
+    /each held team row needs a claim key of its own/,
+  );
 
   // a deadline outside 30 to 730 days is refused before anything is built
   await assert.rejects(
@@ -954,10 +967,12 @@ test("the nine version 3 builders match the IDL, account for account", async () 
   }
   // the args reach the wire
   const coder = sdk.getProgram(conn, programId).coder.instruction as unknown as { decode(d: Buffer): { name: string; data: Record<string, unknown> } | null };
-  const reg = coder.decode((await sdk.registerHeldShareInstruction(ctx, { mint, slot: 5, payer: authority, claimKey, deadlineTs: 1_900_000_000 })).data)!;
+  const regIx = await sdk.registerHeldShareInstruction(ctx, { mint, slot: 5, payer: authority, claimKey, deadlineTs: 1_900_000_000 });
+  const reg = coder.decode(regIx.data)!;
   assert.equal(reg.name, "registerHeldShare");
   assert.equal(reg.data.slot, 5);
-  assert.ok((reg.data.claimKey as PublicKey).equals(claimKey));
+  assert.ok(sdk.claimKeyMatches(reg.data.claimKeyHash as number[], claimKey), "the claim key's hash goes on the wire");
+  assert.ok(!regIx.data.includes(claimKey.toBuffer()) && !regIx.keys.some((k) => k.pubkey.equals(claimKey)), "and never the key itself");
   assert.equal(String(reg.data.deadlineTs), "1900000000");
   assert.equal(coder.decode((await sdk.burnStalledDevTokensInstruction(ctx, { mint, milestoneIndex: 7 })).data)!.data.milestoneIndex, 7);
   // and a slot outside the team is refused before anything is built

@@ -5,16 +5,22 @@
 // real wallet is one random key per row, made here and put in a link that is
 // shown once.
 //
-// Two rules this module exists to keep:
+// Three rules this module exists to keep:
 //   1. A claim key is RANDOM, never derived from a wallet signature. One
 //      leaked signature would otherwise have opened every slot of a coin, and
 //      some wallets do not sign the same message twice the same way.
 //   2. The secret travels in the URL FRAGMENT, which browsers never send to a
 //      server, and nothing here writes it anywhere. Whoever makes the link
 //      has to save it: it cannot be shown again.
+//   3. Only the key's HASH goes on chain when the share is registered
+//      (`claimKeyHash`). The key first shows in a claim attempt: to the wallet
+//      asked to sign it, to the RPC, and on chain for good if the attempt
+//      lands and fails (docs/POST_QUANTUM.md, F7). So each held row needs a
+//      claim key of its own.
 import { utils } from "@coral-xyz/anchor";
+import { keccak_256 } from "@noble/hashes/sha3";
 import { Keypair, PublicKey } from "@solana/web3.js";
-import { MAX_HELD_DEADLINE_SECS, MAX_TEAM, MIN_HELD_DEADLINE_SECS } from "./constants.js";
+import { HELD_CLAIM_KEY_TAG, MAX_HELD_DEADLINE_SECS, MAX_TEAM, MIN_HELD_DEADLINE_SECS } from "./constants.js";
 
 /** 32 random bytes from the platform's own CSPRNG. */
 function randomSeed(): Uint8Array {
@@ -44,6 +50,26 @@ export function claimKeyFromSecret(secret: string): Keypair {
   }
   if (seed.length !== 32) throw new Error(`that is not a claim secret: ${seed.length} bytes, expected 32`);
   return Keypair.fromSeed(seed);
+}
+
+const TAG = new TextEncoder().encode(HELD_CLAIM_KEY_TAG);
+
+/**
+ * What a HeldShare stores for a claim key: keccak256(`HELD_CLAIM_KEY_TAG` ||
+ * the key's 32 bytes), byte for byte what `claim_held_share` computes from
+ * its signer. `registerHeldShareInstruction` sends this, never the key.
+ */
+export function claimKeyHash(key: PublicKey): Uint8Array {
+  const bytes = new Uint8Array(TAG.length + 32);
+  bytes.set(TAG, 0);
+  bytes.set(key.toBytes(), TAG.length);
+  return keccak_256(bytes);
+}
+
+/** True when `key` is the claim key behind a stored hash (`HeldShareState.claimKeyHash`). */
+export function claimKeyMatches(hash: Uint8Array | readonly number[], key: PublicKey): boolean {
+  const want = claimKeyHash(key);
+  return hash.length === want.length && want.every((b, i) => hash[i] === b);
 }
 
 /** Where the fragment of a claim link starts. */
@@ -94,7 +120,7 @@ export function parseClaimFragment(hash: string): ClaimFragment | null {
 export interface HeldShareInput {
   /** Team index 0 to 7. */
   slot: number;
-  /** The row's own claim key (`newClaimKey`). */
+  /** The row's own claim key (`newClaimKey`). Only its hash goes on chain. */
   claimKey: PublicKey;
   /** Unix seconds the link stays open until. */
   deadline: number;

@@ -241,10 +241,12 @@ export function postCannotLand(r: Pick<TxResult, "ok" | "signature" | "error">):
 
 export function eventToRow(e: VaultEvent, signature: string, slot: number, blockTime: number | null, feePayer: string | null = null): EventRow {
   let d = e.data;
-  // Claim keys are never stored. This one is only the public half and is on
-  // chain anyway, but leaving it out keeps the sentence true without a footnote.
+  // Nothing about a claim key is stored. The event carries only the key's
+  // hash, which is on chain anyway, but leaving it out keeps the sentence true
+  // without a footnote. `claimKey` is what an older SDK copy, whose IDL still
+  // named the key itself, calls the same 32 bytes.
   if (e.name === "HeldShareRegistered") {
-    const { claimKey: _claimKey, ...rest } = d;
+    const { claimKey: _claimKey, claimKeyHash: _claimKeyHash, ...rest } = d;
     d = rest;
   }
   const n = (k: string) => (typeof d[k] === "bigint" ? (d[k] as bigint) : null);

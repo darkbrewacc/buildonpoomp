@@ -478,7 +478,8 @@ pub struct HeldShareRegistered {
     pub mint: Pubkey,
     pub slot: u8,
     pub held_share: Pubkey,
-    pub claim_key: Pubkey,
+    /// The hash the share stores, never the claim key itself.
+    pub claim_key_hash: [u8; 32],
     pub deadline_ts: i64,
 }
 

@@ -47,7 +47,7 @@ All zero on a vault made by version 2 code, and zero means off.
 
 ### 2.2 New account
 
-`HeldShare`, a PDA at `["held", mint, [slot]]`, 260 bytes: the vault, the mint, who paid its rent, the one-off claim key, the wallet (empty until claimed), the slot, a status (0 open, 2 claimed, 3 expired) and a deadline. The program decides whether an account is one of ours by owner and discriminator (`util::is_ours`), never by lamports or by empty data.
+`HeldShare`, a PDA at `["held", mint, [slot]]`, 260 bytes: the vault, the mint, who paid its rent, the hash of the one-off claim key (`claim_key_hash`, keccak256 of `HELD_CLAIM_KEY_TAG` and the key; added 2026-12-04, the key itself is never stored), the wallet (empty until claimed), the slot, a status (0 open, 2 claimed, 3 expired) and a deadline. The program decides whether an account is one of ours by owner and discriminator (`util::is_ours`), never by lamports or by empty data.
 
 ### 2.3 Changed instructions
 
@@ -78,8 +78,8 @@ Team wallet rules (one function, used at launch and on every rules change): a te
 | `commit_trial` | the vault's authority | After the hold ends and inside the collect window: the held share is credited to the team. Does not lock the rules. |
 | `walk_away` | the vault's authority | Gives the held share up: buy and burn, state 3, rules locked. |
 | `settle_trial` | anyone | Past the collect window: the same forfeit, state 4, rules locked. |
-| `register_held_share` | the launcher and the mint key | Before the vault exists: creates the HeldShare for a slot, with a claim key and a deadline 30 to 730 days out. |
-| `claim_held_share` | the claim key | Points the slot at a wallet. Once. |
+| `register_held_share` | the launcher and the mint key | Before the vault exists: creates the HeldShare for a slot, with the claim key's hash and a deadline 30 to 730 days out. |
+| `claim_held_share` | the claim key | Points the slot at a wallet. Once. The signer's hash must be the stored one. |
 | `expire_held_share` | anyone | Past the deadline: what the slot is owed goes to buy and burn, and so does everything it earns later. |
 | `close_held_share` | the payer | Returns the rent once the slot is claimed or expired, or if the vault was never made. |
 
@@ -111,7 +111,7 @@ Browser-safe, never signs, never sends. The caller passes the connection and the
 | `src/compat.ts` | `checkPumpCompat`: is pump.fun on this cluster what the code expects, and which capabilities are on. A longer account than known is a warning, never a stop. |
 | `src/errors.ts` | pump.fun error numbers decoded per program, and one sentence per trade failure. |
 | `src/launch.ts` | `earlyRule`, `trial`, `devBuy.vestStart`, `rules.rewardsStallSeconds`, and team rows held for a claim link. A launch with a hold always fits one transaction or is refused, so the hold starts in the launch. |
-| `src/held.ts` | Random claim keys, the claim link, its parser. No key is ever derived from a wallet signature. |
+| `src/held.ts` | Random claim keys, the claim link, its parser, and the claim key's hash (`claimKeyHash`, `claimKeyMatches`). No key is ever derived from a wallet signature. |
 | `src/crank.ts` | `planCranks`: what a coin's vault needs done that any wallet may send, in order. Never offers the fallback latch while a plain collect works. |
 | `src/disclosure.ts` | `getDisclosure`: the fine print as fact codes, read from the chain. Every instruction a platform key can sign maps to a clause (tested). |
 | `src/early.ts` | Window buyers, the window file, `countableBalance`, `computeEarlyWeights`. |
