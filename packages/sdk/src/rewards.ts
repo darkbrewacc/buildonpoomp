@@ -18,6 +18,7 @@ import { computeEarlyWeights, type CountedBuys } from "./early.js";
 import { OWNER_EXCLUSION_REASONS, isOnCurveAddress } from "./holders.js";
 import { epochFileVersion, type EpochFilePrevious, type EpochFile, type EpochFileEarly, type EpochFileSample } from "./epoch-file.js";
 import { parseVaultEvents } from "./events.js";
+import { epochAddress, type EpochAsset } from "./state.js";
 import { buildRewardTree, fromHex, nodeHash, toHex } from "./merkle.js";
 
 const enc = new TextEncoder();
@@ -372,6 +373,25 @@ export interface VerifyEpochFileOptions {
     fetchFile: (ref: EpochFilePrevious, file: Pick<EpochFile, "mint" | "programId">) => Promise<string | null>;
     onChainCommitment?: (epochId: bigint) => Promise<Uint8Array | null>;
   };
+  /**
+   * The round the caller is checking: the coin, the kind and the id of the
+   * epoch account whose `commitment` is in `onChain`. A file says these
+   * about itself, and whoever posts a round chooses its commitment, so
+   * without this option a file can call itself round 0 (which needs no
+   * previous round) or name another coin. With it, a file whose mint, asset
+   * or epoch id differ, or whose `epoch` is not that round's address, is
+   * refused. Give it whenever the file was fetched FOR a known round.
+   */
+  expected?: { mint: PublicKey | string; asset: EpochAsset; epochId: bigint };
+  /**
+   * The oldest file version the caller accepts. A version 1 or 2 fee file
+   * does not carry the chain of rounds, so it can state any opening
+   * accruals. On a program that never wrote older files (mainnet), set 3:
+   * an older file is then a problem. Without it an older fee file is
+   * accepted and the result says in `notChecked` that the chain was not
+   * checked.
+   */
+  minVersion?: 1 | 2 | 3;
 }
 
 const isCount = (v: unknown): v is string => typeof v === "string" && /^(0|[1-9]\d{0,38})$/.test(v);
@@ -482,6 +502,21 @@ export async function verifyEpochFile(text: string, opts: VerifyEpochFileOptions
   const version = epochFileVersion(f);
   if (version === null) return { ok: false, problems: ["the file is a version this build does not know"] };
   if (canonicalJson(f) !== text) problems.push("the file is not in canonical form");
+  if (opts.minVersion !== undefined && version < opts.minVersion) problems.push(`the file is version ${version}, and nothing older than version ${opts.minVersion} is accepted here`);
+  if (opts.expected) {
+    const want = opts.expected;
+    const wantMint = typeof want.mint === "string" ? want.mint : want.mint.toBase58();
+    if (f.mint !== wantMint) problems.push(`the file is for coin ${String(f.mint)}, not for ${wantMint}`);
+    if (f.asset !== want.asset) problems.push(`the file says it is a ${f.asset === 1 ? "dev-token" : "fee"} round, and the round checked is a ${want.asset === 1 ? "dev-token" : "fee"} round`);
+    if (!isCount(f.epochId) || BigInt(f.epochId) !== want.epochId) problems.push(`the file says it is round ${String(f.epochId)}, and the round checked is round ${want.epochId}`);
+    let program: PublicKey | null = null;
+    try {
+      program = opts.programId ?? new PublicKey(f.programId);
+    } catch {
+      problems.push("the file's program id is not an address");
+    }
+    if (program && f.epoch !== epochAddress(program, new PublicKey(wantMint), want.epochId, want.asset).toBase58()) problems.push("the file's epoch address is not the address of the round checked");
+  }
   if (opts.onChain) {
     if (toHex(opts.onChain.commitment) !== toHex(epochFileCommitment(text))) problems.push("the on-chain commitment is not the hash of this file");
     if (toHex(opts.onChain.merkleRoot) !== f.merkleRoot) problems.push("the on-chain merkle root is not the file's root");
@@ -625,6 +660,7 @@ export async function verifyEpochFile(text: string, opts: VerifyEpochFileOptions
     }
   }
   if (version < 3 && (f.accrualsAfter !== undefined || f.previous !== undefined)) problems.push(`a version ${version} file carries version 3 fields`);
+  if (version < 3 && f.asset === 0) notChecked.push(`a version ${version} file does not name the round before it, so its opening accruals were not checked against the chain of rounds`);
   if (version === 3) {
     const prev = f.previous;
     const wellFormed = prev === null || (!!prev && typeof prev === "object" && isCount(prev.epochId) && typeof prev.commitment === "string" && /^[0-9a-f]{64}$/.test(prev.commitment));

@@ -28,11 +28,15 @@ import {
   verifyEpochFile,
   type CountedBuys,
   type EpochFile,
+  epochAddress,
 } from "../src/index.js";
 
 const wallets = Array.from({ length: 6 }, () => Keypair.generate().publicKey.toBase58()).sort();
 const [A, B, C, D] = wallets as [string, string, string, string];
 const map = (o: Record<string, bigint>) => new Map(Object.entries(o));
+
+/** What the verifier says of a fee file older than version 3: fine as far as it goes, and the chain of rounds was not checked. */
+const oldFile = (version: 1 | 2) => ({ ok: true, problems: [], notChecked: [`a version ${version} file does not name the round before it, so its opening accruals were not checked against the chain of rounds`] });
 
 test("sampling periods: derived seeds, the program's commitment, one secret slot per stratum", () => {
   const vault = Keypair.generate().publicKey;
@@ -170,7 +174,7 @@ test("published epoch files: canonical bytes, and an epoch that recomputes from 
   const text = canonicalJson(file);
   const fetchSample = async (s: { id: string }) => bodies[Number(s.id.split("-")[1])]!;
   const onChain = { commitment: epochFileCommitment(text), merkleRoot: tree.root };
-  assert.deepEqual(await verifyEpochFile(text, { fetchSample, onChain: { ...onChain, bucketBefore: BigInt((JSON.parse(text) as EpochFile).bucket) } }), { ok: true, problems: [] });
+  assert.deepEqual(await verifyEpochFile(text, { fetchSample, onChain: { ...onChain, bucketBefore: BigInt((JSON.parse(text) as EpochFile).bucket) } }), oldFile(1));
   // the late buyer C is in one of two samples: half her balance, no boost, so less per coin than A and B
   const w = (k: string) => weights.get(k)!.weight;
   assert.ok(w(C) * 100n < w(A) * 400n);
@@ -212,11 +216,11 @@ test("published epoch files: canonical bytes, and an epoch that recomputes from 
 
 // ---- version 2 (WP15): the early rule and the reset marker -------------------------------------------------
 /** A fee round of a coin, version 1 or 2, built the way the keeper builds one. */
-function buildRound(o: { counted?: Map<string, CountedBuys>; resets?: { kind: "stall_release"; signature: string }[]; version?: 1 | 2 | 3; accruals?: Record<string, bigint>; asset?: 0 | 1; epochId?: string; previous?: { epochId: string; commitment: string } | null; programId?: PublicKey; mint?: PublicKey; bucket?: bigint } = {}) {
+function buildRound(o: { trueEpoch?: boolean; counted?: Map<string, CountedBuys>; resets?: { kind: "stall_release"; signature: string }[]; version?: 1 | 2 | 3; accruals?: Record<string, bigint>; asset?: 0 | 1; epochId?: string; previous?: { epochId: string; commitment: string } | null; programId?: PublicKey; mint?: PublicKey; bucket?: bigint } = {}) {
   const programId = o.programId ?? Keypair.generate().publicKey;
   const mint = o.mint ?? Keypair.generate().publicKey;
   const vault = Keypair.generate().publicKey;
-  const epoch = Keypair.generate().publicKey;
+  const epoch = o.trueEpoch ? epochAddress(programId, mint, BigInt(o.epochId ?? "0"), o.asset ?? 0) : Keypair.generate().publicKey;
   const seed = new Uint8Array(32).fill(4);
   const targets = sampleTargetSlots(seed, 100n, 80n);
   // A bought 1000 in the window and 400 later; B bought 700 later; C was sent 900 and never bought; D arrives for the second sample
@@ -286,9 +290,9 @@ test("verifyEpochFile version 2: a round on a coin with the early rule recompute
   const lineA = r.file.weights.find((w) => w.wallet === A)!;
   assert.deepEqual([lineA.avg, lineA.countable, lineA.floor, lineA.weight], ["1400", "400", "400", (400n * 15_000n).toString()], "the 1000 window coins weigh nothing");
   const onChain = { commitment: epochFileCommitment(r.text), merkleRoot: r.tree.root, sniperWindowSlots: 10 };
-  assert.deepEqual(await verifyEpochFile(r.text, { fetchSample: r.fetchSample, onChain: { ...onChain, bucketBefore: BigInt(r.file.bucket) } }), { ok: true, problems: [] });
+  assert.deepEqual(await verifyEpochFile(r.text, { fetchSample: r.fetchSample, onChain: { ...onChain, bucketBefore: BigInt(r.file.bucket) } }), oldFile(2));
   // with the trades in hand every countable figure is recomputed, not just bounded
-  assert.deepEqual(await verifyEpochFile(r.text, { fetchSample: r.fetchSample, onChain: { ...onChain, bucketBefore: BigInt(r.file.bucket) }, countedBuys: counted, programId: r.programId }), { ok: true, problems: [] });
+  assert.deepEqual(await verifyEpochFile(r.text, { fetchSample: r.fetchSample, onChain: { ...onChain, bucketBefore: BigInt(r.file.bucket) }, countedBuys: counted, programId: r.programId }), oldFile(2));
 
   const broken = async (change: (f: EpochFile) => void, expect: RegExp, opts: Partial<Parameters<typeof verifyEpochFile>[1]> = {}) => {
     const f = JSON.parse(r.text) as EpochFile;
@@ -327,7 +331,7 @@ test("verifyEpochFile version 2: a round on a coin with the early rule recompute
   // a wallet with a listed line that its own trades do not support (C let in), found only with the trades
   const friend = new Map(counted).set(C, { bought: 900n, sold: 0n });
   const generous = buildRound({ counted: friend });
-  assert.deepEqual(await verifyEpochFile(generous.text, { fetchSample: generous.fetchSample }), { ok: true, problems: [] }, "the file alone is consistent");
+  assert.deepEqual(await verifyEpochFile(generous.text, { fetchSample: generous.fetchSample }), oldFile(2), "the file alone is consistent");
   const caught = await verifyEpochFile(generous.text, { fetchSample: generous.fetchSample, countedBuys: counted });
   assert.ok(caught.problems.some((p) => p === `weight of ${C}: by its trades none of its coins count`), caught.problems.join("; "));
   // a wallet left out that did buy after the window, and a figure that is too small
@@ -338,7 +342,7 @@ test("verifyEpochFile version 2: a round on a coin with the early rule recompute
 
   // a coin that has the rule cannot be given a round that ignores it
   const ignored = buildRound({});
-  assert.deepEqual(await verifyEpochFile(ignored.text, { fetchSample: ignored.fetchSample }), { ok: true, problems: [] });
+  assert.deepEqual(await verifyEpochFile(ignored.text, { fetchSample: ignored.fetchSample }), oldFile(1));
   const refused = await verifyEpochFile(ignored.text, { fetchSample: ignored.fetchSample, onChain: { commitment: epochFileCommitment(ignored.text), merkleRoot: ignored.tree.root, sniperWindowSlots: 10 } });
   assert.deepEqual(refused.problems, ["the coin has an early rule and the file does not apply it"]);
 
@@ -351,7 +355,7 @@ test("verifyEpochFile version 2: a round on a coin with the early rule recompute
 test("verifyEpochFile: version 1 files are unchanged, and a version it does not know is refused", async () => {
   const v1 = buildRound({ accruals: { [A]: 7n } });
   assert.equal(v1.file.version, 1);
-  assert.deepEqual(await verifyEpochFile(v1.text, { fetchSample: v1.fetchSample, onChain: { commitment: epochFileCommitment(v1.text), merkleRoot: v1.tree.root, sniperWindowSlots: 0, bucketBefore: BigInt(v1.file.bucket) } }), { ok: true, problems: [] });
+  assert.deepEqual(await verifyEpochFile(v1.text, { fetchSample: v1.fetchSample, onChain: { commitment: epochFileCommitment(v1.text), merkleRoot: v1.tree.root, sniperWindowSlots: 0, bucketBefore: BigInt(v1.file.bucket) } }), oldFile(1));
   assert.ok(v1.file.leaves.some((l) => l.holder === C), "with no rule a transfer receiver earns like anyone");
   const change = async (f: (x: EpochFile) => void) => {
     const x = JSON.parse(v1.text) as EpochFile;
@@ -366,7 +370,7 @@ test("verifyEpochFile: version 1 files are unchanged, and a version it does not 
   assert.deepEqual(await change((x) => delete (x as { version?: number }).version), ["the file is a version this build does not know"]);
   // version 2 without the rule (a coin with no window): weighed exactly as version 1
   const plainV2 = buildRound({ version: 2 });
-  assert.deepEqual(await verifyEpochFile(plainV2.text, { fetchSample: plainV2.fetchSample }), { ok: true, problems: [] });
+  assert.deepEqual(await verifyEpochFile(plainV2.text, { fetchSample: plainV2.fetchSample }), oldFile(2));
   const x = JSON.parse(plainV2.text) as EpochFile;
   x.weights[0]!.countable = "1";
   assert.ok((await verifyEpochFile(canonicalJson(x), { fetchSample: plainV2.fetchSample })).problems.some((p) => /countable part on a coin with no early rule/.test(p)));
@@ -390,7 +394,7 @@ test("verifyEpochFile: a reset marker is accepted only when the chain holds the 
 
   // with the event: the round is accepted
   const good = node({ [signature]: tx(wrap(r.programId, released(r.mint))) });
-  assert.deepEqual(await verify(good.connection), { ok: true, problems: [] });
+  assert.deepEqual(await verify(good.connection), oldFile(2));
   assert.deepEqual(good.asked, [signature]);
 
   // without it: every way the marker can be untrue
@@ -413,7 +417,7 @@ test("verifyEpochFile: a reset marker is accepted only when the chain holds the 
   const two = buildRound({ resets: [{ kind: "stall_release", signature }, { kind: "stall_release", signature: "other" }] });
   const twoNode = (answers: Record<string, unknown>) => node(answers).connection;
   const twoLogs = wrap(two.programId, emit("StalledRewardsReleased", { mint: two.mint, amount: new BN(1), due_since: new BN(1), stall_secs: 1_209_600 }));
-  assert.deepEqual(await verifyEpochFile(two.text, { fetchSample: two.fetchSample, connection: twoNode({ [signature]: tx(twoLogs), other: tx(twoLogs) }) }), { ok: true, problems: [] });
+  assert.deepEqual(await verifyEpochFile(two.text, { fetchSample: two.fetchSample, connection: twoNode({ [signature]: tx(twoLogs), other: tx(twoLogs) }) }), oldFile(2));
   assert.deepEqual((await verifyEpochFile(two.text, { fetchSample: two.fetchSample, connection: twoNode({ [signature]: tx(twoLogs) }) })).problems, ["reset other: the chain holds no stall release of this coin under that signature"]);
 
   // a marker of a kind this build does not know, and one that is not a list
@@ -432,11 +436,11 @@ test("verifyEpochFile: a reset marker is accepted only when the chain holds the 
   const counted = new Map<string, CountedBuys>([[A, { bought: 400n, sold: 0n }], [B, { bought: 700n, sold: 0n }]]);
   const both = buildRound({ counted, resets: [{ kind: "stall_release", signature }] });
   const bothNode = node({ [signature]: tx(wrap(both.programId, emit("StalledRewardsReleased", { mint: both.mint, amount: new BN(1), due_since: new BN(1), stall_secs: 1_209_600 }))) });
-  assert.deepEqual(await verifyEpochFile(both.text, { fetchSample: both.fetchSample, connection: bothNode.connection, countedBuys: counted }), { ok: true, problems: [] });
+  assert.deepEqual(await verifyEpochFile(both.text, { fetchSample: both.fetchSample, connection: bothNode.connection, countedBuys: counted }), oldFile(2));
   // no marker, no lookup: a file without one never touches the connection
   const none = buildRound({});
   const idle = node({});
-  assert.deepEqual(await verifyEpochFile(none.text, { fetchSample: none.fetchSample, connection: idle.connection }), { ok: true, problems: [] });
+  assert.deepEqual(await verifyEpochFile(none.text, { fetchSample: none.fetchSample, connection: idle.connection }), oldFile(1));
   assert.deepEqual(idle.asked, []);
 });
 
@@ -485,6 +489,41 @@ test("SR-02: an off-curve owner is never a holder, in a file of any version, unl
   assert.deepEqual(await change((x) => { toV3(x); x.offCurveAllowed = [pda]; }, { offCurveAllowed: new Set() }), [`the file counts the off-curve owner ${pda} as a holder and the caller did not allow it`]);
   assert.deepEqual(await change((x) => { toV3(x); x.offCurveAllowed = [pda]; }, { offCurveAllowed: new Set([pda]) }), []);
   assert.deepEqual(offCurve(await change((x) => { toV3(x); x.offCurveAllowed = [pda]; x.leaves[0]!.holder = pda; })), [], "an allowed owner's leaf is not reported as unspendable");
+});
+
+// ---- review 5 and 6: the file is tied to the round being checked, and an old version cannot skip the chain ----
+test("verifyEpochFile: a file must be for the coin, kind and round the caller is checking, and an old version can be refused", async () => {
+  const programId = Keypair.generate().publicKey;
+  const mint = Keypair.generate().publicKey;
+  const r0 = buildRound({ version: 3, epochId: "0", programId, mint, bucket: 60n, trueEpoch: true });
+  assert.ok(r0.feePlan.accrualsAfter.size > 0, "round 0 leaves something owed");
+  const ref = { epochId: "0", commitment: toHex(epochFileCommitment(r0.text)) };
+  const previous = { fetchFile: async () => r0.text, onChainCommitment: async () => epochFileCommitment(r0.text) };
+  const expected = (epochId: bigint, over: Partial<{ mint: PublicKey; asset: 0 | 1 }> = {}) => ({ mint, asset: 0 as const, epochId, ...over });
+  // the honest files pass with the round named
+  assert.deepEqual(await verifyEpochFile(r0.text, { fetchSample: r0.fetchSample, programId, expected: expected(0n), previous }), { ok: true, problems: [] });
+  const r1 = buildRound({ version: 3, epochId: "1", programId, mint, accruals: Object.fromEntries([...r0.feePlan.accrualsAfter]), previous: ref, trueEpoch: true });
+  assert.deepEqual(await verifyEpochFile(r1.text, { fetchSample: r1.fetchSample, programId, expected: expected(1n), previous }), { ok: true, problems: [] });
+
+  // a file posted as round 1 that calls itself round 0 needs no previous round and drops what round 0 left owed:
+  // consistent with itself, and refused only because the caller says which round it is checking
+  const relabelled = buildRound({ version: 3, epochId: "0", programId, mint, trueEpoch: true });
+  assert.deepEqual(await verifyEpochFile(relabelled.text, { fetchSample: relabelled.fetchSample, programId, previous }), { ok: true, problems: [] }, "this is the gap");
+  assert.deepEqual((await verifyEpochFile(relabelled.text, { fetchSample: relabelled.fetchSample, programId, previous, expected: expected(1n) })).problems, [
+    "the file says it is round 0, and the round checked is round 1",
+    "the file's epoch address is not the address of the round checked",
+  ]);
+  // another coin's file, another kind of round, and a made-up epoch address
+  assert.match((await verifyEpochFile(r0.text, { fetchSample: r0.fetchSample, programId, expected: expected(0n, { mint: Keypair.generate().publicKey }) })).problems.join("|"), /^the file is for coin .*\|the file's epoch address is not the address of the round checked$/);
+  assert.match((await verifyEpochFile(r0.text, { fetchSample: r0.fetchSample, programId, expected: expected(0n, { asset: 1 }) })).problems.join("|"), /the file says it is a fee round, and the round checked is a dev-token round/);
+  const loose = buildRound({ version: 3, epochId: "0", programId, mint });
+  assert.deepEqual((await verifyEpochFile(loose.text, { fetchSample: loose.fetchSample, programId, expected: expected(0n) })).problems, ["the file's epoch address is not the address of the round checked"]);
+
+  // a version 2 file for a later round states any opening accruals it likes: it says so, and minVersion refuses it
+  const v2 = buildRound({ version: 2, epochId: "1", programId, mint, accruals: { [D]: 900_000n }, trueEpoch: true });
+  assert.deepEqual(await verifyEpochFile(v2.text, { fetchSample: v2.fetchSample, programId, expected: expected(1n), previous }), oldFile(2));
+  assert.deepEqual((await verifyEpochFile(v2.text, { fetchSample: v2.fetchSample, programId, expected: expected(1n), previous, minVersion: 3 })).problems, ["the file is version 2, and nothing older than version 3 is accepted here"]);
+  assert.deepEqual(await verifyEpochFile(r1.text, { fetchSample: r1.fetchSample, programId, expected: expected(1n), previous, minVersion: 3 }), { ok: true, problems: [] });
 });
 
 // ---- SR-04: rounds form a chain ---------------------------------------------------------------------
