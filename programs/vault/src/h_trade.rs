@@ -136,6 +136,7 @@ pub fn buyback_and_burn<'info>(
         min_tokens_out,
         &[seeds],
     )?;
+    assert_inbox_unchanged(&inbox_ai, &[&ctx.accounts.inbox_token_account.to_account_info(), &iq_ai])?;
     ctx.accounts.inbox_token_account.reload()?;
     let tokens_after = ctx.accounts.inbox_token_account.amount;
     let bought = sub(tokens_after, tokens_before)?;
@@ -298,6 +299,8 @@ pub fn buyback_and_burn_amm<'info>(
         min_tokens_out,
         &[seeds],
     )?;
+    // before the wrapped-SOL account is closed, so a change to it is seen too
+    assert_inbox_unchanged(&inbox_ai, &[&ctx.accounts.inbox_token_account.to_account_info(), &iq_ai])?;
     ctx.accounts.inbox_token_account.reload()?;
     let tokens_after = ctx.accounts.inbox_token_account.amount;
     let bought = sub(tokens_after, tokens_before)?;
@@ -456,6 +459,7 @@ pub fn dev_buy<'info>(
         min_tokens_out,
         &[seeds],
     )?;
+    assert_inbox_unchanged(&inbox_ai, &[&ctx.accounts.inbox_token_account.to_account_info(), &iq_ai])?;
     ctx.accounts.inbox_token_account.reload()?;
     let bought = sub(ctx.accounts.inbox_token_account.amount, tokens_before)?;
     require!(bought >= min_tokens_out, VaultError::SlippageExceeded);

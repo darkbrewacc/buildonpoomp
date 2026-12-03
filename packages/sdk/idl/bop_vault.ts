@@ -7368,6 +7368,11 @@ export type BopVault = {
       "code": 6123,
       "name": "vaultAlreadyExists",
       "msg": "A vault already exists for this coin"
+    },
+    {
+      "code": 6124,
+      "name": "inboxChanged",
+      "msg": "The inbox or one of its token accounts came back from pump.fun changed"
     }
   ],
   "types": [

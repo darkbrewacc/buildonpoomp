@@ -7366,6 +7366,11 @@ export const BOP_VAULT_IDL_JSON: unknown = {
       "code": 6123,
       "name": "VaultAlreadyExists",
       "msg": "A vault already exists for this coin"
+    },
+    {
+      "code": 6124,
+      "name": "InboxChanged",
+      "msg": "The inbox or one of its token accounts came back from pump.fun changed"
     }
   ],
   "types": [

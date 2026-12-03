@@ -256,4 +256,6 @@ pub enum VaultError {
     HeldShareNotExpired,
     #[msg("A vault already exists for this coin")]
     VaultAlreadyExists,
+    #[msg("The inbox or one of its token accounts came back from pump.fun changed")]
+    InboxChanged,
 }

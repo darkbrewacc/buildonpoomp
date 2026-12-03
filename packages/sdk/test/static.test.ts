@@ -16,20 +16,22 @@ test("generated IDL is the one in idl/ and declares what the client relies on", 
   const json = JSON.parse(fs.readFileSync(path.join(root, "idl/bop_vault.json"), "utf8"));
   assert.deepEqual(sdk.BOP_VAULT_IDL_JSON, json);
   // Version 3: 42 version 2 instructions plus the nine of PLAN 4.5; one new
-  // account (HeldShare); ten new events; 21 appended errors.
+  // account (HeldShare); ten new events; 21 appended errors. Since then: one
+  // more error, InboxChanged (CPI-2).
   assert.equal(json.instructions.length, 51);
-  assert.deepEqual([json.accounts.length, json.events.length, json.errors.length], [5, 45, 124]);
+  assert.deepEqual([json.accounts.length, json.events.length, json.errors.length], [5, 45, 125]);
   assert.deepEqual(sdk.VAULT_EVENT_NAMES.length, 45);
   // Version 3 appends error codes and never renumbers: 6000 to 6102 are the
   // earlier builds', unchanged, and the v3 block runs 6103 to 6123.
   const errAt = (code: number) => json.errors.find((e: { code: number }) => e.code === code)?.name;
   assert.deepEqual([errAt(6100), errAt(6101), errAt(6102)], ["DevEpochAboveTranche", "DevBuyCompletesCurve", "CurveFeesNotSwept"]);
   assert.deepEqual(
-    json.errors.slice(-3).map((e: { code: number; name: string }) => [e.code, e.name]),
+    json.errors.slice(-4).map((e: { code: number; name: string }) => [e.code, e.name]),
     [
       [6121, "WrongClaimKey"],
       [6122, "HeldShareNotExpired"],
       [6123, "VaultAlreadyExists"],
+      [6124, "InboxChanged"],
     ],
   );
   const other = Keypair.generate().publicKey;

@@ -233,6 +233,55 @@ pub fn assert_solvent<'info>(
     Ok(())
 }
 
+/// What is wrong with a token account of the inbox after a call the inbox signed, or None.
+/// `data` is the account's data and `program` the program that owns the account.
+/// An account that does not exist (no data, owned by the System Program) has nothing to check.
+pub fn inbox_token_account_problem(inbox: &Pubkey, program: &Pubkey, data: &[u8]) -> Option<&'static str> {
+    if data.is_empty() && *program == system_program::ID {
+        return None;
+    }
+    if *program != anchor_spl::token::ID && *program != anchor_spl::token_2022::ID {
+        return Some("not a token account");
+    }
+    // SPL Token and Token-2022 share this layout: owner 32..64, delegate tag 72..76,
+    // state 108, close-authority tag 129..133.
+    if data.len() < 165 {
+        return Some("too short for a token account");
+    }
+    if data[32..64] != inbox.to_bytes() {
+        return Some("its owner is not the inbox");
+    }
+    if data[72..76] != [0, 0, 0, 0] {
+        return Some("it has a delegate");
+    }
+    if data[108] != 1 {
+        return Some("it is not in the normal state");
+    }
+    if data[129..133] != [0, 0, 0, 0] {
+        return Some("it has a close authority");
+    }
+    None
+}
+
+/// CPI-2: run after every pump.fun or PumpSwap call the inbox signs. The inbox's
+/// signature passes into whatever the called program calls next, and the balance
+/// checks that follow would not notice a change of ownership or a spending
+/// approval. So the inbox must still be a plain System account with no data, and
+/// every token account of the inbox that was passed in must still belong to the
+/// inbox alone: no delegate, no close authority, not frozen.
+pub fn assert_inbox_unchanged<'info>(inbox: &AccountInfo<'info>, token_accounts: &[&AccountInfo<'info>]) -> Result<()> {
+    require_keys_eq!(*inbox.owner, system_program::ID, VaultError::InboxChanged);
+    require!(inbox.data_is_empty(), VaultError::InboxChanged);
+    for t in token_accounts {
+        let data = t.try_borrow_data()?;
+        if let Some(problem) = inbox_token_account_problem(inbox.key, t.owner, &data) {
+            msg!("inbox token account {}: {}", t.key, problem);
+            return err!(VaultError::InboxChanged);
+        }
+    }
+    Ok(())
+}
+
 /// System transfer out of the inbox, signed with its seeds.
 pub fn inbox_pay<'info>(
     inbox: &AccountInfo<'info>,
@@ -1151,6 +1200,76 @@ mod tests {
 
     fn info<'a>(key: &'a Pubkey, owner: &'a Pubkey, lamports: &'a mut u64, data: &'a mut [u8]) -> AccountInfo<'a> {
         AccountInfo::new(key, false, false, lamports, data, owner, false, 0)
+    }
+
+    /// A token account's bytes: owner at 32, state 1, no delegate, no close authority.
+    fn token_account_bytes(owner: &Pubkey) -> Vec<u8> {
+        let mut d = vec![0u8; 165];
+        d[32..64].copy_from_slice(&owner.to_bytes());
+        d[108] = 1;
+        d
+    }
+
+    #[test]
+    fn cpi2_a_clean_inbox_token_account_passes_and_each_change_is_named() {
+        let inbox = Pubkey::new_unique();
+        let token = anchor_spl::token::ID;
+        let token_2022 = anchor_spl::token_2022::ID;
+        let good = token_account_bytes(&inbox);
+        assert_eq!(inbox_token_account_problem(&inbox, &token, &good), None);
+        assert_eq!(inbox_token_account_problem(&inbox, &token_2022, &good), None);
+        // Token-2022 accounts with extensions are longer; the base layout is the same
+        let mut long = good.clone();
+        long.extend_from_slice(&[7u8; 40]);
+        assert_eq!(inbox_token_account_problem(&inbox, &token_2022, &long), None);
+        // an account that does not exist yet
+        assert_eq!(inbox_token_account_problem(&inbox, &system_program::ID, &[]), None);
+
+        let mut d = good.clone();
+        d[32..64].copy_from_slice(&Pubkey::new_unique().to_bytes());
+        assert_eq!(inbox_token_account_problem(&inbox, &token, &d), Some("its owner is not the inbox"));
+        let mut d = good.clone();
+        d[72] = 1;
+        assert_eq!(inbox_token_account_problem(&inbox, &token, &d), Some("it has a delegate"));
+        let mut d = good.clone();
+        d[108] = 2;
+        assert_eq!(inbox_token_account_problem(&inbox, &token, &d), Some("it is not in the normal state"));
+        let mut d = good.clone();
+        d[108] = 0;
+        assert_eq!(inbox_token_account_problem(&inbox, &token, &d), Some("it is not in the normal state"));
+        let mut d = good.clone();
+        d[129] = 1;
+        assert_eq!(inbox_token_account_problem(&inbox, &token, &d), Some("it has a close authority"));
+        assert_eq!(inbox_token_account_problem(&inbox, &token, &good[..100]), Some("too short for a token account"));
+        assert_eq!(inbox_token_account_problem(&inbox, &Pubkey::new_unique(), &good), Some("not a token account"));
+        assert_eq!(inbox_token_account_problem(&inbox, &system_program::ID, &good), Some("not a token account"));
+    }
+
+    #[test]
+    fn cpi2_the_inbox_must_still_be_a_plain_system_account() {
+        let inbox_key = Pubkey::new_unique();
+        let sys = system_program::ID;
+        let other = Pubkey::new_unique();
+        let token = anchor_spl::token::ID;
+        let (mut l1, mut l2, mut l3, mut l4) = (1u64, 1u64, 1u64, 1u64);
+        let mut none: [u8; 0] = [];
+        let mut none2: [u8; 0] = [];
+        let mut some = [0u8; 8];
+        assert!(assert_inbox_unchanged(&info(&inbox_key, &sys, &mut l1, &mut none), &[]).is_ok());
+        // handed to another program
+        assert!(assert_inbox_unchanged(&info(&inbox_key, &other, &mut l2, &mut none2), &[]).is_err());
+        // given data
+        assert!(assert_inbox_unchanged(&info(&inbox_key, &sys, &mut l3, &mut some), &[]).is_err());
+
+        let mut none3: [u8; 0] = [];
+        let inbox = info(&inbox_key, &sys, &mut l4, &mut none3);
+        let ta_key = Pubkey::new_unique();
+        let (mut tl, mut tl2) = (1u64, 1u64);
+        let mut good = token_account_bytes(&inbox_key);
+        let mut approved = token_account_bytes(&inbox_key);
+        approved[72] = 1;
+        assert!(assert_inbox_unchanged(&inbox, &[&info(&ta_key, &token, &mut tl, &mut good)]).is_ok());
+        assert!(assert_inbox_unchanged(&inbox, &[&info(&ta_key, &token, &mut tl2, &mut approved)]).is_err());
     }
 
     /// A vault with the version 2 shape of a plain SOL coin: one split, one
