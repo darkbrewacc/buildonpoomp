@@ -1246,6 +1246,25 @@ test("SR-06: the event index reads a bounded number of transactions per pass, an
   assert.deepEqual(labels(chain3), ["post_rewards_epoch"]);
 });
 
+test("SR-16 with SR-06: a stall-rule coin whose index has a backlog still gets the alert for a round this keeper did not post", async () => {
+  const conn = await cluster();
+  const { mint } = await rewardsCoin(conn, (r) => Object.assign(r, { rewardsStallSecs: 30 * 86_400, nextEpoch: bn(1), nextDevEpoch: bn(0), lastEpochPostedAt: bn(NOW) }));
+  const key = mint.toBase58();
+  const theirs = await epochAccount(mint, 0n, { root: 8 });
+  conn.put(theirs.address, theirs.acc);
+  const vault = vaultPda(PROGRAM, mint).toBase58();
+  const spam = Array.from({ length: 60 }, (_x, i) => ({ signature: `late-${String(i).padStart(2, "0")}`, slot: 100 + i, err: null, blockTime: NOW }));
+  conn.signatures.set(vault, spam);
+  for (const s of spam) conn.transactions.set(s.signature, { slot: s.slot, blockTime: NOW, meta: { logMessages: [] }, transaction: { message: { staticAccountKeys: [k()] } } });
+  const repo = new MemRepo();
+  const chain = fakeChain(conn);
+  const keeper = new Keeper(loadConfig({ ...env, MAX_INDEX_TX_PER_TICK: "25" }), chain, asRepo(repo), quiet);
+  await keeper.runTask("discover");
+  assert.equal(await keeper.runTask("rewards"), true);
+  assert.deepEqual(keeper.alerts.map((a) => [a.code, a.mint, a.asset, a.epochId]), [["foreign_round", key, 0, "0"]], "the backlog holds back the planning, not the alert");
+  assert.deepEqual([labels(chain), repo.of("createPendingEpoch").length], [[], 0]);
+});
+
 test("SR-06: a task that uses up its time budget stops, says so apart from liveness, and starts its next pass with the coins it did not reach", async () => {
   const conn = await cluster();
   const [a, b] = [k(), k()];

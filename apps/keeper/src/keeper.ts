@@ -1182,19 +1182,20 @@ export class Keeper {
       const key = c.mint.toBase58();
       // S5: on a coin with the stall rule, bring the event index up to now before anything is planned, so a
       // stall release that just landed has already emptied the accruals this round would otherwise start from.
-      if (c.vault.rewardsStallSecs > 0 && this.repo.writable) {
-        const caughtUp = await this.indexCoin(c, (await this.repo.listCoins()).find((r) => r.mint === key)?.lastIndexedSignature ?? undefined);
-        // SR-06: the inline index is bounded like every other. With a backlog left, a stall release may sit in
-        // the part not read yet, so the round waits for a pass that finds the index caught up, and never plans from stale accruals.
-        if (!caughtUp) {
-          this.log.warn("this coin's event index has a backlog; its reward round waits until the index has caught up", { mint: key });
-          return;
-        }
-      }
+      let caughtUp = true;
+      if (c.vault.rewardsStallSecs > 0 && this.repo.writable) caughtUp = await this.indexCoin(c, (await this.repo.listCoins()).find((r) => r.mint === key)?.lastIndexedSignature ?? undefined);
       const v = await this.refresh(c);
       const { waiting } = await this.reconcileEpochs(c, now);
       // after the reconcile, so a round of this keeper's own that just landed is already on record
       await this.checkForeignRounds(c);
+      // SR-06: the inline index is bounded like every other. With a backlog left, a stall release may sit in
+      // the part not read yet, so the round waits for a pass that finds the index caught up, and never plans from
+      // stale accruals. Only the planning waits: the reconcile and the SR-16 check above ran all the same, so
+      // spam on a coin's addresses cannot hold back the alert for a round somebody else posted.
+      if (!caughtUp) {
+        this.log.warn("this coin's event index has a backlog; its reward round waits until the index has caught up", { mint: key });
+        return;
+      }
       if (!this.mayPost || !this.repo.writable && !this.chain.dryRun) return;
       const delay = BigInt(this.cfg.rewardsClaimDelaySecs);
       const periods = v.loyaltyMode === 1 || v.devHasShares ? await this.repo.listSamplePeriods(key) : [];
