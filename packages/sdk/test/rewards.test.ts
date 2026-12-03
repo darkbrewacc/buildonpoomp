@@ -632,6 +632,9 @@ test("SR-04: the posted event of a round is read from the transaction that made 
   assert.equal(await fetchPostedBucketBefore(node([{ signature: "x", logs: wrap(other, posted(epoch, 5)) }]).connection, programId, epoch), null);
   // nothing to read, a node that no longer serves the transaction, a history past the limit: null, never a guess
   assert.equal(await fetchPostedBucketBefore(node([]).connection, programId, epoch), null);
+  // an event from a build before the field existed is 8 bytes shorter: the decoder would read the missing bytes as 0, the reader says null
+  const oldLayout = `Program data: ${Buffer.from(posted(epoch, 4_242).slice("Program data: ".length), "base64").subarray(0, -8).toString("base64")}`;
+  assert.equal(await fetchPostedBucketBefore(node([{ signature: "old", logs: wrap(programId, oldLayout) }]).connection, programId, epoch), null);
   assert.equal(await fetchPostedBucketBefore(node([{ signature: "gone" }]).connection, programId, epoch), null);
   const long = node([{ signature: "post", logs: wrap(programId, posted(epoch, 9)) }, ...Array.from({ length: 2_500 }, (_, i) => ({ signature: `s${i}`, logs: [] as string[] }))]);
   assert.equal(await fetchPostedBucketBefore(long.connection, programId, epoch, { maxSignatures: 2_000 }), null);

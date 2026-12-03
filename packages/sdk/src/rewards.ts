@@ -11,6 +11,7 @@
 import { hmac } from "@noble/hashes/hmac";
 import { sha256 } from "@noble/hashes/sha256";
 import { keccak_256 } from "@noble/hashes/sha3";
+import { Buffer } from "buffer";
 import { type Connection, PublicKey } from "@solana/web3.js";
 import { DEV_MIN_LEAF_DIVISOR, MAX_DEV_LEAVES, MAX_SUPPORTED_TRANSACTION_VERSION, MAX_EPOCH_BUCKET_BPS, MAX_REWARD_LEAVES, MAX_SNIPER_WINDOW_SLOTS, SAMPLES_PER_PERIOD } from "./constants.js";
 import { computeEarlyWeights, type CountedBuys } from "./early.js";
@@ -397,6 +398,9 @@ function earlyBlockProblems(e: EpochFileEarly, newestSampleSlot: bigint | null):
  * is a build from before the event carried the field, or more than 200 older transactions name the address (an
  * epoch address can be worked out, and named, before its round exists). Null means "not checked", never "fine".
  */
+/** Bytes of a logged `RewardsEpochPosted` that carries `bucket_before`: the 8 byte tag, then 32+32+8+32+8+4+8+8+8+32+1+1 and the field's own 8. */
+const POSTED_EVENT_BYTES_WITH_BUCKET = 190;
+
 export async function fetchPostedBucketBefore(
   connection: Pick<Connection, "getSignaturesForAddress" | "getTransaction">,
   programId: PublicKey,
@@ -420,7 +424,14 @@ export async function fetchPostedBucketBefore(
     if (!tx || !tx.meta || tx.meta.err) continue;
     for (const e of parseVaultEvents(programId, tx.meta.logMessages ?? [])) {
       if (e.name !== "RewardsEpochPosted" || !(e.data.epoch instanceof PublicKey) || !e.data.epoch.equals(epoch)) continue;
-      return typeof e.data.bucketBefore === "bigint" ? e.data.bucketBefore : null;
+      // An event from a build before the field existed is 8 bytes shorter, and the decoder reads the missing
+      // bytes as 0. So the field counts only when the event as logged is long enough to hold it.
+      const whole = (tx.meta.logMessages ?? []).some((line) => {
+        if (!line.startsWith("Program data: ")) return false;
+        const raw = Buffer.from(line.slice("Program data: ".length), "base64");
+        return raw.length >= POSTED_EVENT_BYTES_WITH_BUCKET && raw.subarray(40, 72).equals(epoch.toBuffer());
+      });
+      return whole && typeof e.data.bucketBefore === "bigint" ? e.data.bucketBefore : null;
     }
   }
   return null;
