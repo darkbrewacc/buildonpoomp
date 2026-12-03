@@ -79,6 +79,13 @@ async function main(): Promise<void> {
     log.error("ALERT: the instance lock was lost; stopping so that two keepers never run with the same keys", { why });
     void shutdown("lock lost");
   };
+  // a loss that came while the handler above was not in place yet (the start-up reads between taking the lock and
+  // here) was only recorded: act on it now, before the loop starts
+  const early = lock?.lostWhy();
+  if (early) {
+    onLockLost(early);
+    return;
+  }
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
   process.on("SIGINT", () => void shutdown("SIGINT"));
   process.on("unhandledRejection", (e) => log.error("unhandled rejection", { error: errorMessage(e) }));

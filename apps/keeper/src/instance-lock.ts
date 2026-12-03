@@ -16,7 +16,10 @@ import pg from "pg";
 import { advisoryLockKeys } from "./guards.js";
 
 export interface InstanceLock {
+  /** Gives the lock back. Always returns, also on a connection that no longer answers. */
   release(): Promise<void>;
+  /** Why the lock was lost, or null while it is held. For a caller whose own handler was not in place yet when the loss came. */
+  lostWhy(): string | null;
 }
 
 export interface LockClient {
@@ -32,13 +35,13 @@ export interface LockClient {
  * while the keeper runs: the lock is gone with it, another copy may start,
  * and this one must stop.
  */
-export async function takeInstanceLock(client: LockClient, lockName: string, onLost: (why: string) => void, opts: { probeMs?: number } = {}): Promise<InstanceLock | null> {
+export async function takeInstanceLock(client: LockClient, lockName: string, onLost: (why: string) => void, opts: { probeMs?: number; releaseMs?: number } = {}): Promise<InstanceLock | null> {
   const [a, b] = advisoryLockKeys(lockName);
   let released = false;
-  let lost = false;
+  let lost: string | null = null;
   const lose = (why: string) => {
-    if (released || lost) return;
-    lost = true;
+    if (released || lost !== null) return;
+    lost = why;
     onLost(why);
   };
   await client.connect();
@@ -67,9 +70,18 @@ export async function takeInstanceLock(client: LockClient, lockName: string, onL
       if (released) return;
       released = true;
       clearInterval(probe);
-      await client.query("SELECT pg_advisory_unlock($1, $2)", [a, b]).catch(() => {});
-      await client.end().catch(() => {});
+      // On a connection that stopped answering, the unlock would queue behind the unanswered probe and never
+      // return, and the keeper's shutdown would never reach its exit. So the goodbye has a time limit; the
+      // database frees a session lock by itself when the session goes.
+      const goodbye = (async () => {
+        if (lost === null) await client.query("SELECT pg_advisory_unlock($1, $2)", [a, b]).catch(() => {});
+        await client.end().catch(() => {});
+      })();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([goodbye, new Promise<void>((r) => { timer = setTimeout(r, opts.releaseMs ?? 5_000); })]);
+      clearTimeout(timer);
     },
+    lostWhy: () => lost,
   };
 }
 

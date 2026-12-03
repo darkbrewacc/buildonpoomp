@@ -141,15 +141,22 @@ test("KF9: a lock connection that stops answering without an error is a lost loc
   const name = instanceLockName(DEVNET, Keypair.generate().publicKey, keeper.publicKey, rewards.publicKey);
   const session = fakeSession(server, "silent");
   const lost: string[] = [];
-  const lock = await takeInstanceLock(session.client, name, (why) => lost.push(why), { probeMs: 10 });
+  const lock = await takeInstanceLock(session.client, name, (why) => lost.push(why), { probeMs: 10, releaseMs: 50 });
   assert.ok(lock);
+  assert.equal(lock.lostWhy(), null);
   // from now on the connection swallows every question: no answer, no error, no event
   const realQuery = session.client.query.bind(session.client);
   session.client.query = () => new Promise(() => {});
   await new Promise((r) => setTimeout(r, 80));
   assert.deepEqual(lost, ["the lock's database connection did not answer in time"]);
-  session.client.query = realQuery;
+  // review 16: the reason stays readable for a caller whose handler was not in place when the loss came
+  assert.equal(lock.lostWhy(), "the lock's database connection did not answer in time");
+  // review 15: the connection is STILL silent, and release() returns all the same, so the shutdown reaches its exit
+  session.client.end = () => new Promise(() => {});
+  const t0 = Date.now();
   await lock.release();
+  assert.ok(Date.now() - t0 < 1_000, "release() gave up on a connection that does not answer");
+  void realQuery;
 });
 
 test("KF9, SQL: two real sessions cannot hold the same instance lock", { skip: process.env.TEST_DATABASE_URL ? false : "TEST_DATABASE_URL not set (run under scripts/with-test-db.sh)" }, async () => {
