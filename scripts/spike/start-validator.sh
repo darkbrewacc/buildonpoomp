@@ -66,8 +66,13 @@ fi
 mkdir -p "$LEDGER"
 # pid file lives NEXT TO the ledger: --reset wipes the ledger directory
 echo $$ > "$LEDGER.pid"
+# SPIKE_KEEP_LEDGER=1 starts on the ledger that is already there instead of a fresh one (the account and
+# program arguments are then ignored by the validator). scripts/test-prod-timetravel.sh uses it to stop the
+# validator and start it again further along, with --warp-slot in SPIKE_VALIDATOR_EXTRA.
+RESET=(--reset)
+[ -n "${SPIKE_KEEP_LEDGER:-}" ] && RESET=()
 exec solana-test-validator \
-  --reset \
+  ${RESET[@]+"${RESET[@]}"} \
   --quiet \
   --ledger "$LEDGER" \
   --rpc-port "$RPC_PORT" \

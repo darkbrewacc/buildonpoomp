@@ -194,6 +194,19 @@ export async function airdrop(conn: Connection, to: PublicKey, sol: number) {
   await conn.confirmTransaction({ signature: sig, ...bh }, "confirmed");
 }
 
+/**
+ * A7: with MEASURE_TX_ACCOUNTS=<file>, every confirmed transaction these helpers send adds one line to that file:
+ * how many accounts it loaded (static keys plus lookup-table keys), its size in bytes, the compute units it used and
+ * the instructions it ran. scripts/test-vault-mainnet-features.sh reads the file and prints the largest against
+ * mainnet's limit of 64 accounts per transaction. Off unless the variable is set.
+ */
+const MEASURE_FILE = process.env.MEASURE_TX_ACCOUNTS;
+function measure(accounts: number, bytes: number, cu: number | undefined, logs: string[]) {
+  if (!MEASURE_FILE) return;
+  const names = logs.filter((l) => l.startsWith("Program log: Instruction: ")).map((l) => l.slice(26));
+  fs.appendFileSync(MEASURE_FILE, JSON.stringify({ accounts, bytes, cu: cu ?? null, instructions: names }) + "\n");
+}
+
 /** Sends a legacy transaction and never throws: a failure is returned with its logs. */
 export async function send(
   conn: Connection,
@@ -207,6 +220,7 @@ export async function send(
   try {
     const signature = await sendAndConfirmTransaction(conn, tx, signers, { commitment: "confirmed" });
     const t = await conn.getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+    if (MEASURE_FILE) measure(tx.compileMessage().accountKeys.length, tx.serialize().length, t?.meta?.computeUnitsConsumed ?? undefined, t?.meta?.logMessages ?? []);
     return {
       ok: true,
       signature,
@@ -314,6 +328,10 @@ export async function sendV0WithLookupTable(
     const t = await conn.getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
     if (conf.value.err) {
       return { ok: false, error: JSON.stringify(conf.value.err), logs: t?.meta?.logMessages ?? [], txBytes };
+    }
+    if (MEASURE_FILE) {
+      const lookups = msg.addressTableLookups.reduce((n, l) => n + l.writableIndexes.length + l.readonlyIndexes.length, 0);
+      measure(msg.staticAccountKeys.length + lookups, txBytes, t?.meta?.computeUnitsConsumed ?? undefined, t?.meta?.logMessages ?? []);
     }
     return {
       ok: true,

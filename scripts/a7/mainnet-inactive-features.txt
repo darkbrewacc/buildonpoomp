@@ -1,0 +1,28 @@
+# Feature gates that solana-cli 2.1.0 knows and that were NOT active on mainnet-beta on 2026-12-03
+# (read with: solana feature status --url https://api.mainnet-beta.solana.com --display-all --output json; read-only).
+# scripts/test-vault-mainnet-features.sh starts the local validator with each of them deactivated.
+# Refresh this list before relying on it: features activate over time, and gates newer than the CLI are not listed.
+5TuppMutoyzhUSfuYdhgzD47F92GL1g89KpCZQKqedxP
+7mScTYkJXsbdrcwTQRs7oeCSXoJm4WjzBsRyf8bCU3Np
+8aXvSuopd1PUj7UhehfXJRg6619RHp8ZvwTyyJHdUYsj
+8oBxsYqnCvUTGzgEpxPcnVf7MLbWWPYddE33PftFeBBd
+9LZdXeKGeBV6hRLdxS1rHbHoEUsKqesCC2ZAPTPKJAbK
+9bn2vTJUsUcnpiZWbu2woSKtTGW3ErZC9ERv88SDqQjK
+9onWzzvCzNC2jfhxxeqRgs5q7nFAAKpCUvkj6T6GJK9i
+BZ5g4hRbu5hLQQBdPyo2z9icGyJ8Khiyj3QS6dhWijTb
+BZn14Liea52wtBwrXUxTv6vojuTTmfc7XGEDTXrvMD7b
+DT4n6ABDqs6w4bnfwrXT9rsprcPf6cdDga1egctaPkLC
+EBq48m8irRKuE7ZnMTLvLg2UuGSqhe8s8oMqnmja1fJw
+EaQpmC6GtRssaZ3PCUM5YksGqUdMLeZ46BQXYtHYakDS
+EenyoWx9UMXYKpR8mW5Jmfmy2fRjzUtM7NduYMY8bx33
+G6ANXD6ptCSyNd9znZm7j4dEczAJCfx7Cy43oBx3rKHJ
+Gz1aLrbeQ4Q6PTSafCZcGWZXz91yVRi7ASFzFEr1U4sa
+HTW2pSyErTj4BV6KBM9NZ9VBUJVxt7sacNWcf76wtzb3
+RfEcA95xnhuwooVAhUUksEJLZBF7xKCLuqrJoqk4Zph
+TestFeature11111111111111111111111111111111
+TestFeature21111111111111111111111111111111
+chaie9S2zVfuxJKNRGkyTDokLwWxx6kD2ZLsqQHaDD8
+depVvnQ2UysGrhwdiwU42tCadZL8GcBb1i2GYhMopQv
+zk1snxsc6Fh3wsGNbbHAJNHiJoYgF29mMnTSusGx5EJ
+zkNLP7EQALfC1TYeB3biDU7akDckj8iPkvh9y2Mt2K3
+zkiTNuzBKxrCLMKehzuQeKZyLtX2yvFcEKMML8nExU8
