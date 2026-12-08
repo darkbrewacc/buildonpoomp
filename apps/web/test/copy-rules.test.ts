@@ -231,6 +231,8 @@ const NEW_COMPONENTS = [
   "components/coin-dialog/FinePrint.tsx", "components/coin-dialog/CheckChain.tsx", "components/coin-dialog/Poke.tsx", "components/coin-dialog/Holders.tsx",
   "components/coin-dialog/TrialActions.tsx", "components/coin-dialog/HeldShareClaim.tsx", "components/coin-dialog/DevRelease.tsx", "components/coin-dialog/TabJump.tsx",
   "components/panels/home/FeatureDemo.tsx",
+  "components/scan/ScanList.tsx", "components/scan/ScanCoin.tsx", "components/scan/ScanParts.tsx", "components/scan/ScanLinks.tsx", "components/scan/ScanPulse.tsx",
+  "app/(site)/scan/page.tsx", "app/(site)/scan/[mint]/page.tsx",
 ];
 /** Attributes whose text a visitor reads or hears. */
 const SPOKEN = new Set(["aria-label", "aria-description", "title", "alt", "placeholder", "label", "lede", "hint", "summary"]);

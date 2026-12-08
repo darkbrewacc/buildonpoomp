@@ -1,0 +1,204 @@
+// The coin scanner's reads (docs/SCANNER.md section 3): the list of coins and one coin's facts, from the keeper's
+// PostgreSQL (packages/db migration 0006). Server only. Only the scan_* tables and wallet_labels are read, never the
+// vault keeper's own tables, and a page view makes no chain read: everything here is a row the scanner stored.
+// Cached like lib/coin-holders.ts ("use cache"), under the tag "scan" so the open views can ask for a true read
+// (components/scan/actions.ts). A read that fails answers "down" and the page prints no figure: never a guess.
+import "server-only";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { cacheLife, cacheTag } from "next/cache";
+import { isAddress } from "./base58";
+import {
+  GROUP_CAP, LIST_CAP, PAGE_SIZE, SNIPER_FIRST_OFFSET, SNIPER_LAST_OFFSET, pageOf, parseHouseWords, shownName, shownSymbol, standOf,
+  type HouseWords, type ReadAt, type ScanCoinRead, type ScanGroup, type ScanLabel, type ScanList, type ScanListCoin, type ScanPage, type ScanWallet,
+} from "./scan";
+import { databaseConfigured, transaction, type Tx } from "./server/db";
+
+/** The tag every scanner read carries. */
+export const SCAN_TAG = "scan";
+// As lib/platform.ts: `stale` below 30 seconds would stop prerendering; a failed read is retried within seconds.
+const FRESH = { stale: 30, revalidate: 20, expire: 3600 } as const;
+const RETRY = { stale: 30, revalidate: 5, expire: 3600 } as const;
+
+// ---- the house word list --------------------------------------------------------------------------------------------
+// One list, kept in poomp's policy file. The site reads that file where it lies in the repository (the server runs
+// from apps/web) and holds no copy. When the file is not there or no longer reads, `null`: no stranger's name or
+// ticker is printed then, only shortened mints. Asked again after a minute, so a fixed deploy heals without a restart.
+const POLICY_FILE = ["..", "poomp", "src", "policy.ts"];
+let words: { at: number; value: HouseWords | null } | null = null;
+export function houseWords(): HouseWords | null {
+  const now = Date.now();
+  if (words && (words.value || now - words.at < 60_000)) return words.value;
+  let value: HouseWords | null = null;
+  try {
+    value = parseHouseWords(readFileSync(path.join(/* turbopackIgnore: true */ process.cwd(), ...POLICY_FILE), "utf8"));
+  } catch {
+    value = null;
+  }
+  if (!value) console.error("scanner: the house word list could not be read (apps/poomp/src/policy.ts). Coin names and tickers are not printed.");
+  words = { at: now, value };
+  return value;
+}
+
+// ---- one snapshot ---------------------------------------------------------------------------------------------------
+// The scanner commits a block's rows several times a second. Read as separate statements, a count and the list it
+// counts can come from either side of a commit and disagree (a list one row longer than its count, or "the first 4
+// of 5" over a list that is not cut). So everything one view prints is read in one transaction that sees one
+// snapshot and may write nothing, one statement after another on the one database session the transaction holds.
+const snapshot = <T>(work: (q: Tx) => Promise<T>): Promise<T> => transaction(async (q) => {
+  await q("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+  return work(q);
+});
+
+// ---- where the scanner stands ---------------------------------------------------------------------------------------
+type CursorRow = { slot: string; start_slot: string; updated_at: Date };
+/** How far the trades were read, out of every source's cursor, with any span no source covered (lib/scan.ts, standOf). Null: no source has stored one. */
+async function readStand(q: Tx): Promise<ReadAt | null> {
+  const rows = await q<CursorRow>("SELECT k.slot::text AS slot, k.start_slot::text AS start_slot, k.updated_at FROM scan_cursors k ORDER BY k.start_slot, k.source");
+  return standOf(rows.map((r) => ({ slot: String(r.slot), startSlot: String(r.start_slot), at: r.updated_at.toISOString() })));
+}
+
+// ---- the list -------------------------------------------------------------------------------------------------------
+type ListRow = { mint: string; name: string; symbol: string; created_slot: string; created_at: Date; complete_slot: string | null; pool: string | null; holders: number | null; holders_slot: string | null; buyers: number };
+const LIST_SELECT = `
+  SELECT c.mint, c.name, c.symbol, c.created_slot::text AS created_slot, c.created_at, c.complete_slot::text AS complete_slot, c.pool,
+         h.holders, h.slot::text AS holders_slot, (SELECT count(*) FROM scan_wallets w WHERE w.mint = c.mint AND w.buys > 0)::int AS buyers
+    FROM scan_coins c LEFT JOIN scan_holders h ON h.mint = c.mint`;
+// Fixed text chosen by name: no SQL here is built from a value.
+const FILTER_SQL = { all: "TRUE", curve: "(c.complete_slot IS NULL AND c.pool IS NULL)", completed: "(c.complete_slot IS NOT NULL OR c.pool IS NOT NULL)" } as const;
+const NEWEST_FIRST = "ORDER BY c.created_slot DESC, c.mint ASC";
+const OLDEST_FIRST = "ORDER BY c.created_slot ASC, c.mint DESC";
+// The keys of a page, as SQL. Each starts with a plain bound on the creation slot, which says nothing the rest does
+// not say: it is there for the planner. Without it the index on (created_slot, mint) is walked from the newest coin
+// and every row above the key is read and thrown away, so a page far down the list costs as much as the list is long.
+const OLDER_THAN = "c.created_slot <= $2::bigint AND (c.created_slot < $2::bigint OR (c.created_slot = $2::bigint AND c.mint > $3))";
+const NEWER_THAN = "c.created_slot >= $2::bigint AND (c.created_slot > $2::bigint OR (c.created_slot = $2::bigint AND c.mint < $3))";
+const ABOVE_KEY = "c.created_slot >= $1::bigint AND (c.created_slot > $1::bigint OR (c.created_slot = $1::bigint AND c.mint < $2))";
+const FROM_KEY = "c.created_slot <= $2::bigint AND (c.created_slot < $2::bigint OR (c.created_slot = $2::bigint AND c.mint >= $3))";
+// Ties (two wallets on the same amount, two coins in one slot) are broken by address in the database's own order of
+// text, which follows its locale. The holders list is cut by the SDK in byte order. The two can differ at a tie. Making
+// them one rule means declaring the address columns COLLATE "C" in a migration (packages/db), so the indexes follow:
+// a COLLATE in these queries alone would stop the indexes serving the ORDER BY. Not done here; the page claims no tie rule.
+
+/** One page of the list, newest coins first, paged by (creation slot, mint). No sort by any figure of a trade. */
+export async function readScanList(page: ScanPage): Promise<ScanList> {
+  "use cache";
+  cacheTag(SCAN_TAG);
+  if (!databaseConfigured()) {
+    cacheLife(RETRY);
+    return { state: "off", rows: [], newer: null, older: null, readAt: null };
+  }
+  try {
+    const where = FILTER_SQL[page.filter];
+    const limit = PAGE_SIZE + 1;
+    const { fetched, hasNewer, readAt } = await snapshot(async (q) => {
+      const fetched = page.dir === "first" ? await q<ListRow>(`${LIST_SELECT} WHERE ${where} ${NEWEST_FIRST} LIMIT $1`, [limit])
+        : page.dir === "after" ? await q<ListRow>(`${LIST_SELECT} WHERE ${where} AND ${OLDER_THAN} ${NEWEST_FIRST} LIMIT $1`, [limit, page.cursor.slot, page.cursor.mint])
+        : page.dir === "from" ? await q<ListRow>(`${LIST_SELECT} WHERE ${where} AND ${FROM_KEY} ${NEWEST_FIRST} LIMIT $1`, [limit, page.cursor.slot, page.cursor.mint])
+        : await q<ListRow>(`${LIST_SELECT} WHERE ${where} AND ${NEWER_THAN} ${OLDEST_FIRST} LIMIT $1`, [limit, page.cursor.slot, page.cursor.mint]);
+      // A pinned page reads only downwards. Whether a coin was created above its first row is one more question.
+      const [above] = page.dir === "from" && fetched.length > 0
+        ? await q<{ newer: boolean }>(`SELECT EXISTS (SELECT 1 FROM scan_coins c WHERE ${where} AND ${ABOVE_KEY}) AS newer`, [fetched[0].created_slot, fetched[0].mint])
+        : [{ newer: false }];
+      return { fetched, hasNewer: above?.newer === true, readAt: await readStand(q) };
+    });
+    const list = houseWords();
+    const coins: ScanListCoin[] = fetched.map((r) => ({
+      mint: r.mint, name: shownName(r.name, list), symbol: shownSymbol(r.symbol, list), createdSlot: String(r.created_slot), createdAt: r.created_at.toISOString(),
+      completeSlot: r.complete_slot === null ? null : String(r.complete_slot), pool: r.pool, holders: r.holders === null ? null : Number(r.holders), holdersSlot: r.holders_slot === null ? null : String(r.holders_slot), buyers: Number(r.buyers),
+    }));
+    cacheLife(FRESH);
+    return { state: "ok", ...pageOf(coins, page.dir, PAGE_SIZE, hasNewer), readAt };
+  } catch (error) {
+    console.error("scan list read failed:", error instanceof Error ? error.message : error);
+    cacheLife(RETRY);
+    return { state: "down", rows: [], newer: null, older: null, readAt: null };
+  }
+}
+
+// ---- one coin -------------------------------------------------------------------------------------------------------
+type CoinRow = { mint: string; name: string; symbol: string; creator: string; created_slot: string; created_at: Date; created_signature: string; complete_slot: string | null; pool: string | null; last_trade_slot: string | null };
+type HoldersRow = { slot: string; taken_at: Date; supply: string; holders: number; top: unknown };
+type WalletRow = { wallet: string; bought: string; sold: string; buys: number; sells: number; first_buy_offset: string | null; first_buy_signature: string | null };
+type CountsRow = { buyers: number; launch: number; snipers: number };
+type GroupRow = { signature: string; size: number; wallets: string[]; groups: number };
+type LabelRow = { address: string; display_name: string; source_url: string; source_kind: string };
+
+// Every ORDER BY here names its column through the table's alias. A bare name would be read as the output column of
+// the same name, which is text (a u64 does not fit a number), and text sorts "95" above "900".
+const WALLET_SELECT = "SELECT w.wallet, w.bought::text AS bought, w.sold::text AS sold, w.buys, w.sells, w.first_buy_offset::text AS first_buy_offset, w.first_buy_signature FROM scan_wallets w";
+const toWallet = (r: WalletRow): ScanWallet => ({
+  wallet: r.wallet, bought: String(r.bought), sold: String(r.sold), buys: Number(r.buys), sells: Number(r.sells),
+  firstBuyOffset: r.first_buy_offset === null ? null : String(r.first_buy_offset), firstBuySignature: r.first_buy_signature,
+});
+
+/** One coin as the scanner stored it. `missing`: no creation row at that address. `down`: the records did not answer, or are not connected. */
+export async function readScanCoin(mint: string): Promise<ScanCoinRead> {
+  "use cache";
+  cacheTag(SCAN_TAG, `scan:${mint}`);
+  if (!isAddress(mint)) {
+    cacheLife(RETRY);
+    return { state: "missing" };
+  }
+  if (!databaseConfigured()) {
+    cacheLife(RETRY);
+    return { state: "down" };
+  }
+  try {
+    // One snapshot for the whole view: the counts, the lists they count and the read point agree with each other.
+    const read = await snapshot(async (q) => {
+      const [row] = await q<CoinRow>(
+        `SELECT mint, name, symbol, creator, created_slot::text AS created_slot, created_at, created_signature, complete_slot::text AS complete_slot, pool, last_trade_slot::text AS last_trade_slot
+           FROM scan_coins WHERE mint = $1`, [mint]);
+      if (!row) return null;
+      const [holders] = await q<HoldersRow>("SELECT slot::text AS slot, taken_at, supply::text AS supply, holders, top FROM scan_holders WHERE mint = $1", [mint]);
+      const [counts] = await q<CountsRow>(
+        `SELECT (count(*) FILTER (WHERE buys > 0))::int AS buyers, (count(*) FILTER (WHERE first_buy_offset = 0))::int AS launch,
+                (count(*) FILTER (WHERE first_buy_offset BETWEEN $2 AND $3))::int AS snipers
+           FROM scan_wallets WHERE mint = $1`, [mint, SNIPER_FIRST_OFFSET, SNIPER_LAST_OFFSET]);
+      const top = await q<WalletRow>(`${WALLET_SELECT} WHERE w.mint = $1 AND w.buys > 0 ORDER BY w.bought DESC, w.wallet LIMIT $2`, [mint, LIST_CAP]);
+      const launch = await q<WalletRow>(`${WALLET_SELECT} WHERE w.mint = $1 AND w.first_buy_offset = 0 ORDER BY w.bought DESC, w.wallet LIMIT $2`, [mint, LIST_CAP]);
+      const groups = await q<GroupRow>(
+        `SELECT w.first_buy_signature AS signature, count(*)::int AS size, (array_agg(w.wallet ORDER BY w.wallet))[1:$2] AS wallets, (count(*) OVER ())::int AS groups
+           FROM scan_wallets w WHERE w.mint = $1 AND w.first_buy_offset = 0
+          GROUP BY w.first_buy_signature HAVING count(*) >= 2 ORDER BY count(*) DESC, w.first_buy_signature LIMIT $3`, [mint, LIST_CAP, GROUP_CAP]);
+      const snipers = await q<WalletRow>(`${WALLET_SELECT} WHERE w.mint = $1 AND w.first_buy_offset BETWEEN $2 AND $3 ORDER BY w.first_buy_offset, w.wallet LIMIT $4`, [mint, SNIPER_FIRST_OFFSET, SNIPER_LAST_OFFSET, LIST_CAP]);
+      const [onFile] = await q<{ n: number }>("SELECT count(*)::int AS n FROM wallet_labels WHERE kind = 'kol' AND removed_at IS NULL");
+      const labels = await q<LabelRow>(
+        `SELECT l.address, l.display_name, l.source_url, l.source_kind
+           FROM wallet_labels l JOIN scan_wallets b ON b.wallet = l.address AND b.mint = $1 AND b.buys > 0
+          WHERE l.kind = 'kol' AND l.removed_at IS NULL ORDER BY l.display_name, l.address LIMIT $2`, [mint, LIST_CAP]);
+      return { row, holders, counts, top, launch, groups, snipers, onFile, labels, readAt: await readStand(q) };
+    });
+    if (!read) {
+      cacheLife(RETRY);
+      return { state: "missing" };
+    }
+    const { row, holders, counts, top, launch, groups, snipers, onFile, labels, readAt } = read;
+    const list = houseWords();
+    cacheLife(FRESH);
+    return {
+      state: "ok",
+      facts: {
+        coin: {
+          mint: row.mint, name: shownName(row.name, list), symbol: shownSymbol(row.symbol, list), creator: row.creator,
+          createdSlot: String(row.created_slot), createdAt: row.created_at.toISOString(), createdSignature: row.created_signature,
+          completeSlot: row.complete_slot === null ? null : String(row.complete_slot), pool: row.pool, lastTradeSlot: row.last_trade_slot === null ? null : String(row.last_trade_slot),
+        },
+        holders: holders ? { slot: String(holders.slot), takenAt: holders.taken_at.toISOString(), supply: String(holders.supply), holders: Number(holders.holders), top: holders.top } : null,
+        buyers: { total: Number(counts?.buyers ?? Number.NaN), top: top.map(toWallet) },
+        launch: {
+          total: Number(counts?.launch ?? Number.NaN), wallets: launch.map(toWallet), groupsTotal: groups.length > 0 ? Number(groups[0].groups) : 0,
+          groups: groups.map((g): ScanGroup => ({ signature: g.signature, size: Number(g.size), wallets: g.wallets })),
+        },
+        snipers: { total: Number(counts?.snipers ?? Number.NaN), wallets: snipers.map(toWallet) },
+        labels: { onFile: Number(onFile?.n ?? Number.NaN), rows: labels.map((l): ScanLabel => ({ wallet: l.address, name: l.display_name, sourceUrl: l.source_url, sourceKind: l.source_kind === "self" ? "self" : "list" })) },
+        readAt,
+      },
+    };
+  } catch (error) {
+    console.error("scan coin read failed:", error instanceof Error ? error.message : error);
+    cacheLife(RETRY);
+    return { state: "down" };
+  }
+}

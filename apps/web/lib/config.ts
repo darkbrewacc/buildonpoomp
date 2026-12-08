@@ -22,6 +22,7 @@ export type PublicEnv = {
   NEXT_PUBLIC_LOOKUP_TABLE?: string;
   NEXT_PUBLIC_LAUNCH_ENABLED?: string;
   NEXT_PUBLIC_CRANK_ENABLED?: string;
+  NEXT_PUBLIC_SCANNER_ENABLED?: string;
   NEXT_PUBLIC_MAINNET_APPROVED?: string;
   NEXT_PUBLIC_SITE_URL?: string;
 };
@@ -44,6 +45,12 @@ export type SiteConfig = {
    * so and names the command line tool instead. It never changes what any wallet may send with the SDK.
    */
   crank: boolean;
+  /**
+   * True when the coin scanner's two views (/scan and /scan/[mint], docs/SCANNER.md) exist and home links to them.
+   * Off by default: with it off both addresses are not-found pages and nothing on the site names them. The views read
+   * the keeper's database only, never the chain, so this switch needs no cluster and switches nothing else on.
+   */
+  scanner: boolean;
   /** Why chain or launch is off, for logs and tests. Never shown as a promise. */
   reason: string | null;
 };
@@ -56,7 +63,10 @@ const clean = (v: string | undefined) => (v ?? "").trim();
 /** Every rule about what the environment may switch on. Pure, so each refusal has a test. */
 export function resolveConfig(env: PublicEnv): SiteConfig {
   const siteUrl = (clean(env.NEXT_PUBLIC_SITE_URL) || "https://buildonpoomp.fun").replace(/\/+$/, "");
-  const off = (reason: string | null): SiteConfig => ({ cluster: null, rpcUrl: null, programId: null, lookupTable: null, siteUrl, chain: false, launch: false, crank: false, reason });
+  // A new feature is off until the exact word says so. It reads the database, not the chain, so it needs no cluster
+  // and a bad RPC or program id does not refuse it. Mainnet without the approval phrase does: that switches nothing on.
+  const scanner = clean(env.NEXT_PUBLIC_SCANNER_ENABLED) === "true";
+  const off = (reason: string | null, scan = scanner): SiteConfig => ({ cluster: null, rpcUrl: null, programId: null, lookupTable: null, siteUrl, chain: false, launch: false, crank: false, scanner: scan, reason });
 
   const cluster = clean(env.NEXT_PUBLIC_CLUSTER);
   if (!cluster) return off(null);
@@ -64,7 +74,7 @@ export function resolveConfig(env: PublicEnv): SiteConfig {
 
   // The owner has not approved mainnet. Without the exact phrase, a mainnet configuration switches nothing on.
   if (cluster === "mainnet-beta" && clean(env.NEXT_PUBLIC_MAINNET_APPROVED) !== MAINNET_APPROVAL_PHRASE) {
-    return off("mainnet-beta is refused: NEXT_PUBLIC_MAINNET_APPROVED is not set to the approval phrase");
+    return off("mainnet-beta is refused: NEXT_PUBLIC_MAINNET_APPROVED is not set to the approval phrase", false);
   }
 
   const rpcUrl = clean(env.NEXT_PUBLIC_RPC_URL);
@@ -88,7 +98,7 @@ export function resolveConfig(env: PublicEnv): SiteConfig {
   const launch = clean(env.NEXT_PUBLIC_LAUNCH_ENABLED) === "true";
   // A new feature is off until the exact word says so, like every other switch here.
   const crank = clean(env.NEXT_PUBLIC_CRANK_ENABLED) === "true";
-  return { cluster: cluster as Cluster, rpcUrl, programId, lookupTable: lookupTable || null, siteUrl, chain: true, launch, crank, reason: launch ? null : "NEXT_PUBLIC_LAUNCH_ENABLED is not \"true\"" };
+  return { cluster: cluster as Cluster, rpcUrl, programId, lookupTable: lookupTable || null, siteUrl, chain: true, launch, crank, scanner, reason: launch ? null : "NEXT_PUBLIC_LAUNCH_ENABLED is not \"true\"" };
 }
 
 // Each name is written out in full: Next.js replaces these exact expressions at build time.
@@ -99,6 +109,7 @@ export const CONFIG: SiteConfig = resolveConfig({
   NEXT_PUBLIC_LOOKUP_TABLE: process.env.NEXT_PUBLIC_LOOKUP_TABLE,
   NEXT_PUBLIC_LAUNCH_ENABLED: process.env.NEXT_PUBLIC_LAUNCH_ENABLED,
   NEXT_PUBLIC_CRANK_ENABLED: process.env.NEXT_PUBLIC_CRANK_ENABLED,
+  NEXT_PUBLIC_SCANNER_ENABLED: process.env.NEXT_PUBLIC_SCANNER_ENABLED,
   NEXT_PUBLIC_MAINNET_APPROVED: process.env.NEXT_PUBLIC_MAINNET_APPROVED,
   NEXT_PUBLIC_SITE_URL: process.env.NEXT_PUBLIC_SITE_URL,
 });

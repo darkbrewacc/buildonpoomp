@@ -9,6 +9,8 @@ import { SplitBar } from "@/components/ui/SplitBar";
 import { Sticker } from "@/components/ui/Tag";
 import { rememberOrigin } from "@/components/ui/dialog-origin";
 import { ChevronLeftIcon, ChevronRightIcon, SearchIcon } from "@/components/ui/icons";
+import { CONFIG } from "@/lib/config";
+import { scanHomeLink } from "@/lib/scan-link";
 import type { CardCoin } from "./card";
 import { CoinPicture } from "./CoinPicture";
 import { useBoardPulse } from "./useBoardPulse";
@@ -232,6 +234,8 @@ export function CoinGrid({ coins, example, state, live = true, className }: Coin
   const dotsFit = !!fit && pages <= Math.floor((fit.width - 2 * TARGET - 32) / TARGET);
   const headId = `${uid}-coins`;
   const count = `${coins.length.toLocaleString("en-US")} launched`;
+  // The one link to the coin scanner's list, and only while its switch is on (lib/config.ts): off, nothing names it.
+  const scan = scanHomeLink(CONFIG.scanner);
 
   return (
     <section ref={root} className={className ? `${s.showcase} ${className}` : s.showcase} aria-labelledby={headId} data-multi={multi ? "" : undefined} data-state={state}>
@@ -245,6 +249,7 @@ export function CoinGrid({ coins, example, state, live = true, className }: Coin
           ) : (
             <p className={s.count}>{count}</p>
           )}
+          {scan ? <p className={s.line}><Link href={scan.href} scroll={false} prefetch={false} className={s.lineLink} data-scan-link="" onClick={(event: MouseEvent<HTMLAnchorElement>) => rememberOrigin(event.currentTarget)}>{scan.label}</Link></p> : null}
         </div>
         {multi ? (
           <div className={s.tools}>

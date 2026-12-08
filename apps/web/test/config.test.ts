@@ -37,6 +37,26 @@ test("the crank buttons stay off unless NEXT_PUBLIC_CRANK_ENABLED is exactly tru
   assert.deepEqual([resolveConfig({ ...local, NEXT_PUBLIC_CRANK_ENABLED: "true", NEXT_PUBLIC_LAUNCH_ENABLED: "false" }).launch, resolveConfig({ ...local }).crank], [false, false]);
 });
 
+// The coin scanner's views read the keeper's database and never the chain, so the switch needs no cluster. It is off
+// until the exact word says otherwise, and a mainnet configuration without the approval phrase still switches nothing on.
+test("the scanner views stay off unless NEXT_PUBLIC_SCANNER_ENABLED is exactly true; mainnet without approval refuses them", () => {
+  assert.equal(resolveConfig({}).scanner, false);
+  for (const v of [undefined, "", "1", "TRUE", "yes", "false", "True", "true!"]) {
+    assert.equal(resolveConfig({ NEXT_PUBLIC_SCANNER_ENABLED: v }).scanner, false, String(v));
+    assert.equal(resolveConfig({ ...local, NEXT_PUBLIC_SCANNER_ENABLED: v }).scanner, false, String(v));
+  }
+  assert.equal(resolveConfig({ NEXT_PUBLIC_SCANNER_ENABLED: "true" }).scanner, true);
+  assert.equal(resolveConfig({ NEXT_PUBLIC_SCANNER_ENABLED: " true " }).scanner, true);
+  assert.equal(resolveConfig({ ...local, NEXT_PUBLIC_SCANNER_ENABLED: "true" }).scanner, true);
+  // a devnet build whose RPC is refused is still that network's preview, and the database views do not need the RPC
+  assert.deepEqual((({ chain, scanner }) => [chain, scanner])(resolveConfig({ NEXT_PUBLIC_CLUSTER: "devnet", NEXT_PUBLIC_RPC_URL: "nope", NEXT_PUBLIC_SCANNER_ENABLED: "true" })), [false, true]);
+  const mainnet = { NEXT_PUBLIC_CLUSTER: "mainnet-beta", NEXT_PUBLIC_RPC_URL: "https://api.mainnet-beta.solana.com", NEXT_PUBLIC_BOP_VAULT_PROGRAM_ID: PROGRAM, NEXT_PUBLIC_SCANNER_ENABLED: "true" };
+  assert.equal(resolveConfig(mainnet).scanner, false);
+  assert.equal(resolveConfig({ ...mainnet, NEXT_PUBLIC_MAINNET_APPROVED: MAINNET_APPROVAL_PHRASE }).scanner, true);
+  // its own switch: it turns on nothing that signs
+  assert.deepEqual((({ chain, launch, crank }) => [chain, launch, crank])(resolveConfig({ NEXT_PUBLIC_SCANNER_ENABLED: "true" })), [false, false, false]);
+});
+
 test("mainnet-beta is refused without the approval phrase, whatever else is set", () => {
   const main = { ...local, NEXT_PUBLIC_CLUSTER: "mainnet-beta", NEXT_PUBLIC_RPC_URL: "https://api.mainnet-beta.solana.com" };
   for (const v of [undefined, "", "true", "1", "yes", "approved"]) {

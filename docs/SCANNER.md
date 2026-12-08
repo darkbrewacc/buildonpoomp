@@ -16,6 +16,7 @@ The scanner prints **facts with their measuring rule and the slot they were read
 - "Bundled", "sniper" and "KOL" are the owner's words. Each one is printed only next to its rule (section 4), never beside a judgement.
 - A label is printed only with its public source. With no label rows the site prints a marked slot, never a made-up name.
 - No figure is invented: a figure that was not measured prints "Not measured yet."
+- A coin's name and ticker are its creator's words, not the site's. They print only under a label that says so ("Name its creator gave it" and "Ticker its creator gave it" in a coin's facts, "Coin, as its creator named it" over the list's column), never as a heading, a first sentence or a page title. A coin's view is headed "Coin" and its shortened mint, and so are its title and share card. A name or ticker that fails the house word list, mixes alphabets, uses look-alike letters or holds a link prints as the shortened mint.
 
 ## 3. Data
 
@@ -64,6 +65,11 @@ Retention: `scan_trades` rows older than `SCANNER_TRADE_DAYS` are pruned; the to
 ## 6. What "real time" means here
 
 Each figure carries the slot it was read at. Trader figures lag the chain by the source's delay plus one tick. Holders are a snapshot, minutes old on a busy coin. The site says the slot and time beside every figure rather than the words "real time".
+
+Two things follow on the site (`apps/web/lib/scan.ts`, `lib/scan-read.ts`):
+
+- **The pin (`from`).** The list is paged by a key of creation slot and mint: `after` (older than the key), `before` (newer than it) and `from` (the coin of the key and older). An open list on the newest page moves its address, once, about 1.5 seconds after it opens, to `/scan?from=<creation slot>.<mint>` of its first row, in place of the history entry it has. From then on a refresh reads "this coin and older", so no row moves under the pointer when a coin is created; the pager's "newer coins" link becomes available instead. A page turned back to the newest end that comes back short is read as its `from` page at once.
+- **The gap line.** With more than one source, the furthest slot read can hide a span no source covered (one stopped, the next started later). The read point is printed from every row of `scan_cursors`, and such a span is said in the same line: "No source read slots A to B: coins created then are not listed, and trades made then are in no figure." A cursor that does not read gives no read point at all.
 
 ## 7. Waiting on the owner
 

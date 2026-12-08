@@ -50,12 +50,12 @@ export function RouteDialog({ closeHref = "/", ...rest }: RouteDialogProps) {
         return;
       }
       if (from.internal && window.history.length > 1) router.back();
-      else {
-        router.push(closeHref, { scroll: false });
-        // Closing gives focus back to what had it before the dialog opened, which on a direct visit is nothing: the
-        // title of the panel on screen takes it, as after a panel switch.
-        if (document.activeElement === document.body) go(current);
-      }
+      else router.push(closeHref, { scroll: false });
+      // Closing gives focus back to what had it before the dialog opened. On a direct visit that is nothing, and so
+      // it is when the link that opened it has gone since (a dialog opened from another route dialog, which is
+      // mounted fresh when its route shows again): the title of the panel on screen takes it, as after a panel
+      // switch, so focus never rests on the page's body.
+      if (document.activeElement === document.body) go(current);
     }, ms);
   };
   return <Dialog {...rest} openOnMount origin={from.origin} onClose={onClose} />;
