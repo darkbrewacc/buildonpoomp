@@ -1,21 +1,27 @@
-// Holder snapshot: every Token-2022 account of the coin, read in one call.
+// Holder snapshot: every token account of the coin, read in one call. Token-2022
+// unless the caller names the classic Token program (the coin scanner does, for
+// a pump.fun coin whose mint lives there).
 import { type Connection, PublicKey, SystemProgram } from "@solana/web3.js";
-import { TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
+import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { BURN_ADDRESSES, DEFAULT_EXCLUDED_OWNERS, bondingCurvePda, canonicalPoolPda, devLockPda, inboxPda, pumpPoolAuthorityPda, tokenAta, vaultPda, type CoinMarket } from "@bop/sdk";
 import type { OwnerExclusionReason } from "@bop/sdk";
 import type { ExclusionSet, TokenAccountRow } from "./rewards-plan.js";
 
 /**
  * Owner (offset 32) and amount (offset 64) of every token account of `mint`, plus the slot they were read at.
+ * `tokenProgram` is the program the mint lives in: Token-2022 when it is left out, as every vault coin is.
  * SR-12: with `minContextSlot` the node is told the earliest slot it may answer from, and an answer from below it
  * is refused here as well: behind a load balancer the node that serves this call can lag the one that named the slot.
  */
-export async function fetchTokenAccounts(connection: Connection, mint: PublicKey, minContextSlot?: number): Promise<{ rows: TokenAccountRow[]; slot: number }> {
-  const r = await connection.getProgramAccounts(TOKEN_2022_PROGRAM_ID, {
+export async function fetchTokenAccounts(connection: Connection, mint: PublicKey, minContextSlot?: number, tokenProgram: PublicKey = TOKEN_2022_PROGRAM_ID): Promise<{ rows: TokenAccountRow[]; slot: number }> {
+  // A classic token account is always 165 bytes, and saying so is what lets a node answer from its index by mint.
+  // A Token-2022 account carries extensions and has no one size, so that call is the one it always was.
+  const filters = [{ memcmp: { offset: 0, bytes: mint.toBase58() } }, ...(tokenProgram.equals(TOKEN_PROGRAM_ID) ? [{ dataSize: 165 }] : [])];
+  const r = await connection.getProgramAccounts(tokenProgram, {
     commitment: "confirmed",
     withContext: true,
     ...(minContextSlot !== undefined ? { minContextSlot } : {}),
-    filters: [{ memcmp: { offset: 0, bytes: mint.toBase58() } }],
+    filters,
     dataSlice: { offset: 32, length: 40 },
   });
   const rows: TokenAccountRow[] = [];

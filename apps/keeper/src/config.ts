@@ -99,6 +99,56 @@ export interface Config {
   earlyLimits: { maxCoinsPerTick: number; maxSignatures: number };
   /** `holders`: coins measured per tick, and the age (seconds) past which figures are measured again without a trade. */
   holdersLimits: { maxCoinsPerTick: number; maxAgeSecs: number };
+  // ---- the coin scanner (docs/SCANNER.md) ----
+  /** Off unless `SCANNER_ENABLED=true`, and off when one of its settings is wrong (`scannerConfigError`). */
+  scanner: ScannerConfig;
+  /**
+   * `SCANNER_RPC_URL`: a node of its own for the scanner inside the keeper, so
+   * that its block reads do not use up the rate limit the cranks need. Null:
+   * `RPC_URL`. Never logged whole (the path or query may carry an API key).
+   */
+  scannerRpcUrl: string | null;
+  /**
+   * Why the scanner is off although it was configured: a `SCANNER_*` value
+   * that is out of range or misspelt. The keeper starts and runs its own tasks
+   * all the same; it says this in the log. Null when the settings are right.
+   */
+  scannerConfigError: string | null;
+}
+
+/**
+ * The coin scanner's settings (docs/SCANNER.md section 5). It reads pump.fun's
+ * own programs and writes the `scan_*` tables. There is no key in here: the
+ * scanner signs nothing and sends nothing.
+ */
+export interface ScannerConfig {
+  /** `SCANNER_ENABLED`. False by default: nothing of the scanner runs, reads or writes. */
+  enabled: boolean;
+  /** `SCANNER_COMMITMENT`: the level blocks are read at. `confirmed` as the keeper's other readers, or `finalized`. */
+  commitment: "confirmed" | "finalized";
+  /** Seconds between two passes of each scanner task. */
+  intervals: { scan: number; scanHolders: number; scanPrune: number };
+  /** `SCANNER_MAX_BLOCKS_PER_TICK`: most blocks one `scan` pass reads; the rest waits for the next pass. */
+  maxBlocksPerTick: number;
+  /** `SCANNER_BLOCK_CONCURRENCY`: blocks asked for at once. They are still stored one by one, in chain order. */
+  blockConcurrency: number;
+  /** `TASK_BUDGET_SECS`, the keeper's own: longest one pass of one scanner task may run. */
+  budgetSecs: number;
+  /** `SCANNER_HOLDERS_MAX_COINS_PER_TICK`: holders snapshots taken per `scanHolders` pass. */
+  holdersMaxCoinsPerTick: number;
+  /** `SCANNER_TRADE_DAYS`: `scan_trades` rows older than this many days are deleted. The totals in `scan_wallets` stay. */
+  tradeDays: number;
+  /** `SCANNER_PRUNE_BATCH`: most rows one `scanPrune` pass deletes. */
+  pruneBatch: number;
+}
+
+/** What the scanner needs when it runs as a service of its own (`src/scanner/main.ts`): a node and the database. No key. */
+export interface ScannerServiceConfig extends DbConfig {
+  /** `SCANNER_RPC_URL` when it is set, `RPC_URL` otherwise. */
+  rpcUrl: string;
+  port: number;
+  logLevel: Level;
+  scanner: ScannerConfig;
 }
 
 /**
@@ -182,15 +232,81 @@ function fixedProgram(env: Env, name: string, compiled: PublicKey) {
   }
 }
 
-export function loadConfig(env: Env = process.env): Config {
-  const dryRun = bool(env, "DRY_RUN", false);
-  const rpcUrl = need(env, "RPC_URL");
+function rpcUrlOf(env: Env, name = "RPC_URL"): string {
+  const rpcUrl = need(env, name);
   try {
     const u = new URL(rpcUrl);
     if (!["http:", "https:"].includes(u.protocol)) throw new Error();
   } catch {
-    throw new Error("RPC_URL must be an http(s) URL");
+    // the value is not repeated: it may carry an API key
+    throw new Error(`${name} must be an http(s) URL`);
   }
+  return rpcUrl;
+}
+/** `SCANNER_RPC_URL`, or null when it is not set. */
+const scannerRpcUrlOf = (env: Env): string | null => (env.SCANNER_RPC_URL?.trim() ? rpcUrlOf(env, "SCANNER_RPC_URL") : null);
+function logLevelOf(env: Env): Level {
+  const level = (env.LOG_LEVEL?.trim().toLowerCase() || "info") as Level;
+  if (!["debug", "info", "warn", "error"].includes(level)) throw new Error("LOG_LEVEL must be debug, info, warn or error");
+  return level;
+}
+
+/**
+ * The coin scanner's settings. Every one is optional and is validated whether
+ * or not the scanner is on, so a typing mistake is found before the day it is
+ * switched on. This throws; the scanner's own service lets it (it has nothing
+ * else to run), and the keeper's `loadConfig` turns it into a scanner that is
+ * off (`keeperScannerConfig`).
+ */
+export function loadScannerConfig(env: Env = process.env): ScannerConfig {
+  const commitment = env.SCANNER_COMMITMENT?.trim().toLowerCase() || "confirmed";
+  if (commitment !== "confirmed" && commitment !== "finalized") throw new Error(`SCANNER_COMMITMENT must be confirmed or finalized, got "${commitment}"`);
+  return {
+    enabled: bool(env, "SCANNER_ENABLED", false),
+    commitment,
+    intervals: {
+      scan: int(env, "SCANNER_INTERVAL_SECS", 2, 1, 86_400),
+      scanHolders: int(env, "SCANNER_HOLDERS_INTERVAL_SECS", 30, 1, 86_400),
+      scanPrune: int(env, "SCANNER_PRUNE_INTERVAL_SECS", 60, 1, 86_400),
+    },
+    maxBlocksPerTick: int(env, "SCANNER_MAX_BLOCKS_PER_TICK", 60, 1, 10_000),
+    blockConcurrency: int(env, "SCANNER_BLOCK_CONCURRENCY", 4, 1, 32),
+    budgetSecs: int(env, "TASK_BUDGET_SECS", 120, 1, 86_400),
+    holdersMaxCoinsPerTick: int(env, "SCANNER_HOLDERS_MAX_COINS_PER_TICK", 5, 1, 1000),
+    tradeDays: int(env, "SCANNER_TRADE_DAYS", 7, 1, 3650),
+    pruneBatch: int(env, "SCANNER_PRUNE_BATCH", 20_000, 1, 1_000_000),
+  };
+}
+
+/**
+ * The scanner as a service of its own: `RPC_URL`, `DATABASE_URL` and the
+ * `SCANNER_*` settings. It reads no keypair and asks for none, and the vault
+ * program's id is not needed: the scanner never looks at a vault.
+ */
+export function loadScannerServiceConfig(env: Env = process.env): ScannerServiceConfig {
+  fixedProgram(env, "PUMP_PROGRAM_ID", PUMP_PROGRAM_ID);
+  fixedProgram(env, "PUMP_AMM_PROGRAM_ID", PUMP_AMM_PROGRAM_ID);
+  return { ...loadDbConfig(env), rpcUrl: scannerRpcUrlOf(env) ?? rpcUrlOf(env), port: int(env, "PORT", 8080, 0, 65535), logLevel: logLevelOf(env), scanner: loadScannerConfig(env) };
+}
+
+/**
+ * The scanner's settings as the keeper takes them. A wrong `SCANNER_*` value
+ * must never keep the keeper from starting: reward rounds and stall releases
+ * would stop for a typing mistake in a part that is off by default. The
+ * scanner is switched off instead, with its defaults, and the reason is kept
+ * for the log.
+ */
+function keeperScannerConfig(env: Env): Pick<Config, "scanner" | "scannerRpcUrl" | "scannerConfigError"> {
+  try {
+    return { scanner: loadScannerConfig(env), scannerRpcUrl: scannerRpcUrlOf(env), scannerConfigError: null };
+  } catch (e) {
+    return { scanner: { ...loadScannerConfig({}), enabled: false }, scannerRpcUrl: null, scannerConfigError: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+export function loadConfig(env: Env = process.env): Config {
+  const dryRun = bool(env, "DRY_RUN", false);
+  const rpcUrl = rpcUrlOf(env);
   const databaseUrl = env.DATABASE_URL?.trim() || null;
   if (!databaseUrl && !dryRun) throw new Error("DATABASE_URL is required (it may be left out only with DRY_RUN=true)");
   fixedProgram(env, "PUMP_PROGRAM_ID", PUMP_PROGRAM_ID);
@@ -198,8 +314,7 @@ export function loadConfig(env: Env = process.env): Config {
   fixedProgram(env, "PUMP_FEE_PROGRAM_ID", PUMP_FEE_PROGRAM_ID);
   const keeper = parseKeypair(need(env, "KEEPER_KEYPAIR"), "KEEPER_KEYPAIR");
   const rewardsKey = env.REWARDS_KEYPAIR?.trim() ? parseKeypair(env.REWARDS_KEYPAIR, "REWARDS_KEYPAIR") : keeper;
-  const level = (env.LOG_LEVEL?.trim().toLowerCase() || "info") as Level;
-  if (!["debug", "info", "warn", "error"].includes(level)) throw new Error("LOG_LEVEL must be debug, info, warn or error");
+  const level = logLevelOf(env);
   // "The master secret lives with the rewards key": derived from it unless one is configured.
   const secretText = env.SAMPLE_MASTER_SECRET?.trim();
   if (secretText && secretText.length < 32) throw new Error("SAMPLE_MASTER_SECRET must be at least 32 characters");
@@ -301,6 +416,7 @@ export function loadConfig(env: Env = process.env): Config {
     upstreamSampleMint: env.UPSTREAM_SAMPLE_MINT?.trim() ? pubkey(env, "UPSTREAM_SAMPLE_MINT") : null,
     earlyLimits: { maxCoinsPerTick: int(env, "EARLY_MAX_COINS_PER_TICK", 5, 1), maxSignatures: int(env, "EARLY_MAX_SIGNATURES", 20_000, 1000) },
     holdersLimits: { maxCoinsPerTick: int(env, "HOLDERS_MAX_COINS_PER_TICK", 20, 1), maxAgeSecs: int(env, "HOLDERS_MAX_AGE_SECS", 3600, 1) },
+    ...keeperScannerConfig(env),
   };
 }
 
@@ -315,14 +431,18 @@ export function loadDbConfig(env: Env = process.env): DbConfig {
   };
 }
 
+/** The host of a URL that was validated earlier. Only the host is ever logged: the path or query may carry an API key. */
+export function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "?";
+  }
+}
+
 /** What may be logged about the configuration: no secret material. */
 export function describeConfig(c: Config): Record<string, unknown> {
-  let rpcHost = "?";
-  try {
-    rpcHost = new URL(c.rpcUrl).host; // the path or query may carry an API key
-  } catch {
-    /* validated earlier */
-  }
+  const rpcHost = hostOf(c.rpcUrl);
   return {
     rpcHost,
     database: c.databaseUrl ? "configured" : "none",
@@ -347,5 +467,6 @@ export function describeConfig(c: Config): Record<string, unknown> {
     observeDelaySecs: [c.observeMinDelaySecs, c.observeMaxDelaySecs],
     maxPendingFeeCoinsPerTick: c.maxPendingFeeCoinsPerTick,
     upstreamSampleMint: c.upstreamSampleMint?.toBase58() ?? null,
+    scanner: c.scannerConfigError ? { enabled: false, configError: c.scannerConfigError } : c.scanner.enabled ? { ...c.scanner, ...(c.scannerRpcUrl ? { rpcHost: hostOf(c.scannerRpcUrl) } : {}) } : { enabled: false },
   };
 }

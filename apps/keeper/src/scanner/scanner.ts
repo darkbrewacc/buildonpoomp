@@ -1,0 +1,366 @@
+// The coin scanner (docs/SCANNER.md): a second indexer beside the vault
+// keeper. It reads pump.fun's own programs, so it sees every pump.fun coin
+// whether or not it was launched here, and writes the `scan_*` tables the
+// site reads.
+//
+// Three tasks, each on its own interval, never two at once:
+//   scan         asks the source for the slots after the cursor and stores
+//                each one in its own database transaction (ingest.ts)
+//   scanHolders  holders snapshots for a few coins that traded (holders.ts)
+//   scanPrune    deletes `scan_trades` rows older than SCANNER_TRADE_DAYS, a
+//                bounded batch per pass; `scan_wallets` is never touched
+//
+// What it could not read it does not pass: a block the node did not serve, a
+// block that does not follow the last one read, a pump.fun transaction with
+// no metadata, and an event this build does not decode all hold the cursor at
+// that slot, with an ALERT in the log and a field on /healthz, until the slot
+// reads whole. Moving on would lose those rows for good, because a slot at or
+// below the cursor is never read again.
+//
+// It is OFF unless SCANNER_ENABLED=true. It holds no key and is handed none:
+// its dependencies are a read-only connection, a source and its own SQL. It
+// signs nothing and sends nothing. It runs in a loop of its own, so a failure
+// here, or a long pass, never holds up or stops a keeper task.
+import type { Connection } from "@solana/web3.js";
+import { MAX_SUPPORTED_TRANSACTION_VERSION } from "@bop/sdk";
+import type { ScannerConfig } from "../config.js";
+import type { TaskReport } from "../health.js";
+import { errorMessage, type Logger } from "../log.js";
+import type { ScanCoinRef, ScanRepo } from "../repo-scan.js";
+import { scanHolders, type ScanHoldersResult } from "./holders.js";
+import { addSkips, applySlot, noSkips, parseSlot, planSlot, slotRefs, type SlotSkips, type SlotUndecoded } from "./ingest.js";
+import type { ScanPumpResult, ScanSlot, ScanSource, ScanStop } from "./source.js";
+
+/** In the order one pass runs them. */
+export const SCANNER_TASKS = ["scan", "scanHolders", "scanPrune"] as const;
+export type ScannerTask = (typeof SCANNER_TASKS)[number];
+
+/** Coins and pools the scanner remembers between slots. Past this many it forgets them all and asks the database again. */
+export const SCAN_MEMORY_LIMIT = 200_000;
+/** Passes in a row stopped at one and the same slot before the log line becomes an ALERT. */
+export const SCAN_STALL_ALERT_AFTER = 10;
+/** Undecoded events named in one log line; the count is always the full one. */
+export const SCAN_UNDECODED_LOGGED = 10;
+
+/** A slot with an event that did not decode: thrown out of the slot's ingest so the source counts it as not delivered. */
+class UndecodedSlot extends Error {
+  constructor(
+    readonly slot: number,
+    readonly events: SlotUndecoded[],
+  ) {
+    super(`slot ${slot} holds ${events.length} pump.fun event(s) this build does not decode`);
+  }
+}
+
+export interface ScannerDeps {
+  cfg: ScannerConfig;
+  source: ScanSource;
+  repo: ScanRepo;
+  log: Logger;
+  /** Only the holders snapshots use it, for three read-only calls. No key comes with it. */
+  connection: Connection;
+  /** Unix seconds; a test passes its own clock. */
+  now?: () => number;
+}
+
+export interface ScanTickResult extends ScanPumpResult {
+  /** True when the pass did nothing but write the starting cursor: a scanner that has never run starts at the newest slot. */
+  started: boolean;
+  transactions: number;
+  coins: number;
+  trades: number;
+  wallets: number;
+  skips: SlotSkips;
+}
+
+/** What /healthz says about the scanner: counts, slots and fixed words. No address, no text from a node. */
+export interface ScannerReport {
+  source: string;
+  commitment: string;
+  /** The last slot fully read; null before the first pass. */
+  cursorSlot: number | null;
+  /** The source's newest slot at the last pass. */
+  tipSlot: number | null;
+  /** How far the cursor was behind at the last pass. */
+  behindSlots: number | null;
+  /** Why the last pass ended before the newest slot; null when it reached it. */
+  lastStop: ScanStop;
+  /** Passes in a row that stopped at one and the same slot. */
+  stalledPasses: number;
+  /** The slot the scanner is held at by an event it does not decode (it needs an SDK update); null when there is none. */
+  undecodedSlot: number | null;
+  totals: { slots: number; transactions: number; events: number; coins: number; trades: number; holdersSnapshots: number; prunedTrades: number } & SlotSkips;
+  tasks: Record<ScannerTask, TaskReport>;
+}
+
+export class Scanner {
+  readonly status: Record<ScannerTask, TaskReport>;
+  private readonly now: () => number;
+  /** Coins with a row, by mint, and pool to mint. Filled only from slots that were stored and from the database. */
+  private coins = new Map<string, ScanCoinRef>();
+  private pools = new Map<string, string>();
+  private holdersPaused = new Map<string, number>();
+  private cursorSlot: number | null = null;
+  private tipSlot: number | null = null;
+  private lastStop: ScanStop = null;
+  private stall: { slot: number; passes: number } | null = null;
+  private undecodedSlot: number | null = null;
+  private readonly totals = { slots: 0, transactions: 0, events: 0, coins: 0, trades: 0, holdersSnapshots: 0, prunedTrades: 0, ...noSkips() };
+  private stopping = false;
+  private wake: (() => void) | null = null;
+  private loop: Promise<void> | null = null;
+  lastLoopAt = Date.now();
+
+  constructor(private readonly deps: ScannerDeps) {
+    this.now = deps.now ?? (() => Math.floor(Date.now() / 1000));
+    this.status = Object.fromEntries(SCANNER_TASKS.map((t) => [t, { runs: 0, lastStartedAt: null, lastFinishedAt: null, lastOkAt: null, lastError: null, lastDurationMs: null }])) as Record<ScannerTask, TaskReport>;
+  }
+
+  private get deadline(): number {
+    return Date.now() + this.deps.cfg.budgetSecs * 1000;
+  }
+
+  // ---- scan --------------------------------------------------------------------------------------
+  /** Stores one slot: one database transaction, the cursor move included. */
+  private async ingest(slot: ScanSlot, tick: ScanTickResult): Promise<void> {
+    const { source, repo } = this.deps;
+    const events = parseSlot(slot);
+    const refs = slotRefs(events);
+    const known: ScanCoinRef[] = [];
+    const askMints: string[] = [];
+    for (const m of refs.mints) {
+      const hit = this.coins.get(m);
+      if (hit) known.push(hit);
+      else askMints.push(m);
+    }
+    const askPools: string[] = [];
+    for (const p of refs.pools) {
+      const mint = this.pools.get(p);
+      const hit = mint === undefined ? undefined : this.coins.get(mint);
+      if (hit) known.push(hit);
+      else askPools.push(p);
+    }
+    // what the scanner does not remember is asked of the database: a coin or a pool with no row is in neither
+    const found = await repo.lookupCoins(askMints, askPools);
+    const plan = planSlot(source.name, slot, events, [...known, ...found]);
+    // Storing the slot without these events and moving on would lose them for good: a creation that did not decode
+    // is a coin that is never listed, a trade is a wallet total that is short. The slot is held until it reads whole.
+    if (plan.undecoded.length > 0) throw new UndecodedSlot(slot.slot, plan.undecoded);
+    const result = await repo.tx((t) => applySlot(t, plan));
+    if (result.applied) {
+      if (this.coins.size + plan.learned.coins.length > SCAN_MEMORY_LIMIT || this.pools.size + plan.learned.pools.length > SCAN_MEMORY_LIMIT) {
+        this.coins.clear();
+        this.pools.clear();
+      }
+      for (const c of plan.learned.coins) this.coins.set(c.mint, c);
+      for (const [pool, mint] of plan.learned.pools) this.pools.set(pool, mint);
+    }
+    tick.transactions += slot.transactions.length;
+    tick.coins += result.coins;
+    tick.trades += result.trades;
+    tick.wallets += result.wallets;
+    addSkips(tick.skips, plan.skips);
+    this.totals.events += plan.events;
+  }
+
+  /**
+   * One pass: every slot the source has after the cursor, up to the per-tick
+   * cap and the time budget. A scanner that has never run writes the newest
+   * slot as its cursor and reads nothing older: coins created before it
+   * started have no creation row (docs/SCANNER.md section 5).
+   */
+  async scan(): Promise<ScanTickResult> {
+    const { cfg, source, repo, log } = this.deps;
+    const tick: ScanTickResult = { started: false, blocks: 0, tip: 0, deliveredThrough: 0, stopped: null, transactions: 0, coins: 0, trades: 0, wallets: 0, skips: noSkips() };
+    // nowhere to write: nothing is read either
+    if (!repo.writable) return tick;
+    let cursor = await repo.cursor(source.name);
+    if (cursor === null) {
+      const tip = await source.tip();
+      cursor = await repo.startCursor(source.name, tip);
+      this.cursorSlot = cursor;
+      this.tipSlot = tip;
+      log.info("scanner starts at the newest slot; coins created before it are not listed", { source: source.name, slot: cursor });
+      return { ...tick, started: true, tip, deliveredThrough: cursor };
+    }
+    this.cursorSlot = cursor;
+    // A slot with no pump.fun transaction writes nothing of its own. The cursor is moved past a run of them
+    // by the next slot that has one, or once at the end of the pass.
+    let emptyThrough: number | null = null;
+    let pumped: ScanPumpResult;
+    let delivered = 0;
+    let undecoded: UndecodedSlot | null = null;
+    try {
+      pumped = await source.pump(
+        cursor,
+        async (slot) => {
+          if (slot.transactions.length === 0) emptyThrough = slot.slot;
+          else {
+            await this.ingest(slot, tick);
+            emptyThrough = null;
+          }
+          this.cursorSlot = slot.slot;
+          delivered += 1;
+          this.totals.slots += 1;
+          // a long pass is still a live loop
+          this.lastLoopAt = Date.now();
+        },
+        { maxBlocks: cfg.maxBlocksPerTick, deadline: this.deadline, stopping: () => this.stopping },
+      );
+    } catch (e) {
+      if (!(e instanceof UndecodedSlot)) throw e;
+      // the pass ends here as it does at a block the node did not serve: everything before the slot is stored
+      undecoded = e;
+      pumped = { blocks: delivered, tip: Math.max(this.tipSlot ?? 0, e.slot), deliveredThrough: this.cursorSlot ?? cursor, stopped: "undecoded", stoppedAt: e.slot, why: e.message };
+    } finally {
+      const through: number | null = emptyThrough;
+      if (through !== null) {
+        await repo.tx(async (t) => {
+          const at = await t.lockCursor(source.name);
+          if (at === null || at < through) await t.moveCursor(source.name, through);
+        });
+      }
+      this.totals.transactions += tick.transactions;
+      this.totals.coins += tick.coins;
+      this.totals.trades += tick.trades;
+      addSkips(this.totals, tick.skips);
+    }
+    Object.assign(tick, pumped);
+    this.tipSlot = pumped.tip;
+    this.lastStop = pumped.stopped;
+    const behind = Math.max(0, pumped.tip - pumped.deliveredThrough);
+    const fields = { source: source.name, slots: tick.blocks, transactions: tick.transactions, coins: tick.coins, trades: tick.trades, cursor: pumped.deliveredThrough, behindSlots: behind };
+    this.undecodedSlot = undecoded ? undecoded.slot : null;
+    if (pumped.stopped === "missing_block" || pumped.stopped === "gap" || pumped.stopped === "fork" || pumped.stopped === "tip_below_cursor" || pumped.stopped === "no_metadata" || pumped.stopped === "undecoded") {
+      // nothing is skipped: the next pass asks for the same slot again. A node that never serves it holds the
+      // scanner there, and that has to be seen.
+      this.stall = this.stall && this.stall.slot === pumped.stoppedAt ? { slot: this.stall.slot, passes: this.stall.passes + 1 } : { slot: pumped.stoppedAt ?? -1, passes: 1 };
+      const detail = { ...fields, stopped: pumped.stopped, slot: pumped.stoppedAt, why: pumped.why, passes: this.stall.passes };
+      // said at once, then every SCAN_STALL_ALERT_AFTER passes: waiting cures neither of these two
+      const loud = this.stall.passes === 1 || this.stall.passes % SCAN_STALL_ALERT_AFTER === 0;
+      if (pumped.unsupportedVersion) log.error("ALERT: the node refused a block as holding a transaction newer than this build reads; the scanner is stuck there until the keeper is updated", { ...detail, maxSupported: MAX_SUPPORTED_TRANSACTION_VERSION });
+      else if (undecoded) {
+        if (this.stall.passes === 1) this.totals.undecoded += undecoded.events.length;
+        tick.skips.undecoded = undecoded.events.length;
+        const said = { ...detail, undecoded: undecoded.events.length, events: undecoded.events.slice(0, SCAN_UNDECODED_LOGGED) };
+        if (loud) log.error("ALERT: a pump.fun event did not decode; the scanner stores nothing of that slot and waits there until this build reads the event (an SDK update), so no coin or trade is lost", said);
+        else log.warn("scanner is held at a slot with a pump.fun event that did not decode", said);
+      } else if (pumped.stopped === "fork") {
+        if (loud) log.error("ALERT: the next block does not follow the last block the scanner read: that block was dropped by the cluster, or the ledger was reset. Its rows are still stored; the scanner waits for the operator", detail);
+        else log.warn("scanner is held: the next block does not follow the last block read", detail);
+      } else if (this.stall.passes % SCAN_STALL_ALERT_AFTER === 0) log.error("ALERT: the scanner cannot get past a slot; it skips nothing and waits, so its figures are falling behind", detail);
+      else if (pumped.stopped === "tip_below_cursor") log.warn("the node's newest slot is below the last slot the scanner read; nothing is read until it is past it", detail);
+      else if (pumped.stopped === "no_metadata") log.warn("scanner stopped at a block with a pump.fun transaction the node returned without its metadata; it is asked for again on the next pass", detail);
+      else log.warn("scanner stopped at a block the node did not serve; it is asked for again on the next pass", detail);
+    } else {
+      this.stall = null;
+      if (pumped.stopped === "budget") log.warn("scanner used up its time budget; the rest waits for the next pass", { ...fields, budgetSecs: cfg.budgetSecs });
+      else if (tick.trades > 0 || tick.coins > 0) log.info("scanned", { ...fields, stopped: pumped.stopped });
+      else log.debug("scanned", { ...fields, stopped: pumped.stopped });
+    }
+    // events of coins and pools the scanner has no row for (created before it started): expected, so said quietly
+    const skipped = tick.skips.poolTradesWithoutCoin + tick.skips.curveTradesWithoutCoin + tick.skips.eventsWithoutCoin;
+    if (skipped > 0) log.debug("scanner events not stored", { ...tick.skips });
+    return tick;
+  }
+
+  // ---- holders and pruning -----------------------------------------------------------------------
+  /** Holders snapshots for coins that traded since their last one. Capped per pass; sends nothing. */
+  async scanHolders(): Promise<ScanHoldersResult> {
+    const { cfg, repo, log, connection } = this.deps;
+    const r = await scanHolders({ connection, repo, log, maxCoinsPerTick: cfg.holdersMaxCoinsPerTick, deadline: this.deadline, stopping: () => this.stopping, now: this.now, paused: this.holdersPaused });
+    this.totals.holdersSnapshots += r.written;
+    if (r.outOfBudget) log.warn("holders snapshots used up the time budget; the rest waits for the next pass", { picked: r.picked, written: r.written, budgetSecs: cfg.budgetSecs });
+    return r;
+  }
+
+  /** Deletes one bounded batch of `scan_trades` rows past the retention period. Returns how many went. */
+  async scanPrune(): Promise<number> {
+    const { cfg, repo, log } = this.deps;
+    if (!repo.writable) return 0;
+    const before = new Date((this.now() - cfg.tradeDays * 86_400) * 1000);
+    const deleted = await repo.pruneTrades(before, cfg.pruneBatch);
+    this.totals.prunedTrades += deleted;
+    if (deleted > 0) log.info("old scan trades pruned", { deleted, before: before.toISOString(), tradeDays: cfg.tradeDays, more: deleted >= cfg.pruneBatch });
+    return deleted;
+  }
+
+  // ---- scheduling --------------------------------------------------------------------------------
+  /** Runs one task and records how it went. Never throws: a failed pass is a line in the log and a field in the report. */
+  async runTask(name: ScannerTask): Promise<boolean> {
+    const st = this.status[name];
+    const t0 = Date.now();
+    st.runs++;
+    st.lastStartedAt = new Date(t0).toISOString();
+    try {
+      await this[name]();
+      st.lastOkAt = new Date().toISOString();
+      st.lastError = null;
+      return true;
+    } catch (e) {
+      st.lastError = errorMessage(e);
+      this.deps.log.error("scanner task failed", { task: name, error: st.lastError });
+      return false;
+    } finally {
+      st.lastFinishedAt = new Date().toISOString();
+      st.lastDurationMs = Date.now() - t0;
+    }
+  }
+
+  /** Runs until stop() is called. */
+  start(): void {
+    if (this.loop) return;
+    const nextAt = new Map<ScannerTask, number>(SCANNER_TASKS.map((t) => [t, 0]));
+    this.loop = (async () => {
+      while (!this.stopping) {
+        this.lastLoopAt = Date.now();
+        for (const t of SCANNER_TASKS) {
+          if (this.stopping) break;
+          if (Date.now() < (nextAt.get(t) ?? 0)) continue;
+          await this.runTask(t);
+          this.lastLoopAt = Date.now();
+          nextAt.set(t, Date.now() + this.deps.cfg.intervals[t] * 1000);
+        }
+        if (this.stopping) break;
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 1000);
+          this.wake = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+        });
+        this.wake = null;
+      }
+    })();
+  }
+
+  /** Asks the loop to stop and waits for the task in flight to finish (up to `timeoutMs`). */
+  async stop(timeoutMs = 30_000): Promise<boolean> {
+    this.stopping = true;
+    this.wake?.();
+    if (!this.loop) return true;
+    const done = this.loop.then(() => true);
+    const timeout = new Promise<boolean>((r) => setTimeout(() => r(false), timeoutMs).unref());
+    return Promise.race([done, timeout]);
+  }
+
+  get isStopping(): boolean {
+    return this.stopping;
+  }
+
+  /** For /healthz. */
+  report(): ScannerReport {
+    return {
+      source: this.deps.source.name,
+      commitment: this.deps.cfg.commitment,
+      cursorSlot: this.cursorSlot,
+      tipSlot: this.tipSlot,
+      behindSlots: this.cursorSlot !== null && this.tipSlot !== null ? Math.max(0, this.tipSlot - this.cursorSlot) : null,
+      lastStop: this.lastStop,
+      stalledPasses: this.stall?.passes ?? 0,
+      undecodedSlot: this.undecodedSlot,
+      totals: { ...this.totals },
+      tasks: this.status,
+    };
+  }
+}

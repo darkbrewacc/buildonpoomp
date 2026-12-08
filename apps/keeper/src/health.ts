@@ -66,6 +66,17 @@ export interface HealthInput<T extends string = string> {
   overruns: unknown;
   alerts: readonly { code: string; mint: string; asset: number; epochId: string; at: string }[];
   tasks: Record<T, TaskReport>;
+  /** The coin scanner's own report (`Scanner.report()`); left out or null while the scanner is off. */
+  scanner?: ScannerHealthInput | null;
+}
+
+/** What the coin scanner reports: slots, counts and fixed words, and its tasks as the keeper's are held in memory. */
+export interface ScannerHealthInput {
+  tasks: Record<string, TaskReport>;
+}
+/** SR-18 for the scanner: its tasks go out as `publicTasks` writes them, never with an error's text. */
+export function publicScanner<S extends ScannerHealthInput>(s: S | null | undefined): (Omit<S, "tasks"> & { tasks: Record<string, PublicTaskReport> }) | null {
+  return s ? { ...s, tasks: publicTasks(s.tasks) } : null;
 }
 
 /**
@@ -102,6 +113,9 @@ export function healthSnapshot<T extends string>(i: HealthInput<T>): HealthSnaps
       // SR-16: rounds this keeper did not post. Fixed codes and public addresses only.
       alerts: i.alerts,
       tasks: publicTasks(i.tasks),
+      // The coin scanner (docs/SCANNER.md): null while it is off. A note, like the upstream watch: it is never a
+      // reason to answer 503, because restarting the keeper's cranks cures nothing a scanner can have.
+      scanner: publicScanner(i.scanner),
     },
   };
 }

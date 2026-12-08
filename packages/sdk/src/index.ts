@@ -42,6 +42,7 @@ export type { PumpField } from "./generated/pump-layout.js";
 export * from "./events.js";
 export * from "./instructions.js";
 export * from "./trade.js";
+export * from "./scan.js";
 export { tokenAta, pumpBuyAccounts, collectAccounts, collectAmmAccounts, buybackAmmAccounts, feeRecipientRemainingAccounts } from "./pump.js";
 export type { PumpBuyAccounts, CollectAccounts, CollectAmmAccounts, BuybackAmmAccounts } from "./pump.js";
 export {

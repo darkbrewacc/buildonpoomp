@@ -225,6 +225,69 @@ DELETE FROM trade_cursors WHERE mint = '<mint>' AND venue = 'pool';
 
 Not built: priority-fee escalation when a reading does not land, the "no reading landed for a whole interval" alert, and the flag that holds a dev-token epoch back for a person to look. The program's own limits (one milestone per window, 25% per milestone, 24 h delay, guardian veto) are the protection.
 
+## The coin scanner (off by default)
+
+Design and what waits on the owner: `docs/SCANNER.md`. Status: built and tested on this machine with a fake node and a throwaway PostgreSQL. It has never read a public cluster, and nothing of it is deployed or switched on.
+
+A second indexer beside the keeper's own tasks. It reads pump.fun's programs (the curve program and PumpSwap), so it sees every pump.fun coin whether or not it was launched here, and it writes the six tables of `0006_scanner.sql`. It prints facts with the slot they were read at: no score, no verdict, no advice.
+
+It is **off unless `SCANNER_ENABLED=true`**. With it off, nothing of it runs, reads or writes, and `/healthz` says `"scanner":null`.
+
+**No key.** The scanner is handed a read-only connection, a source and SQL of its own. It is never given `KEEPER_KEYPAIR`, `REWARDS_KEYPAIR` or the keeper's transaction sender, and its files (`src/scanner/`, `src/repo-scan.ts`) hold no keypair type and no call that signs, simulates or sends (a test reads the files for it). It can run as a service of its own that reads no key at all: `npx tsx src/scanner/main.ts`, or `node dist/scanner/main.js` after a build, with `RPC_URL` (or `SCANNER_RPC_URL`), `DATABASE_URL` and the `SCANNER_*` settings.
+
+**Its failures stay inside it.** Inside the keeper it runs in a loop of its own with a database pool of its own (3 connections), so a slow or failing pass never holds up a crank. A failed pass is a log line and `"failing":true` under `scanner.tasks` on `/healthz`; it never changes the status code or `attention`. If it cannot be set up at start (the guard below, the database), the keeper logs why and runs without it. The same holds for a `SCANNER_*` value that is out of range or misspelt, with the scanner asked for or not: the keeper starts, logs `a scanner setting is wrong: the scanner stays off`, and runs its own tasks. (The scanner as a service of its own does stop on such a value: it has nothing else to run.) A dry run (`DRY_RUN=true`) writes nothing, so the scanner stays off in one.
+
+**Its node.** The scanner asks for a full block per slot, several at once, and for every token account of a few coins every half minute. Inside the keeper it has a connection object of its own, but on the keeper's `RPC_URL` it still shares that plan's rate limit with the cranks, and the one Node thread parses its blocks: when the provider answers 429 to the scanner, the keeper's own reads on that plan are limited too. How large the effect is has not been measured. So on a public cluster run the scanner as the service of its own (`src/scanner/main.ts`) with an RPC key of its own; inside the keeper, at the least give it `SCANNER_RPC_URL`, a node of its own. That node passes the same guard as `RPC_URL` and must be the same cluster as the keeper's, or the scanner stays off. No requests-per-second cap is built. On a local validator none of this matters.
+
+**Mainnet.** `src/scanner/guards.ts`: on mainnet-beta it does not start without `EXPECTED_CLUSTER=mainnet-beta`, `KEEPER_MAINNET_APPROVED` set to the keeper's own approval phrase, and an https `RPC_URL` (`SCANNER_RPC_URL` when that is the node it reads). A node that does not say which cluster it is reads as a refusal. Inside the keeper the keeper's own guard has already passed by then; the service of its own makes the same check itself.
+
+Three tasks:
+
+| Task | Every | What it does |
+|---|---|---|
+| `scan` | `SCANNER_INTERVAL_SECS` (2) | asks the source for the slots after the cursor and stores each one in its own database transaction |
+| `scanHolders` | `SCANNER_HOLDERS_INTERVAL_SECS` (30) | a holders snapshot for up to `SCANNER_HOLDERS_MAX_COINS_PER_TICK` (5) coins that traded since their last one: coins with no snapshot first, then the oldest snapshot |
+| `scanPrune` | `SCANNER_PRUNE_INTERVAL_SECS` (60) | deletes up to `SCANNER_PRUNE_BATCH` (20000) `scan_trades` rows older than `SCANNER_TRADE_DAYS` (7), oldest first. `scan_wallets` is never touched |
+
+**The source** (`src/scanner/source.ts`). A source hands over fetched transactions with their signatures, one slot at a time in chain order, and says the last slot it fully delivered. One is built, the block follower, on `getSlot`, `getBlocks` and `getBlock` only (full transactions, `maxSupportedTransactionVersion` from the SDK). It keeps the transactions that name a pump.fun program, among their own keys or the ones a lookup table loads, and drops failed ones (a failed transaction emitted nothing). A streaming source would be a second class behind the same interface; none is built.
+
+It skips nothing it could not read:
+
+- A slot `getBlocks` does not list was skipped by the cluster. Nothing is asked for it.
+- A listed block the node does not hand over (no answer, or an error) stops the pass there. The cursor stays, and the next pass asks again.
+- Every block names its parent, and every slot the cursor holds is a slot with a block, so the next block's parent must be the last slot delivered. A parent above it means the node left a block out of its list (a node that lags, or one that no longer has that stretch of the ledger): `gap`. A parent below it means the block read at the last slot is not on this chain (the cluster dropped it, which can happen at `confirmed`, or the ledger was reset): `fork`, an `ALERT` at once. Nothing is repaired: the rows of the dropped block are still stored, and the scanner waits for the operator.
+- A newest slot below the cursor (a local validator started on a fresh ledger, or a node far behind) stops the pass before anything is asked for: `tip_below_cursor`. What this cannot see is a reset ledger that has already grown past the cursor.
+- A transaction that names a pump.fun program and comes without its metadata, or without its list of inner instructions (the events are inner instructions), cannot be told from one with no event. The pass stops at its block (`no_metadata`) and asks again.
+- **An event that does not decode holds the slot** (`undecoded`). A creation, a completion, a move to a pool, a pool creation or a trade whose body matches neither the vendored layout nor the older decoder would otherwise be lost for good, because a slot at or below the cursor is never read again. Nothing of that slot is stored, the cursor stays, the log says `ALERT: a pump.fun event did not decode` with the signature and the event's name, and `/healthz` carries `undecodedSlot`. It lasts until a build that reads the event is deployed (an SDK update). The cost is that everything after that slot waits too.
+- After 10 passes stopped at one and the same slot the log line becomes an `ALERT`. A node that refuses a block as newer than this build reads is an `ALERT` at once.
+
+A pass reads at most `SCANNER_MAX_BLOCKS_PER_TICK` (60) blocks, `SCANNER_BLOCK_CONCURRENCY` (4) at a time, and runs for at most `TASK_BUDGET_SECS`. One block is always read, so a pass makes progress. A scanner with no `scan_cursors` row writes the newest slot as its cursor and reads nothing older: coins created before it started have no creation row. To start over at the newest slot after a long stop, delete the `blocks` row of `scan_cursors` (the slots in between are then never read). That is also the way out of a `fork` or `tip_below_cursor` stop once the operator has looked at it.
+
+**What one slot writes** (`src/scanner/ingest.ts`, one database transaction, the cursor move included):
+
+- `parsePumpTransaction` of `@bop/sdk` on every transaction.
+- A creation inserts a `scan_coins` row. A coin that has a row is never written over, whatever a later event says. A NUL character is taken out of name, symbol and link (PostgreSQL refuses one); nothing else of the text is changed, and it is only ever a query parameter.
+- A completion sets `complete_slot`; a move to a pool, or the creation of the coin's own pump.fun pool, sets `pool`. The first one read stays.
+- A pool trade carries no mint. Its coin is found through `scan_coins.pool` (remembered in memory once read, and a move in the same slot counts). **A pool with no coin row is skipped and counted (`poolTradesWithoutCoin` on `/healthz`), never guessed at.**
+- **A curve trade of a coin with no creation row is not stored either** (the coin was created before the scanner started). It is counted as `curveTradesWithoutCoin`. Nothing could list such a row, `scan_wallets` is never pruned, and its totals would miss every buy before the start while reading as "since creation".
+- Trades go in with `ON CONFLICT DO NOTHING ... RETURNING`, and `scan_wallets` is added to **only from the rows that were actually inserted** (`applyTradesToWallets` of the SDK, in chain order). A stored first buy is kept unless a new one is in a strictly lower slot.
+- A slot at or below the source's own cursor is not applied at all, so reading a block twice changes nothing, also after its trade rows were pruned.
+- A slot another source has already read only moves this source's cursor. `scan_cursors` keeps, per source, the slot it started after (`start_slot`) and its cursor; every slot in between was stored whole. While a slot's `scan_trades` rows are there their primary key says the same thing; after `scanPrune` deleted them only this range does, and without it a second source (a stream, a backfill) would add those trades to `scan_wallets` a second time. A slot no source has read (below every start, or above every cursor) is stored by whichever source hands it over first. Not covered: a cursor row moved back or deleted by hand over slots older than `SCANNER_TRADE_DAYS`. Those slots would be counted twice.
+- A slot with no pump.fun transaction writes nothing of its own; the cursor passes a run of them in one statement.
+
+Two things to know about the rows:
+
+- **Reserves.** A creation writes the curve's two virtual reserves and its real coin reserve. A curve trade then overwrites the two virtual ones and sets the real ones to NULL: the SDK's trade row carries the virtual reserves only.
+- **`token_program` is empty text** when the creation event carried the zero key. The holders task then reads the mint account's owner from the node, and refuses a mint that is not owned by one of the two token programs.
+
+**Holders snapshots** (`src/scanner/holders.ts`): every token account of the mint on the coin's own token program (`fetchTokenAccounts` of `snapshot.ts`, which now takes the program and still asks Token-2022 when none is named), then `scanExcludedOwners` and `holdersTop` of the SDK, and one overwritten `scan_holders` row with the slot it was read at. Coins with no snapshot are read first, then the coin whose snapshot is oldest, so a coin that trades on every pass goes to the back once it was measured and cannot keep a quiet coin from ever being read. With more coins due than `SCANNER_HOLDERS_MAX_COINS_PER_TICK` per pass can serve, snapshots still fall behind; the slot on each row says how far. A coin whose read failed waits ten minutes.
+
+**`/healthz`** carries `scanner`: the source, the cursor slot, the newest slot and how far behind the cursor was at the last pass, why the last pass stopped (`cap`, `budget`, `missing_block`, `gap`, `fork`, `tip_below_cursor`, `no_metadata`, `undecoded`), `stalledPasses`, `undecodedSlot` (the slot it is held at by an event it does not decode, or null), running totals, and the three tasks with a fixed error word and never an error's text.
+
+Two scanners on one database do not change a figure (the cursor row is locked while a slot is written); the second one only costs RPC calls.
+
+Not built, and not measured: a streaming source, a backfill of coins created before the start, any figure on mainnet (block size, calls per day, how far behind a pass falls, the size of the tables), and the end-to-end run on a local validator with pump.fun's programs (`scripts/test-keeper.sh` does not start the scanner).
+
 ## Run
 
 ```sh
@@ -245,13 +308,15 @@ The platform operator creates the treasury's token account once per quote token 
 ## Test
 
 ```sh
-npm run typecheck && npm test            # pure logic, the HTTP endpoints, the pump.fun watch and the version 3 tasks, 68 tests (6 need a database and are skipped without one)
-bash ../../scripts/with-test-db.sh npm test   # the same, with the 6 SQL tests run against a throwaway PostgreSQL
+npm run typecheck && npm test            # pure logic, the HTTP endpoints, the pump.fun watch, the version 3 tasks and the coin scanner: 169 tests (16 need a database and are skipped without one)
+bash ../../scripts/with-test-db.sh npm test   # the same, with the 16 SQL tests run against a throwaway PostgreSQL
 bash ../../scripts/test-keeper.sh        # end to end: local validator + pump.fun programs + Postgres, each file of test/e2e on its own fresh ledger (13 and 3 tests); `npm run test:e2e` runs the same script
 bash ../../scripts/with-test-db.sh bash ../../scripts/smoke-keeper.sh   # the built process
 ```
 
 `npm test` needs no cluster and no database: the `upstream` tests drive the real check over a fake connection that can only read accounts, and the new SQL is checked against a fake pool that records the statements it is given. What that SQL does to a real PostgreSQL is covered by the migration tests in `packages/db`, by the end-to-end run, and for version 3 by the six `SQL:` tests of `test/keeper-v3.test.ts`, which run when `TEST_DATABASE_URL` is set and apply `schema.sql` and every migration to a fresh database first. The version 3 tests drive the real keeper over accounts encoded with the program's own coder, a chain fake that records what was simulated and what was sent, and a database fake that records the writes.
+
+The coin scanner's tests (`test/scanner.test.ts`, `test/scanner-config.test.ts`) use pump.fun events encoded from the vendored IDLs, a fake node that serves blocks, and a fake database that runs the same steps as the SQL. Its five `SQL:` tests run the same scenarios against PostgreSQL when `TEST_DATABASE_URL` is set and compare every stored column.
 
 The end-to-end run launches a SOL coin and a USDC coin with every feature, a coin priced in a quote-control token and a coin priced in another pump.fun coin, trades them through the SDK's trading builders, and takes them through fee collection, buyback and burn, team payouts, loyalty epochs with claims, burn milestones, graduation with the split switching, and dev-lock milestones paying holders. A plain SOL coin then covers what version 1's run covered: the one-transaction launch, one-snapshot rewards, recovery after a crash between sending an epoch and recording it, an abandoned epoch and an expired one. It uses the TEST build of the program (seconds instead of hours) and never leaves this machine.
 

@@ -200,6 +200,107 @@ export const PUMP_AMM_EVENT_IDL = {
   ],
 } as const;
 
+// ---- the scanner (docs/SCANNER.md) -------------------------------------------
+// The events that say a coin exists, that its curve filled, and that it moved
+// to a PumpSwap pool. They are kept apart from the trade tables above (which
+// test/trade.test.ts pins to exactly the trade events) and held to the same
+// rule: copied out of the vendored files unchanged, and test/scan.test.ts
+// fails on any difference. The vendored pump.json has ONE CreateEvent
+// definition (token_program and quote_mint are fields of it, there is no
+// second "version 2" event), so there is one definition here. A CreateEvent
+// written by an older build of the program is shorter and does not decode.
+
+/** Events of the pump program the scanner decodes on top of the trade events. */
+export type PumpScanEventName = "CompleteEvent" | "CompletePumpAmmMigrationEvent" | "CreateEvent";
+/** Events of PumpSwap the scanner decodes on top of the trade events. */
+export type PumpAmmScanEventName = "CreatePoolEvent";
+
+/** The CompleteEvent, CompletePumpAmmMigrationEvent and CreateEvent definitions of idl/pump/pump.json. */
+export const PUMP_SCAN_EVENT_IDL = {
+  events: [
+    {"name":"CompleteEvent","discriminator":[95,114,97,156,212,46,152,8]},
+    {"name":"CompletePumpAmmMigrationEvent","discriminator":[189,233,93,185,92,148,234,148]},
+    {"name":"CreateEvent","discriminator":[27,114,169,77,222,235,99,118]},
+  ],
+  types: [
+    { name: "CompleteEvent", type: { kind: "struct", fields: [
+      {"name":"user","type":"pubkey"},
+      {"name":"mint","type":"pubkey"},
+      {"name":"bonding_curve","type":"pubkey"},
+      {"name":"timestamp","type":"i64"},
+      {"name":"quote_mint","type":"pubkey"},
+    ] } },
+    { name: "CompletePumpAmmMigrationEvent", type: { kind: "struct", fields: [
+      {"name":"user","type":"pubkey"},
+      {"name":"mint","type":"pubkey"},
+      {"name":"mint_amount","type":"u64"},
+      {"name":"sol_amount","docs":["The variable is interpreted as `amount` in the offchain services","It is amount in terms of quoteMint for the bondingCurve","The rename is not done yet to avoid breaking changes in offchain services."],"type":"u64"},
+      {"name":"pool_migration_fee","type":"u64"},
+      {"name":"bonding_curve","type":"pubkey"},
+      {"name":"timestamp","type":"i64"},
+      {"name":"pool","type":"pubkey"},
+      {"name":"quote_mint","type":"pubkey"},
+    ] } },
+    { name: "CreateEvent", type: { kind: "struct", fields: [
+      {"name":"name","type":"string"},
+      {"name":"symbol","type":"string"},
+      {"name":"uri","type":"string"},
+      {"name":"mint","type":"pubkey"},
+      {"name":"bonding_curve","type":"pubkey"},
+      {"name":"user","type":"pubkey"},
+      {"name":"creator","type":"pubkey"},
+      {"name":"timestamp","type":"i64"},
+      {"name":"virtual_token_reserves","type":"u64"},
+      {"name":"virtual_sol_reserves","type":"u64"},
+      {"name":"real_token_reserves","type":"u64"},
+      {"name":"token_total_supply","type":"u64"},
+      {"name":"token_program","type":"pubkey"},
+      {"name":"is_mayhem_mode","type":"bool"},
+      {"name":"is_cashback_enabled","type":"bool"},
+      {"name":"quote_mint","type":"pubkey"},
+      {"name":"virtual_quote_reserves","type":"u64"},
+      {"name":"creator_fee_bps","type":"u64"},
+      {"name":"is_holder_reward","type":"bool"},
+      {"name":"depth","type":"u8"},
+    ] } },
+  ],
+} as const;
+
+/** The CreatePoolEvent definition of idl/pump/pump_amm.json. */
+export const PUMP_AMM_SCAN_EVENT_IDL = {
+  events: [
+    {"name":"CreatePoolEvent","discriminator":[177,49,12,210,160,118,167,116]},
+  ],
+  types: [
+    { name: "CreatePoolEvent", type: { kind: "struct", fields: [
+      {"name":"timestamp","type":"i64"},
+      {"name":"index","type":"u16"},
+      {"name":"creator","type":"pubkey"},
+      {"name":"base_mint","type":"pubkey"},
+      {"name":"quote_mint","type":"pubkey"},
+      {"name":"base_mint_decimals","type":"u8"},
+      {"name":"quote_mint_decimals","type":"u8"},
+      {"name":"base_amount_in","type":"u64"},
+      {"name":"quote_amount_in","type":"u64"},
+      {"name":"pool_base_amount","type":"u64"},
+      {"name":"pool_quote_amount","type":"u64"},
+      {"name":"minimum_liquidity","type":"u64"},
+      {"name":"initial_liquidity","type":"u64"},
+      {"name":"lp_token_amount_out","type":"u64"},
+      {"name":"pool_bump","type":"u8"},
+      {"name":"pool","type":"pubkey"},
+      {"name":"lp_mint","type":"pubkey"},
+      {"name":"user_base_token_account","type":"pubkey"},
+      {"name":"user_quote_token_account","type":"pubkey"},
+      {"name":"coin_creator","type":"pubkey"},
+      {"name":"is_mayhem_mode","type":"bool"},
+      {"name":"creator_fee_bps","type":"u64"},
+      {"name":"can_edit_creator_fee","type":"bool"},
+      {"name":"is_holder_reward","type":"bool"},
+    ] } },
+  ],
+} as const;
+
 // Anchor wants a whole IDL; only events and types are read by its event coder.
 const asIdl = (address: string, name: string, part: { events: unknown; types: unknown }) => ({
   address,
@@ -210,15 +311,17 @@ const asIdl = (address: string, name: string, part: { events: unknown; types: un
   types: part.types,
 });
 
-let pumpCoder: BorshEventCoder | null = null;
-let ammCoder: BorshEventCoder | null = null;
-const coderFor = (which: "pump" | "pumpAmm"): BorshEventCoder => {
-  if (which === "pump") return (pumpCoder ??= new BorshEventCoder(asIdl(PUMP_IDL_ADDRESSES.pump, "pump", PUMP_EVENT_IDL) as never));
-  return (ammCoder ??= new BorshEventCoder(asIdl(PUMP_IDL_ADDRESSES.pumpAmm, "pump_amm", PUMP_AMM_EVENT_IDL) as never));
+type Which = "pump" | "pumpAmm" | "pumpScan" | "pumpAmmScan";
+const coders: Partial<Record<Which, BorshEventCoder>> = {};
+const coderFor = (which: Which): BorshEventCoder => {
+  if (which === "pump") return (coders.pump ??= new BorshEventCoder(asIdl(PUMP_IDL_ADDRESSES.pump, "pump", PUMP_EVENT_IDL) as never));
+  if (which === "pumpAmm") return (coders.pumpAmm ??= new BorshEventCoder(asIdl(PUMP_IDL_ADDRESSES.pumpAmm, "pump_amm", PUMP_AMM_EVENT_IDL) as never));
+  if (which === "pumpScan") return (coders.pumpScan ??= new BorshEventCoder(asIdl(PUMP_IDL_ADDRESSES.pump, "pump", PUMP_SCAN_EVENT_IDL) as never));
+  return (coders.pumpAmmScan ??= new BorshEventCoder(asIdl(PUMP_IDL_ADDRESSES.pumpAmm, "pump_amm", PUMP_AMM_SCAN_EVENT_IDL) as never));
 };
 
 /** Decodes 8 discriminator bytes plus a Borsh body; null when the discriminator is not one of the events above. Throws on a body too short for the layout. */
-function decode<N extends string>(which: "pump" | "pumpAmm", data: Uint8Array): DecodedPumpEvent<N> | null {
+function decode<N extends string>(which: Which, data: Uint8Array): DecodedPumpEvent<N> | null {
   const event = coderFor(which).decode(Buffer.from(data).toString("base64"));
   return event ? ({ name: event.name, data: event.data as Record<string, unknown> } as DecodedPumpEvent<N>) : null;
 }
@@ -227,3 +330,7 @@ function decode<N extends string>(which: "pump" | "pumpAmm", data: Uint8Array): 
 export const decodePumpEvent = (data: Uint8Array): DecodedPumpEvent<PumpEventName> | null => decode<PumpEventName>("pump", data);
 /** One event of PumpSwap (discriminator included), or null when it is another event. */
 export const decodePumpAmmEvent = (data: Uint8Array): DecodedPumpEvent<PumpAmmEventName> | null => decode<PumpAmmEventName>("pumpAmm", data);
+/** A creation or completion event of the pump program (discriminator included), or null when it is another event. Throws on a body too short for the layout. */
+export const decodePumpScanEvent = (data: Uint8Array): DecodedPumpEvent<PumpScanEventName> | null => decode<PumpScanEventName>("pumpScan", data);
+/** A pool creation event of PumpSwap (discriminator included), or null when it is another event. Throws on a body too short for the layout. */
+export const decodePumpAmmScanEvent = (data: Uint8Array): DecodedPumpEvent<PumpAmmScanEventName> | null => decode<PumpAmmScanEventName>("pumpAmmScan", data);

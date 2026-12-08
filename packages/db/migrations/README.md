@@ -8,6 +8,7 @@ that has been applied anywhere: the runner compares checksums and refuses.
 | `0003_vault_v2.sql` | version 2 of the vault: quote token and both fee splits on `coins`, `team_members`, `milestones`, fee and dev-token epochs told apart by `asset` (the primary keys of `reward_epochs` and `reward_claims` gain it), `sample_periods`, `samples`, `epoch_files`, more `vault_events.kind` values. Columns named `*_lamports` now hold the coin's quote units. |
 | `0004_trades.sql` | `trades` (one row per pump.fun trade event of a platform coin), `trade_cursors`, and the `candles_1m` view |
 | `0005_growth_v3.sql` | version 3 of the vault (growth build), one file for every feature. P0: `coins.pending_creator_fee`, `trades.fee_block0` and `trades.fee_buyback`, `upstream_programs`. Public cranks and the fine print: `vault_events.fee_payer`, `keeper_heartbeat`, `platform_state`, `platform_key_changes`, `reward_epochs.reset_signature`. Rules on `coins`: stall (`rewards_stall_secs`, `rewards_due_since`, `stall_anchor`), early window (`created_slot`, `created_slot_source`, `sniper_window_slots`, `early_collected_at`), fee hold (`trial_secs`, `trial_state`, `trial_end`, `trial_escrow_lamports`), `dev_vest_start`, `held_expired`. Tables `early_buyers`, `early_files`, `holder_stats`, `held_shares`. Five more `vault_events.kind` values: `stalled_release`, `dev_stall_burn`, `dev_release`, `trial`, `held_share`. |
+| `0006_scanner.sql` | the coin scanner (`docs/SCANNER.md`): `scan_coins` (one row per pump.fun coin the scanner saw created), `scan_trades` (the columns of `trades` without `is_vault`), `scan_wallets` (one running total per coin and wallet, with the wallet's first buy), `scan_holders` (one holders picture per coin, the 100 largest in `top`), `scan_cursors` (the last slot each data source fully read, and the slot it started after), `wallet_labels` (a name for an address with its public source; ships empty). |
 
 Notes on `0005_growth_v3.sql`:
 
@@ -16,6 +17,16 @@ Notes on `0005_growth_v3.sql`:
 - Not created, on purpose: `partners` or any partner column, any table of clicks, visits or referrers, `carry_events`, `carry_cursors`, `early_list_*` columns. Claim keys and claim links are never stored; `held_shares.address` is the HeldShare account, not a key.
 - `trades` already had the four columns the counted buys query needs (`trader`, `side`, `token_amount`, `slot`), so none was added. `trader` is NULL only on `boost` rows.
 - `schema.sql` gained a header comment that lists the migrations. Its statements did not change, but its checksum did: a database that applied `0000_schema` before this change is refused by the runner. None is known to exist (the Render blueprint was never applied; the dev stack and the tests make a new database each run). If one turns up, set its `schema_migrations.checksum` for `0000_schema` to the new value by hand.
+
+Notes on `0006_scanner.sql`:
+
+- New tables only. It changes no table that existed and inserts no row.
+- No table in it references `coins` or any other table: a pump.fun coin needs no vault. `scan_trades.mint` is still never NULL, because the scanner looks a pool trade's coin up in `scan_coins.pool` before the insert.
+- `scan_wallets.bought` and `sold` are `NUMERIC(30,0)`, wider than the `NUMERIC(20,0)` of one amount: they are sums of u64 amounts, and a sum must never fail to store.
+- `scan_wallets.first_buy_slot`, `first_buy_offset` and `first_buy_signature` are NULL together for a wallet that has only sold.
+- `scan_holders.top` is an array of at most 100 `{"wallet", "amount"}` entries; `amount` is a decimal string (a u64 does not fit a JSON number). The check counts the entries; it does not read inside them.
+- A removed label keeps its row (`removed_at`, `removed_why`) and is left out by `removed_at IS NULL` in the join.
+- `schema.sql`'s header comment still lists the migrations up to `0005` only. It was left alone on purpose: editing it changes the checksum of `0000_schema`, and the runner then refuses every database that has it applied.
 
 Queries the website needs:
 
@@ -35,5 +46,13 @@ SELECT trader,
   FROM trades WHERE mint = $1 AND slot > $2 AND side IN ('buy', 'sell') AND trader IS NOT NULL GROUP BY trader;
 -- team slots held for a claim link, joined onto the team by idx
 SELECT t.idx, t.bps, h.status, h.deadline, h.wallet FROM team_members t LEFT JOIN held_shares h USING (mint, idx) WHERE t.mint = $1 ORDER BY t.idx;
+-- scanner: the newest coins
+SELECT * FROM scan_coins ORDER BY created_slot DESC, mint LIMIT 50;
+-- scanner: the 100 wallets that bought the most of a coin, each with its live label of one kind ($2) or NULLs
+SELECT w.*, l.display_name, l.source_url, l.source_kind
+  FROM scan_wallets w LEFT JOIN wallet_labels l ON l.address = w.wallet AND l.kind = $2 AND l.removed_at IS NULL
+ WHERE w.mint = $1 AND w.buys > 0 ORDER BY w.bought DESC, w.wallet LIMIT 100;
+-- scanner: wallets whose first buy was in the coin's creation slot (1 to 9 slots after it: first_buy_offset BETWEEN 1 AND 9)
+SELECT wallet, bought, first_buy_signature FROM scan_wallets WHERE mint = $1 AND first_buy_offset = 0;
 ```
 

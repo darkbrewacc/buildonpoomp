@@ -3,11 +3,15 @@ import { getPlatformState } from "@bop/sdk";
 import { instanceLockName, startupVerdict } from "./guards.js";
 import { lockClient, takeInstanceLock, type InstanceLock } from "./instance-lock.js";
 import { Chain } from "./chain.js";
-import { describeConfig, loadConfig } from "./config.js";
+import { describeConfig, hostOf, loadConfig } from "./config.js";
 import { healthSnapshot, startHealthServer } from "./health.js";
 import { Keeper } from "./keeper.js";
 import { createLogger, errorMessage } from "./log.js";
 import { DryRepo, PgRepo, type Repo } from "./repo.js";
+import { PgScanRepo } from "./repo-scan.js";
+import { scannerVerdict } from "./scanner/guards.js";
+import { Scanner } from "./scanner/scanner.js";
+import { BlockFollower } from "./scanner/source.js";
 
 async function main(): Promise<void> {
   const cfg = loadConfig();
@@ -50,12 +54,47 @@ async function main(): Promise<void> {
   }
 
   const keeper = new Keeper(cfg, chain, repo, log);
+  // The coin scanner (docs/SCANNER.md): off unless SCANNER_ENABLED=true. It is given a connection and SQL of its
+  // own, never the keys or `chain`, and it runs in a loop of its own. Whatever goes wrong while it is set up, or
+  // later inside it, is logged and the keeper carries on without it. A wrong SCANNER_* setting is one of those.
+  let scanner: Scanner | null = null;
+  let scanRepo: PgScanRepo | null = null;
+  if (cfg.scannerConfigError) log.child({ part: "scanner" }).error("a scanner setting is wrong: the scanner stays off and the keeper runs without it", { error: cfg.scannerConfigError });
+  if (cfg.scanner.enabled) {
+    const slog = log.child({ part: "scanner" });
+    try {
+      if (cfg.dryRun || !cfg.databaseUrl) slog.warn("SCANNER_ENABLED is set, but a dry run writes nothing: the scanner stays off");
+      else {
+        // A Connection of the scanner's own, never the keeper's object: its block reads are many and large, and a
+        // rate limit answered to them must not make a crank's read wait behind their retries. With SCANNER_RPC_URL
+        // it is a node of its own as well, which is what keeps the two apart for good: on one URL they still share
+        // that plan's rate limit (README, "The coin scanner").
+        const own = cfg.scannerRpcUrl !== null;
+        const scanConnection = new Connection(cfg.scannerRpcUrl ?? cfg.rpcUrl, { commitment: cfg.scanner.commitment });
+        const scanGenesis = own ? await scanConnection.getGenesisHash().catch(() => null) : genesisHash;
+        const sv = own ? scannerVerdict({ rpcUrl: cfg.scannerRpcUrl!, rpcUrlName: "SCANNER_RPC_URL" }, process.env, scanGenesis, genesisHash) : scannerVerdict(cfg, process.env, scanGenesis);
+        if (sv.refusals.length > 0) for (const r of sv.refusals) slog.error("the scanner stays off", { cluster: sv.cluster, reason: r });
+        else {
+          scanRepo = PgScanRepo.connect(cfg.databaseUrl, cfg.databaseSsl);
+          await scanRepo.ping();
+          scanner = new Scanner({ cfg: cfg.scanner, source: new BlockFollower(scanConnection, { commitment: cfg.scanner.commitment, concurrency: cfg.scanner.blockConcurrency }), repo: scanRepo, log: slog, connection: scanConnection });
+          slog.info("scanner on", { cluster: sv.cluster, rpcHost: hostOf(cfg.scannerRpcUrl ?? cfg.rpcUrl), ownNode: own, ...cfg.scanner });
+          if (!own && sv.cluster !== "local") slog.warn("the scanner reads through the keeper's own RPC_URL and shares its rate limit with the cranks; on a public cluster give it SCANNER_RPC_URL, or run it as a service of its own (src/scanner/main.ts)");
+        }
+      }
+    } catch (e) {
+      slog.error("the scanner could not be set up and stays off", { error: errorMessage(e) });
+      await scanRepo?.close().catch(() => {});
+      scanner = null;
+      scanRepo = null;
+    }
+  }
   const startedAt = new Date().toISOString();
   const longest = Math.max(...Object.values(cfg.intervals)) * 1000;
   const server = await startHealthServer(
     cfg.port,
     // the loop stamps lastLoopAt at least once a second while idle; a long task (a big snapshot) may hold it for a while
-    () => healthSnapshot({ stopping: keeper.isStopping, staleMs: Date.now() - keeper.lastLoopAt, longestIntervalMs: longest, dryRun: cfg.dryRun, startedAt, keeper: cfg.keeper.publicKey.toBase58(), programId: cfg.programId.toBase58(), coins: keeper.coinCount, upstream: keeper.upstreamStatus, overruns: keeper.overruns, alerts: keeper.alerts, tasks: keeper.status }),
+    () => healthSnapshot({ stopping: keeper.isStopping, staleMs: Date.now() - keeper.lastLoopAt, longestIntervalMs: longest, dryRun: cfg.dryRun, startedAt, keeper: cfg.keeper.publicKey.toBase58(), programId: cfg.programId.toBase58(), coins: keeper.coinCount, upstream: keeper.upstreamStatus, overruns: keeper.overruns, alerts: keeper.alerts, tasks: keeper.status, scanner: scanner?.report() ?? null }),
     keeper.files,
   );
   const addr = server.address();
@@ -65,10 +104,14 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     log.info("shutting down", { signal });
+    // the scanner is asked first, so both wind down at once; it sends nothing, so a pass cut short is simply read again
+    const scanStopped = scanner?.stop();
     const clean = await keeper.stop();
     if (!clean) log.warn("a task was still running after the shutdown timeout; exiting anyway (its transaction, if any, is re-checked on the next start)");
+    if (scanStopped && !(await scanStopped)) log.warn("the scanner was still in a pass after the shutdown timeout; exiting anyway (it reads the slot again on the next start)");
     await new Promise<void>((r) => server.close(() => r()));
     await lock?.release();
+    await scanRepo?.close().catch((e) => log.warn("scanner database close failed", { error: errorMessage(e) }));
     await repo.close().catch((e) => log.warn("database close failed", { error: errorMessage(e) }));
     log.info("stopped");
     process.exit(clean ? 0 : 1);
@@ -93,6 +136,7 @@ async function main(): Promise<void> {
   log.info("health endpoint listening", { port: typeof addr === "object" && addr ? addr.port : cfg.port, path: "/healthz", files: ["/epoch-files/<mint>/<asset>/<epoch id>.json", "/epoch-files/<mint>/index.json", "/samples/<mint>/<sample id>.bin", "/early/<mint>.json"] });
 
   keeper.start();
+  scanner?.start();
 }
 
 main().catch((e) => {

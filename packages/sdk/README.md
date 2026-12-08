@@ -21,8 +21,9 @@ Everything builds instructions or unsigned transactions. Nothing in this package
 9. [Events](#events)
 10. [PDAs, quotes and constants](#pdas-quotes-and-constants)
 11. [Version 3: the new rules](#version-3-the-new-rules)
-12. [pump.fun compatibility (P0)](#pumpfun-compatibility-p0)
-13. [Types](#types)
+12. [The coin scanner](#the-coin-scanner-scants)
+13. [pump.fun compatibility (P0)](#pumpfun-compatibility-p0)
+14. [Types](#types)
 
 ## Use it from another package
 
@@ -493,6 +494,22 @@ Nothing, unless it touches one of these. Every addition is optional and every de
 | `holderBreakdown(rows, HolderBreakdownInput)` | `HolderBreakdown`: the figures behind a coin's holders section |
 
 `verifyEpochFile` reads versions 1 and 2. On a version 2 file it recomputes weights from `countable`. Optional inputs: `countedBuys` (recomputes every `countable` and finds a wallet let in or left out), `onChain.sniperWindowSlots` (a round that ignores or changes the coin's window is refused), and `connection` with `programId` (a `resets` marker is accepted only when that transaction holds a `StalledRewardsReleased` event of this program for this mint).
+
+## The coin scanner (`scan.ts`)
+
+For the scanner of `docs/SCANNER.md`: reading pump.fun itself, every coin, without knowing a mint first. Everything here is pure: the caller fetches the transaction, and nothing signs, sends or reads a node. The figures are what was read and the rule it was read by, never a score or a verdict; a wallet is a wallet, not a person.
+
+| Export | Purpose |
+|---|---|
+| `parsePumpTransaction(tx, signature)` | `PumpTransactionEvents`: every pump.fun and PumpSwap event of one fetched transaction (`ScanTransaction`: a `getTransaction` answer, or a `getBlock` entry with the block's `slot` and `blockTime` added), for all coins in it: `creations` (`ScanCreation`), `trades` (curve rows, the `TradeRecord` of `parseTradeEvents`), `completions` (`ScanCompletion`), `migrations` (`ScanMigration`, with the pool), `poolCreations` (`ScanPoolCreation`), `poolTrades` (`ScanPoolTrade`: keyed by `pool`, no mint) and `undecoded` (`ScanUndecoded`: an event whose body did not match the vendored layout, counted and never guessed at). A failed transaction gives empty lists. Every event carries `ScanEventCommon` (`signature`, `eventIndex`, `slot`, `blockTime`); `eventIndex` is the count `parseTradeEvents` uses, so (signature, eventIndex) names one event across re-reads. |
+| `poolTradeRecord(row, mint, quoteMint?)` | a pool trade as a full `TradeRecord`, once the caller knows the pool's coin |
+| `applyTradesToWallets(rows, createdSlots?, prior?)` | `ScanWalletTotals[]` per coin and wallet from trade rows (`ScanTradeInput`) in chain order: coins bought and sold, buy and sell counts, the first buy's slot and signature and its slot offset from the coin's creation slot. A total carried in through `prior` keeps its offset when `createdSlots` does not name its coin again |
+| `topBuyers(rows, limit = 100)` | the wallets of one coin that bought the most coins, ties by address |
+| `launchFigures(rows, exclude?)` | `LaunchFigures`: wallets whose first buy was in the creation slot, every group of two or more of them that share one transaction, and wallets whose first buy was in slots 1 to `SNIPER_DISPLAY_SLOTS - 1` after it |
+| `holdersTop(balancesByOwner, excludedOwners?, limit = 100)` | `HoldersTop`: the count of owners above zero and the largest of them, ties by address |
+| `scanExcludedOwners(mint, pool?)` | the owners that are not holders of a coin with no vault: the curve, the pool and its authorities, the burn addresses |
+
+The first buy here goes by the `user` of pump.fun's trade event; the early-buy rule above goes by balance changes. Not measured: buys sent as several transactions in one block, and wallets funded from one source.
 
 ## pump.fun compatibility (P0)
 
