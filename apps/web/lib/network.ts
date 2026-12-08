@@ -54,11 +54,14 @@ export function notEnabledMessage(network: Network): string {
   return base;
 }
 
+/** The notice every status line ends on, on every network. */
+export const NOT_AFFILIATED = "Not affiliated with pump.fun.";
+
 /** "Devnet preview. Not affiliated with pump.fun." for the share picture, the page description and the 404 page. */
 export function statusSentence(network: Network, opts: { lower?: boolean } = {}): string {
   const label = previewLabel(network);
   const head = label ? `${label[0].toUpperCase()}${label.slice(1)}. ` : "";
-  const text = `${head}Not affiliated with pump.fun.`;
+  const text = `${head}${NOT_AFFILIATED}`;
   return opts.lower ? text.toLowerCase() : text;
 }
 

@@ -13,6 +13,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const skip = url ? false : "TEST_DATABASE_URL not set";
 const all = loadMigrations(path.resolve(here, ".."));
 const SCAN = "0006_scanner";
+/** The file after it (test/scanner-labels.test.ts): it adds columns to three of these tables, so it cannot be applied without 0006. */
+const AFTER = "0007_scanner_labels";
 const TABLES = ["scan_coins", "scan_trades", "scan_wallets", "scan_holders", "scan_cursors", "wallet_labels"];
 const U64 = "18446744073709551615";
 
@@ -59,8 +61,8 @@ const col = (type: string, nullable = false, def: string | null = null): Col => 
 const indexDef = async (c: pg.Client, name: string) => String((await c.query("SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname = $1", [name])).rows[0]?.indexdef);
 const plan = async (c: pg.Client, sql: string, params: unknown[] = []) => (await c.query(`EXPLAIN ${sql}`, params)).rows.map((r) => r["QUERY PLAN"]).join(" ");
 
-test("0006 is the last migration file", () => {
-  assert.equal(all.at(-1)!.version, SCAN);
+test("0006 is followed by 0007 and nothing else", () => {
+  assert.deepEqual(all.slice(-2).map((m) => m.version), [SCAN, AFTER]);
 });
 
 test("0006 text: additive, inserts no row, references no other table, and names nothing that was ruled out", () => {
@@ -109,14 +111,14 @@ test("0006 needs nothing but itself, and applies on top of a database that stopp
     assert.deepEqual(tables, [...TABLES].sort());
   });
   await withDb(async (c) => {
-    await migrate(c, all.filter((m) => m.version !== SCAN));
+    await migrate(c, all.filter((m) => m.version !== SCAN && m.version !== AFTER));
     await c.query(`INSERT INTO coins (mint, vault, inbox, launcher, creator_wallet, platform_fee_bps, buyback_bps, holders_bps, creator_bps, buyback_max_spend_lamports, buyback_min_interval_secs, buyback_max_slippage_bps, created_at)
       VALUES ('old', 'oldv', 'oldi', 'L', 'C', 100, 5000, 3000, 2000, 1000, 60, 300, now())`);
     await c.query("INSERT INTO trades (mint, signature, event_index, slot, block_time, venue, side, trader, token_amount, quote_amount, price, market_cap_after) VALUES ('old', 'oldsig', 0, 5, now(), 'curve', 'buy', 'W', 1000, 1, 1, 1)");
-    const shape = async () => (await c.query("SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name NOT IN ('scan_coins', 'scan_trades', 'scan_wallets', 'scan_holders', 'scan_cursors', 'wallet_labels', 'schema_migrations') ORDER BY 1, 2")).rows;
+    const shape = async () => (await c.query("SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name NOT IN ('scan_coins', 'scan_trades', 'scan_wallets', 'scan_holders', 'scan_cursors', 'wallet_labels', 'scan_identity_checks', 'schema_migrations') ORDER BY 1, 2")).rows;
     const had = await shape();
     const r = await migrate(c, all);
-    assert.deepEqual(r.applied, [SCAN]);
+    assert.deepEqual(r.applied, [SCAN, AFTER]);
     assert.deepEqual(await shape(), had, "no table that existed gained or lost a column");
     assert.deepEqual((await c.query("SELECT (SELECT count(*) FROM coins)::int AS coins, (SELECT count(*) FROM trades)::int AS trades")).rows[0], { coins: 1, trades: 1 });
   });
@@ -158,8 +160,9 @@ test("column shapes: every column, its type, whether it may be NULL, its default
     });
     assert.deepEqual(await columns(c, "scan_holders"), {
       mint: col("text"), slot: col("bigint"), taken_at: col("timestamp with time zone"), supply: col("numeric(20,0)"), holders: col("integer"), top: col("jsonb"),
+      labelled: col("jsonb", false, "'[]'::jsonb"), // 0007
     });
-    assert.deepEqual(await columns(c, "scan_cursors"), { source: col("text"), slot: col("bigint"), start_slot: col("bigint"), updated_at: col("timestamp with time zone", false, "now()") });
+    assert.deepEqual(await columns(c, "scan_cursors"), { source: col("text"), slot: col("bigint"), start_slot: col("bigint"), updated_at: col("timestamp with time zone", false, "now()"), cluster: col("text", true) /* 0007 */ });
     assert.deepEqual(await columns(c, "wallet_labels"), {
       address: col("text"), kind: col("text"), display_name: col("text"), source_url: col("text"), source_kind: col("text"), added_at: col("timestamp with time zone", false, "now()"), added_by: col("text"),
       removed_at: col("timestamp with time zone", true), removed_why: col("text", true),

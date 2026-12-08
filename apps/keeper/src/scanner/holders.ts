@@ -6,6 +6,11 @@
 // `scan_holders` row. Every figure is a sum of rows that were read, with the
 // slot they were read at; nothing is estimated. It signs and sends nothing.
 //
+// The same rows also say which labelled wallets hold the coin, at any rank
+// (`labelledHolders` of @bop/sdk, written to `scan_holders.labelled`): the
+// live label addresses are read from the database once per pass, and the
+// snapshot costs no further read of the node for it.
+//
 // The read is the heaviest one the scanner makes, so it is never made for
 // every coin: only coins that traded since their last snapshot, at most
 // SCANNER_HOLDERS_MAX_COINS_PER_TICK per pass, inside the task's time budget.
@@ -15,7 +20,7 @@
 // so it cannot hold the front of the queue.
 import { PublicKey, type Connection } from "@solana/web3.js";
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { holdersTop, scanExcludedOwners } from "@bop/sdk";
+import { SCAN_LABELLED_MAX, holdersTop, labelledHolders, scanExcludedOwners } from "@bop/sdk";
 import { errorMessage, type Logger } from "../log.js";
 import type { ScanHoldersDue, ScanRepo } from "../repo-scan.js";
 import { fetchTokenAccounts } from "../snapshot.js";
@@ -75,6 +80,9 @@ export async function scanHolders(deps: ScanHoldersDeps): Promise<ScanHoldersRes
   for (const [mint, until] of deps.paused) if (until <= at) deps.paused.delete(mint);
   const picked = await deps.repo.holdersDue(deps.maxCoinsPerTick, [...deps.paused.keys()]);
   out.picked = picked.length;
+  if (picked.length === 0) return out;
+  // once per pass: a label added while the pass runs is in the next snapshot
+  const labelled = new Set(await deps.repo.liveLabelAddresses());
   for (let i = 0; i < picked.length; i++) {
     const coin = picked[i]!;
     if (deps.stopping()) break;
@@ -88,10 +96,16 @@ export async function scanHolders(deps: ScanHoldersDeps): Promise<ScanHoldersRes
       const snap = await fetchTokenAccounts(deps.connection, mint, undefined, program);
       const supply = BigInt((await deps.connection.getTokenSupply(mint, "confirmed")).value.amount);
       // `holdersTop` adds up an owner's accounts. The pool a move to PumpSwap named is passed on, which is what a coin with another quote mint needs.
-      const figures = holdersTop(snap.rows.map((r) => [r.owner, r.amount] as const), scanExcludedOwners(mint, coin.pool ?? undefined), SCAN_HOLDERS_TOP);
-      await deps.repo.saveHolders({ mint: coin.mint, slot: snap.slot, takenAt: new Date(deps.now() * 1000), supply, holders: figures.holders, top: figures.top.map((t) => ({ wallet: t.wallet, amount: t.tokens.toString() })) });
+      const balances = snap.rows.map((r) => [r.owner, r.amount] as const);
+      const excluded = new Set(scanExcludedOwners(mint, coin.pool ?? undefined));
+      const figures = holdersTop(balances, excluded, SCAN_HOLDERS_TOP);
+      // the labelled wallets among the same rows, at any rank; what is not a holder is not a labelled holder either
+      const named = labelledHolders(balances, labelled, excluded, SCAN_LABELLED_MAX);
+      const amounts = (list: readonly { wallet: string; tokens: bigint }[]) => list.map((t) => ({ wallet: t.wallet, amount: t.tokens.toString() }));
+      await deps.repo.saveHolders({ mint: coin.mint, slot: snap.slot, takenAt: new Date(deps.now() * 1000), supply, holders: figures.holders, top: amounts(figures.top), labelled: amounts(named.holders) });
       out.written += 1;
-      deps.log.debug("holders snapshot written", { mint: coin.mint, slot: snap.slot, holders: figures.holders, tokenAccounts: snap.rows.length, lastTradeSlot: coin.lastTradeSlot });
+      if (named.total > named.holders.length) deps.log.warn("more labelled wallets hold the coin than one snapshot keeps; the largest are stored", { mint: coin.mint, labelledHolders: named.total, kept: named.holders.length });
+      deps.log.debug("holders snapshot written", { mint: coin.mint, slot: snap.slot, holders: figures.holders, labelledHolders: named.holders.length, tokenAccounts: snap.rows.length, lastTradeSlot: coin.lastTradeSlot });
     } catch (e) {
       out.failed += 1;
       deps.paused.set(coin.mint, deps.now() + SCAN_HOLDERS_FAILED_PAUSE_SECS);

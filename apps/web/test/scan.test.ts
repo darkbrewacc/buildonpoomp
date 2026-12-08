@@ -9,13 +9,16 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { resolveConfig } from "../lib/config";
+import type { Network } from "../lib/network";
+import { WHALE_SHARE_BPS, isWhale, whalePercent, whaleRuleFitsTop } from "../lib/scan-whale";
 import { ALL, FILTERS, SCAN, SECTIONS, WALLETS_LINE } from "../lib/copy/scan";
 import {
-  FIRST_ROWS, LIST_CAP, PAGE_SIZE, SCAN_FILTERS, SNIPER_FIRST_OFFSET, SNIPER_LAST_OFFSET,
+  FIRST_ROWS, LABELLED_CAP, LABEL_CAP, LIST_CAP, PAGE_SIZE, SCAN_CLUSTERS, SCAN_FILTERS, SNIPER_FIRST_OFFSET, SNIPER_LAST_OFFSET,
+  noPumpLine, scanAddressUrl, scanLinks, scanNetworkOf, scanStatus, scanTxUrl, shownLabel,
   GROUP_CAP, bundledSection, buyersSection, coinFactRows, coinHeading, coinLabel, coinPageTitle, cursorText, foldLookalikes, hasHouseWord, holdersSection, holdsLink, kolSection,
   listMessage, listPath, listRowView, looksDisguised, pageOf, pageStatus, parseCursor, parseFilter, parseHouseWords, parsePage, pastEnd, pinOf, plainText, readAtLine, scanCoinPath,
   sectionHead, shortKey, shortTop, shownName, shownSymbol, slotText, snipersSection, stampText, standOf, stateWord, wholeCoins,
-  type ScanCoin, type ScanCoinFacts, type ScanHolders, type ScanList, type ScanListCoin, type ScanWallet,
+  type ScanCoin, type ScanCoinFacts, type ScanHolders, type ScanLabel, type ScanList, type ScanListCoin, type ScanNetwork, type ScanWallet,
 } from "../lib/scan";
 import { SCAN_HOME_LABEL, SCAN_PATH, scanHomeLink } from "../lib/scan-link";
 
@@ -97,14 +100,14 @@ test("wording: facts only. No judgement, no price talk, no dash, and never the w
   assert.equal(SCAN.notMeasured, "Not measured yet.");
   noFigure(SCAN.notMeasured);
   assert.equal(WALLETS_LINE, "These are wallets, not people: one person can use many wallets.");
-  assert.equal(SCAN.kolSlot, "KOL list to confirm. No labelled wallet is on file.");
+  assert.equal(SCAN.kolSlot, "KOL list to confirm. No KOL label is on file.");
   assert.match(SCAN.notMeasuredBody, /several transactions in one block/);
   assert.match(SCAN.notMeasuredBody, /funded from one source/);
   assert.deepEqual([FILTERS.all, FILTERS.curve, FILTERS.completed], ["all", "still on the curve", "completed"]);
 });
 
 test("the owner's headings are printed only beside their rule and the wallets line, and the rules are the spec's", () => {
-  assert.deepEqual([SECTIONS.bundled.title, SECTIONS.snipers.title, SECTIONS.kols.title], ["Bundled buys", "Snipers", "KOLs"]);
+  assert.deepEqual([SECTIONS.bundled.title, SECTIONS.snipers.title, SECTIONS.kols.title], ["Bundled buys", "Snipers", "KOLs and whales"]);
   for (const key of Object.keys(SECTIONS) as (keyof typeof SECTIONS)[]) {
     const head = sectionHead(key);
     assert.deepEqual(head, { title: SECTIONS[key].title, rule: SECTIONS[key].rule, wallets: WALLETS_LINE });
@@ -117,37 +120,152 @@ test("the owner's headings are printed only beside their rule and the wallets li
     buyers: ["bought the most coins since", "by coins bought"],
     bundled: ["first buy was in the coin's creation slot", "group of two or more"],
     snipers: ["first buy was in slots 1 to 9 after creation"],
-    kols: ["buyers whose address has a live"],
+    kols: ["that held more than zero in the holders snapshot, at any rank", "wallets in the holders snapshot holding at least", "the bonding curve, the pool and burn addresses are not holders, so never whales"],
   })) {
     for (const phrase of phrases) {
       assert.ok(spec.includes(phrase), `the spec no longer says: ${phrase}`);
       assert.ok(SECTIONS[key as keyof typeof SECTIONS].rule.toLowerCase().includes(phrase), `${key}: the rule no longer says: ${phrase}`);
     }
   }
+  // the second fact under the KOL heading has its own rule, the spec's
+  assert.ok(spec.includes("buyers whose address has a live") && SCAN.kolBoughtRule.toLowerCase().includes("whose address has a live label on file"));
+  assert.match(SCAN.kolBoughtRule, /^Rule: /);
   // Outside the three headings and their rules, the words appear only in lines printed inside the same section.
-  const inSection = new Set<string>([SCAN.kolSlot, SCAN.kolNoneBought, SCAN.kolCaption, SCAN.snipersCaption, SCAN.bundledCaption, SCAN.notMeasuredBody, ...Object.values(SECTIONS).flatMap((s) => [s.title, s.rule])]);
-  for (const line of ALL) if (/bundle|sniper|\bkols?\b/i.test(line)) assert.ok(inSection.has(line), `an owner's word outside its section: ${line}`);
+  const inSection = new Set<string>([SCAN.kolSlot, SCAN.kolNoneBought, SCAN.kolCaption, SCAN.whalesMayBeShort, SCAN.markWhale, SCAN.markBoth, SCAN.snipersCaption, SCAN.bundledCaption, SCAN.notMeasuredBody, ...Object.values(SECTIONS).flatMap((s) => [s.title, s.rule])]);
+  for (const line of ALL) if (/bundle|sniper|\bkols?\b|whale/i.test(line)) assert.ok(inSection.has(line), `an owner's word outside its section: ${line}`);
   // No component or page types a heading itself: each comes from sectionHead through <Head>, which prints all three parts.
   const parts = readFileSync("components/scan/ScanParts.tsx", "utf8");
   assert.match(parts, /\{head\.title\}[\s\S]*\{head\.rule\}[\s\S]*\{head\.wallets\}/);
   for (const file of [...readdirSync("components/scan").map((f) => `components/scan/${f}`), "app/(site)/scan/page.tsx", "app/(site)/scan/[mint]/page.tsx"]) {
     const code = readFileSync(file, "utf8").split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
     assert.ok(!/SECTIONS/.test(code), `${file}: take a heading from sectionHead, never from SECTIONS`);
-    assert.ok(!/Bundled buys|Snipers|KOLs/.test(code), `${file}: a heading typed by hand`);
+    assert.ok(!/Bundled buys|Snipers|KOLs|Whales/.test(code), `${file}: a heading typed by hand`);
     assert.ok(!/<img|<Image|next\/image|\buri\b|fetch\(/.test(code), `${file}: no picture and no fetch of a stranger's coin`);
   }
 });
 
-test("every scanner view says not affiliated with pump.fun through the site's network helper", () => {
+test("every scanner view says not affiliated with pump.fun, and its status line comes from one helper", () => {
   const parts = readFileSync("components/scan/ScanParts.tsx", "utf8");
-  assert.match(parts, /statusSentence\(NETWORK\)/);
+  // one helper makes every status line (lib/scan.ts, scanStatus), from the site's network and the scanner's own
+  assert.equal((parts.match(/scanStatus\(NETWORK, /g) ?? []).length, 2);
+  assert.ok(!/statusSentence/.test(parts));
+  const lib = readFileSync("lib/scan.ts", "utf8");
+  assert.match(lib, /import \{ NOT_AFFILIATED, explorerNameOf, explorerQueryOf, previewLabel, statusSentence, type Network \} from "\.\/network";/);
+  assert.ok(!/["'`][^"'`\n]*(devnet preview|Not affiliated)/.test(lib), "the site's own status words are lib/network.ts's");
   for (const file of ["components/scan/ScanList.tsx", "components/scan/ScanCoin.tsx"]) {
     const code = readFileSync(file, "utf8");
     assert.ok((code.match(/<ViewFoot/g) ?? []).length >= 2, `${file}: every state of the view has its foot`);
     // the status line stands in the dialog's lede, which never scrolls away; a foot may leave it out only there
-    assert.match(code, /lede=\{<LedeWithStatus lede=\{SCAN\.(listLede|coinLede)\} \/>\}/, `${file}: the status line is in the lede`);
-    assert.ok(!/devnet/i.test(code), `${file}: the network is named by lib/network.ts`);
+    assert.match(code, /lede=\{<LedeWithStatus lede=\{SCAN\.(listLede|coinLede)\}>[\s\S]*?<\/LedeWithStatus>\}/, `${file}: the status line is in the lede`);
+    assert.ok(!/devnet|mainnet/i.test(code), `${file}: the network is named by lib/network.ts and lib/scan.ts`);
   }
+  // the list's frame never waits for the database: its status line streams in, and until then it is the site's own
+  const list = readFileSync("components/scan/ScanList.tsx", "utf8");
+  assert.match(list, /<Suspense fallback=\{<Status scan=\{null\} view="list" \/>\}><ListStatus query=\{query\} \/><\/Suspense>/);
+  assert.match(list, /return <Status scan=\{list\.network\} view="list" \/>;/);
+  assert.match(readFileSync("components/scan/ScanCoin.tsx", "utf8"), /<Status scan=\{read\.facts\.network\} view="coin" \/>/);
+});
+
+const SITES: Network[] = ["devnet", "localnet", "none", "mainnet-beta"];
+const SCANS: (ScanNetwork | null)[] = [null, "unrecorded", ...SCAN_CLUSTERS];
+
+test("the scanner's network: one name out of every cursor row, or not recorded, never a guess", () => {
+  assert.deepEqual([...SCAN_CLUSTERS], ["mainnet-beta", "devnet", "testnet", "localnet"]);
+  for (const name of SCAN_CLUSTERS) {
+    assert.equal(scanNetworkOf([name]), name);
+    assert.equal(scanNetworkOf([name, name, name]), name);
+    // a row written before the column, beside one written after: not one network
+    assert.equal(scanNetworkOf([name, null]), "unrecorded");
+  }
+  assert.equal(scanNetworkOf([]), "unrecorded", "no source has stored a cursor");
+  assert.equal(scanNetworkOf([null]), "unrecorded");
+  assert.equal(scanNetworkOf(["mainnet-beta", "devnet"]), "unrecorded", "two sources that disagree");
+  for (const junk of ["mainnet", "Mainnet-Beta", "", undefined, 1]) assert.equal(scanNetworkOf([junk]), "unrecorded", String(junk));
+  // read in the view's own snapshot, from the cursor rows the read point comes from
+  const read = readFileSync("lib/scan-read.ts", "utf8");
+  assert.match(read, /SELECT k\.slot::text AS slot, k\.start_slot::text AS start_slot, k\.updated_at, k\.cluster FROM scan_cursors k/);
+  assert.match(read, /network: rows\.length === 0 \? null : scanNetworkOf\(rows\.map\(\(r\) => r\.cluster\)\)/, "no cursor row: nothing was read, so no network is called unrecorded");
+  assert.equal((read.match(/await readStand\(q\)/g) ?? []).length, 2);
+});
+
+test("the status line: the scanner's network in plain words, this site's own status, and the notice, on every pair of networks", () => {
+  // the case the owner asked for: a devnet preview whose scanner reads mainnet says all three things
+  assert.equal(scanStatus("devnet", "mainnet-beta", "list"), "This list reads mainnet. Launching here is still a devnet preview. Not affiliated with pump.fun.");
+  assert.equal(scanStatus("devnet", "mainnet-beta", "coin"), "This coin was read on mainnet. Launching here is still a devnet preview. Not affiliated with pump.fun.");
+  // the scanner on the network this build previews, or nothing read at all: the site's line, as it was before
+  for (const view of ["list", "coin"] as const) {
+    assert.equal(scanStatus("devnet", "devnet", view), "Devnet preview. Not affiliated with pump.fun.");
+    assert.equal(scanStatus("devnet", null, view), "Devnet preview. Not affiliated with pump.fun.");
+    assert.equal(scanStatus("localnet", "localnet", view), "Localnet preview. Not affiliated with pump.fun.");
+    assert.equal(scanStatus("devnet", "unrecorded", view), "The network these records were read from is not recorded. Launching here is still a devnet preview. Not affiliated with pump.fun.");
+  }
+  assert.equal(scanStatus("localnet", "mainnet-beta", "list"), "This list reads mainnet. Launching here is still a localnet preview. Not affiliated with pump.fun.");
+  assert.equal(scanStatus("none", "mainnet-beta", "list"), "This list reads mainnet. Launching here is still a preview. Not affiliated with pump.fun.");
+  assert.equal(scanStatus("devnet", "testnet", "list"), "This list reads testnet. Launching here is still a devnet preview. Not affiliated with pump.fun.");
+  // a mainnet build is no preview: the scanner's network and the notice, and no sentence about mainnet made up here
+  assert.equal(scanStatus("mainnet-beta", "mainnet-beta", "list"), "This list reads mainnet. Not affiliated with pump.fun.");
+  assert.equal(scanStatus("mainnet-beta", "devnet", "coin"), "This coin was read on devnet. Not affiliated with pump.fun.");
+  for (const site of SITES) for (const scan of SCANS) for (const view of ["list", "coin"] as const) {
+    const line = scanStatus(site, scan, view);
+    const at = `${site}, ${scan}, ${view}: ${line}`;
+    assert.match(line, /Not affiliated with pump\.fun\.$/, at);
+    // while this site is a devnet preview the line says so, whatever the scanner reads
+    assert.equal(/devnet preview/i.test(line), site === "devnet", at);
+    // the scanner's network is named whenever it is known and is not simply the network this build previews
+    if (scan !== null && scan !== "unrecorded" && !(scan === site && site !== "mainnet-beta")) assert.ok(line.includes(scan === "mainnet-beta" ? "mainnet" : scan), at);
+    assert.equal(/mainnet/.test(line), scan === "mainnet-beta", at);
+    assert.equal(/not recorded/.test(line), scan === "unrecorded", at);
+    assert.ok(!/mainnet-beta|undefined|null/.test(line), at);
+  }
+});
+
+test("links out follow the scanner's network, never the site's; with none on record nothing is linked", () => {
+  const sig = SIG;
+  for (const site of SITES) {
+    const main = scanLinks("mainnet-beta", site, "https://rpc.example.com");
+    assert.deepEqual(main, { query: "", explorer: "Solana Explorer", pump: true, words: "mainnet" }, site);
+    assert.equal(scanAddressUrl(main, A), `https://explorer.solana.com/address/${A}`);
+    assert.equal(scanTxUrl(main, sig), `https://explorer.solana.com/tx/${sig}`);
+    assert.equal(noPumpLine(main), null);
+    const dev = scanLinks("devnet", site, "https://rpc.example.com");
+    assert.deepEqual(dev, { query: "?cluster=devnet", explorer: "Solana Explorer", pump: false, words: "devnet" }, site);
+    assert.equal(scanAddressUrl(dev, A), `https://explorer.solana.com/address/${A}?cluster=devnet`);
+    assert.equal(noPumpLine(dev), "On devnet. pump.fun's own site lists mainnet coins only, so there is no pump.fun page to link.");
+    assert.equal(scanLinks("testnet", site, null).query, "?cluster=testnet");
+    for (const none of [null, "unrecorded"] as const) {
+      const links = scanLinks(none, site, "https://rpc.example.com");
+      assert.deepEqual([links.query, links.pump, links.words], [null, false, null]);
+      assert.deepEqual([scanAddressUrl(links, A), scanTxUrl(links, sig)], [null, null]);
+      assert.equal(noPumpLine(links), SCAN.noLinks);
+    }
+  }
+  // a local validator: the explorer is pointed at this site's RPC only when this site is on that validator too
+  const local = scanLinks("localnet", "localnet", "http://127.0.0.1:18899");
+  assert.equal(local.query, `?cluster=custom&customUrl=${encodeURIComponent("http://127.0.0.1:18899")}`);
+  assert.equal(local.explorer, "Solana Explorer, pointed at this computer");
+  // a site on another network does not know the scanner's local node: nothing is linked (never the usual local port, which may be another chain)
+  for (const site of ["devnet", "none", "mainnet-beta"] as const) {
+    const far = scanLinks("localnet", site, "https://api.devnet.solana.com");
+    assert.deepEqual([far.query, far.pump, far.words], [null, false, "localnet"], site);
+    assert.deepEqual([scanAddressUrl(far, A), scanTxUrl(far, sig)], [null, null], site);
+    assert.equal(noPumpLine(far), "On localnet, read from a node whose address this site does not know, so no address here is linked to an explorer. pump.fun's own site lists mainnet coins only.");
+  }
+  // the views take every link from these: not from the coin dialog's helpers, which follow the site's network
+  for (const file of ["components/scan/ScanCoin.tsx", "components/scan/ScanParts.tsx", "components/scan/ScanList.tsx"]) {
+    const code = readFileSync(file, "utf8");
+    assert.ok(!/explorerAddress|explorerTx|explorerName|PUMP_SITE_HAS_COIN|CLUSTER_NAME|EXPLORER_/.test(code), `${file}: a link by the site's network`);
+  }
+  const view = readFileSync("components/scan/ScanCoin.tsx", "utf8");
+  assert.match(view, /const links = scanLinks\(read\.facts\.network, NETWORK, CONFIG\.rpcUrl\);/);
+  assert.match(view, /\{links\.pump \? \(/);
+  // pump.fun's page is a link under the coin's facts, not a third button of the dialog's foot (two rows of buttons on a phone)
+  assert.equal((view.match(/pumpCoinUrl\(coin\.mint\)/g) ?? []).length, 1);
+  assert.ok(!/footer=\{[\s\S]*?pumpCoinUrl[\s\S]*?\n {8}\}/.test(view), "the foot holds the way back and the explorer only");
+  // a transaction with nowhere to link to stays on the page as text
+  assert.match(readFileSync("components/scan/ScanParts.tsx", "utf8"), /if \(!href\) return <span className=\{c\.plain\}>\{children \? SCAN\.txPlain\(shortKey\(signature\)\) : shortKey\(signature\)\}<\/span>;/);
+  assert.equal((view.match(/<Table\b/g) ?? []).length, (view.match(/<Table\s+links=\{links\}/g) ?? []).length, "every table is given the scanner's links");
+  const parts = readFileSync("components/scan/ScanParts.tsx", "utf8");
+  assert.match(parts, /if \(!href\) return <span className=\{c\.plain\}>\{text\}<\/span>;/);
 });
 
 // ---- figures ----------------------------------------------------------------------------------------------------------
@@ -192,7 +310,7 @@ test("a row of the list: name or short mint, ticker, creation time in UTC, holde
 });
 
 test("the list says one plain line instead of rows when it has none, and never a figure", () => {
-  const list = (over: Partial<ScanList> = {}): ScanList => ({ state: "ok", rows: [], newer: null, older: null, readAt: null, ...over });
+  const list = (over: Partial<ScanList> = {}): ScanList => ({ state: "ok", rows: [], newer: null, older: null, readAt: null, network: "unrecorded", ...over });
   assert.equal(listMessage(list({ rows: [listCoin()] }), { filter: "all", dir: "first" }), null);
   assert.equal(listMessage(list(), { filter: "all", dir: "first" }), "No coin has been read yet.");
   assert.equal(listMessage(list(), { filter: "curve", dir: "first" }), "No coin read so far is in this list.");
@@ -287,13 +405,16 @@ test("paging: every coin is shown once, newest first, walking down the list and 
 // ---- one coin ---------------------------------------------------------------------------------------------------------
 const coin = (over: Partial<ScanCoin> = {}): ScanCoin => ({ mint: MINT, name: "sample coin 1", symbol: "SAMPLE1", creator: A, createdSlot: "500001400", createdAt: "2027-01-05T13:58:10.000Z", createdSignature: SIG, completeSlot: null, pool: null, lastTradeSlot: "500004400", ...over });
 const wallet = (address: string, over: Partial<ScanWallet> = {}): ScanWallet => ({ wallet: address, bought: `9000000${COIN}`, sold: "0", buys: 1, sells: 0, firstBuyOffset: "0", firstBuySignature: SIG, ...over });
-const holders = (over: Partial<ScanHolders> = {}): ScanHolders => ({ slot: "500004500", takenAt: "2027-01-05T14:00:00.000Z", supply: SUPPLY, holders: 130, top: [{ wallet: A, amount: `8000000${COIN}` }, { wallet: B, amount: "500000" }], ...over });
+const holders = (over: Partial<ScanHolders> = {}): ScanHolders => ({ slot: "500004500", takenAt: "2027-01-05T14:00:00.000Z", supply: SUPPLY, holders: 130, top: [{ wallet: A, amount: `8000000${COIN}` }, { wallet: B, amount: "500000" }], labelled: [], ...over });
+/** A label's time before the sample snapshot's, and one after it. */
+const BEFORE = "2027-01-05T13:00:00.000Z";
+const AFTER = "2027-01-05T15:00:00.000Z";
 const facts = (over: Partial<ScanCoinFacts> = {}): ScanCoinFacts => ({
   coin: coin(), holders: holders(),
   buyers: { total: 2, top: [wallet(A), wallet(B, { bought: `3000000${COIN}`, sold: `1000000${COIN}`, buys: 2, sells: 1, firstBuyOffset: "4" })] },
   launch: { total: 3, wallets: [wallet(A), wallet(B), wallet(C)], groupsTotal: 1, groups: [{ signature: SIG, size: 2, wallets: [A, B] }] },
   snipers: { total: 1, wallets: [wallet(B, { firstBuyOffset: "4" })] },
-  labels: { onFile: 0, rows: [] }, readAt: READ, ...over,
+  labels: { onFile: 0, rows: [], held: [] }, readAt: READ, network: "localnet", ...over,
 });
 
 test("the coin's own facts: mint, creator, created slot and time, curve or pool state, newest trade", () => {
@@ -446,26 +567,177 @@ test("snipers: first buys in slots 1 to 9 after creation, the same span the SDK 
   assert.deepEqual([SNIPER_FIRST_OFFSET, SNIPER_LAST_OFFSET], [1, 9]);
 });
 
-test("KOLs: label rows with their source, a marked slot when no label is on file, never a made-up name", () => {
-  const slot = kolSection(facts());
-  assert.deepEqual(slot, { head: { title: "KOLs", rule: SECTIONS.kols.rule, wallets: WALLETS_LINE }, state: "slot", line: "KOL list to confirm. No labelled wallet is on file." });
-  assert.deepEqual(kolSection(facts({ labels: { onFile: 3, rows: [] } })), { head: sectionHead("kols"), state: "none", line: "No labelled wallet has bought this coin.", read: readAtLine(READ) });
+test("KOLs and whales, nothing on file: the marked slot, the snapshot's whales all the same, never a made-up name", () => {
+  const none = kolSection(facts());
+  assert.deepEqual(none.head, { title: "KOLs and whales", rule: SECTIONS.kols.rule, wallets: WALLETS_LINE });
+  assert.equal(none.state, "read");
+  if (none.state !== "read") return;
+  assert.equal(none.slot, "KOL list to confirm. No KOL label is on file.");
+  assert.deepEqual(none.bought, { title: "Labelled wallets that bought", rule: SCAN.kolBoughtRule, state: "slot" });
+  // A holds 8,000,000 of 1,000,000,000: 0.8%, under the rule. No label is claimed missing: there is no list to miss from.
+  assert.deepEqual(none.held, { state: "measured", line: "Snapshot at slot 500,004,500, 2027-01-05 14:00 UTC. Shares are of the supply in that snapshot.", labelled: null, whales: "No wallet held at least 1% of the supply in that snapshot.", rows: [], notes: [] });
+  for (const n of [Number.NaN, -1]) { const v = kolSection(facts({ labels: { onFile: n, rows: [], held: [] } })); assert.equal(v.state === "read" ? v.slot : null, SCAN.kolSlot); }
+  // a whale needs no label on file
+  const whales = kolSection(facts({ holders: holders({ top: [{ wallet: A, amount: `30000000${COIN}` }, { wallet: B, amount: `10000000${COIN}` }, { wallet: C, amount: `9999999${COIN}` }] }) }));
+  assert.ok(whales.state === "read" && whales.held.state === "measured");
+  if (whales.state !== "read" || whales.held.state !== "measured") return;
+  assert.equal(whales.slot, SCAN.kolSlot);
+  assert.equal(whales.held.whales, "2 wallets held at least 1% of the supply in that snapshot.");
+  assert.deepEqual(whales.held.rows, [
+    { wallet: A, mark: "whale", label: null, held: "30,000,000", share: "3.0%" },
+    { wallet: B, mark: "whale", label: null, held: "10,000,000", share: "1.0%" },
+  ]);
+  // no snapshot yet: one line and no figure, and the slot line stays
+  const unread = kolSection(facts({ holders: null }));
+  assert.deepEqual(unread.state === "read" ? [unread.slot, unread.held] : null, [SCAN.kolSlot, { state: "unmeasured", line: "Not measured yet." }]);
+});
+
+const label = (wallet: string, over: Partial<ScanLabel> = {}): ScanLabel => ({ wallet, name: "sample label", sourceUrl: "https://example.com/sample-label", sourceKind: "self", ...over });
+
+test("KOLs and whales, from one snapshot: labelled wallets at any rank with their source, whales by the rule, both marks on a wallet that is both", () => {
+  // A: 3% and labelled (both). B: 1.5%, no label (whale). C: labelled, far down the list (in `labelled`, not in `top`).
+  const snapshot = holders({ top: [{ wallet: A, amount: `30000000${COIN}` }, { wallet: B, amount: `15000000${COIN}` }], labelled: [{ wallet: A, amount: `30000000${COIN}` }, { wallet: C, amount: "1500000" }] });
+  const held = [label(A, { name: "provider name", sourceKind: "provider", sourceUrl: "https://example.com/lookup" }), label(C, { sourceKind: "list", sourceUrl: "https://example.com/list?page=2" })];
+  const view = kolSection(facts({ holders: snapshot, labels: { onFile: 3, newestAt: BEFORE, rows: [], held } }));
+  assert.ok(view.state === "read" && view.held.state === "measured");
+  if (view.state !== "read" || view.held.state !== "measured") return;
+  assert.equal(view.slot, null);
+  assert.equal(view.note, "A label is what its source says about a wallet. It is not this site's statement.");
+  assert.equal(view.held.line, "Snapshot at slot 500,004,500, 2027-01-05 14:00 UTC. Shares are of the supply in that snapshot.");
+  assert.equal(view.held.labelled, "2 wallets with a label on file held the coin in that snapshot.");
+  assert.equal(view.held.whales, "2 wallets held at least 1% of the supply in that snapshot.");
+  assert.deepEqual(view.held.rows, [
+    { wallet: A, mark: "label and whale", held: "30,000,000", share: "3.0%", label: { wallet: A, name: "provider name", mark: null, source: SCAN.sourceProvider, sourceUrl: "https://example.com/lookup", sourceHost: "example.com" } },
+    { wallet: B, mark: "whale", held: "15,000,000", share: "1.5%", label: null },
+    { wallet: C, mark: "label", held: "1", share: "under 0.1%", label: { wallet: C, name: "sample label", mark: null, source: "Source on file, recorded as a published list", sourceUrl: "https://example.com/list?page=2", sourceHost: "example.com" } },
+  ]);
+  assert.deepEqual(view.held.notes, []);
+  // labels on file, none of them holding, no whale
+  const quiet = kolSection(facts({ labels: { onFile: 3, newestAt: BEFORE, rows: [], held: [] } }));
+  assert.deepEqual(quiet.state === "read" && quiet.held.state === "measured" ? [quiet.slot, quiet.held.labelled, quiet.held.whales, quiet.held.rows] : null,
+    [null, "No labelled wallet held the coin in that snapshot.", "No wallet held at least 1% of the supply in that snapshot.", []]);
+  // a label removed after the snapshot is not read, so its wallet is not printed as labelled (C drops out, A is a whale only)
+  const removed = kolSection(facts({ holders: snapshot, labels: { onFile: 1, newestAt: BEFORE, rows: [], held: [] } }));
+  assert.deepEqual(removed.state === "read" && removed.held.state === "measured" ? removed.held.rows.map((r) => [r.wallet, r.mark]) : null, [[A, "whale"], [B, "whale"]]);
+  // a label added after the snapshot, on one of its 100 largest: a live label on a wallet that held the coin in it. The
+  // snapshot could not look for it further down, and the view says that limit under the table.
+  const late = kolSection(facts({ holders: holders({ top: [{ wallet: A, amount: `8000000${COIN}` }] }), labels: { onFile: 1, newestAt: AFTER, rows: [], held: [label(A)] } }));
+  assert.deepEqual(late.state === "read" && late.held.state === "measured" ? late.held.rows.map((r) => [r.wallet, r.mark, r.share]) : null, [[A, "label", "0.8%"]]);
+  assert.deepEqual(late.state === "read" && late.held.state === "measured" ? late.held.notes : null, [SCAN.labelsAfter]);
+  assert.equal(SCAN.labelsAfter, "Labels added after this snapshot was taken were looked for among its 100 largest holders only: a labelled wallet further down is not listed until the coin is measured again.");
+  // a label newer than the snapshot and no labelled wallet among the 100 largest: never "none held", which nobody measured
+  for (const newestAt of [AFTER, null, undefined, "not a time"]) {
+    const unseen = kolSection(facts({ labels: { onFile: 2, newestAt, rows: [], held: [] } }));
+    assert.deepEqual(unseen.state === "read" && unseen.held.state === "measured" ? [unseen.held.labelled, unseen.held.notes] : null, ["No labelled wallet was found holding the coin in that snapshot.", [SCAN.labelsAfter]], String(newestAt));
+  }
+  // every label older than the snapshot: the plain sentence and no note; the same moment counts as on file
+  for (const newestAt of [BEFORE, "2027-01-05T14:00:00.000Z"]) {
+    const seen = kolSection(facts({ labels: { onFile: 2, newestAt, rows: [], held: [] } }));
+    assert.deepEqual(seen.state === "read" && seen.held.state === "measured" ? [seen.held.labelled, seen.held.notes] : null, ["No labelled wallet held the coin in that snapshot.", []], newestAt);
+  }
+  // no label on file: no line about labels and no note, whatever the time says
+  const bare = kolSection(facts({ labels: { onFile: 0, newestAt: AFTER, rows: [], held: [] } }));
+  assert.deepEqual(bare.state === "read" && bare.held.state === "measured" ? [bare.held.labelled, bare.held.notes] : null, [null, []]);
+  // one wallet's count
+  const one = kolSection(facts({ holders: holders({ top: [{ wallet: A, amount: `10000000${COIN}` }], labelled: [{ wallet: A, amount: `10000000${COIN}` }] }), labels: { onFile: 1, newestAt: BEFORE, rows: [], held: [label(A)] } }));
+  assert.deepEqual(one.state === "read" && one.held.state === "measured" ? [one.held.labelled, one.held.whales] : null, ["1 wallet with a label on file held the coin in that snapshot.", "1 wallet held at least 1% of the supply in that snapshot."]);
+  // ties by address, largest first
+  const tie = kolSection(facts({ holders: holders({ top: [{ wallet: B, amount: `20000000${COIN}` }, { wallet: A, amount: `20000000${COIN}` }, { wallet: C, amount: `40000000${COIN}` }] }) }));
+  assert.deepEqual(tie.state === "read" && tie.held.state === "measured" ? tie.held.rows.map((r) => r.wallet) : null, [C, ...[A, B].sort()]);
+});
+
+test("KOLs and whales that do not read whole print no figure", () => {
+  const good = { wallet: A, amount: `30000000${COIN}` };
+  const unmeasured = { state: "unmeasured", line: "Not measured yet." };
+  const heldOf = (h: Partial<ScanHolders>, held: ScanLabel[] = []) => { const v = kolSection(facts({ holders: holders(h), labels: { onFile: 1, newestAt: BEFORE, rows: [], held } })); return v.state === "read" ? v.held : null; };
+  for (const bad of [
+    { labelled: null }, { labelled: "[]" }, { labelled: [{ wallet: "nope", amount: "1" }] }, { labelled: [{ wallet: A, amount: "0" }] }, { labelled: [{ wallet: A, amount: 5 }] }, { labelled: [{ wallet: A }] }, { labelled: [null] },
+    { labelled: [good, good] }, { labelled: Array.from({ length: LABELLED_CAP + 1 }, () => good) },
+    // one wallet with two amounts: the two lists are not one read
+    { top: [good], labelled: [{ wallet: A, amount: "1" }] }, { top: [good, good] },
+    { top: "x" }, { top: [{ wallet: A, amount: "-1" }] }, { supply: "0" }, { supply: "x" }, { slot: "" }, { takenAt: "never" },
+  ] as Partial<ScanHolders>[]) assert.deepEqual(heldOf(bad), unmeasured, JSON.stringify(bad).slice(0, 80));
+  assert.equal(LABELLED_CAP, 500);
+  // a full stored list may have been cut, and says so
+  const full = heldOf({ top: [], labelled: Array.from({ length: LABELLED_CAP }, (_, i) => ({ wallet: [A, B, C][i] ?? MINT, amount: "1" })).slice(0, 3) });
+  assert.equal(full?.state, "measured");
+  const src = readFileSync("lib/scan.ts", "utf8");
+  assert.match(src, /if \(labelled\.length >= LABELLED_CAP\) notes\.push\(SCAN\.labelledCut\(LABELLED_CAP\)\);/);
+  assert.equal(SCAN.labelledCut(500), "A snapshot stores at most 500 labelled wallets, largest first, and this one is full: there may be more.");
+  // a label without a public https source, or one that does not read, is not printed and not passed off as "none": the whole section says so
+  for (const bad of [{ sourceUrl: "http://example.com/x" }, { sourceUrl: "javascript:alert(1)" }, { sourceUrl: "https://user:pw@example.com/" }, { sourceUrl: "https://exa mple.com" }, { sourceUrl: "" }, { name: "  " }, { name: "a\u202eb" }, { name: null }, { wallet: "nope" }] as Partial<ScanLabel>[]) {
+    for (const where of ["rows", "held"] as const) {
+      const labels = { onFile: 1, rows: [] as ScanLabel[], held: [] as ScanLabel[], [where]: [label(B, bad)] };
+      assert.deepEqual(kolSection(facts({ labels })), { head: sectionHead("kols"), state: "unmeasured", line: "Not measured yet." }, `${where} ${JSON.stringify(bad)}`);
+    }
+  }
+});
+
+test("the whale rule is the SDK's, its share is printed in the rule's line, and a lower share says the list may be short", () => {
+  const sdk = readFileSync("../../packages/sdk/src/labels.ts", "utf8");
+  assert.equal(WHALE_SHARE_BPS, Number(/export const WHALE_SHARE_BPS = (\d+);/.exec(sdk)?.[1]));
+  assert.equal(WHALE_SHARE_BPS, 100);
+  assert.match(sdk, /return s > 0n && a > 0n && a \* 10_000n >= s \* BigInt\(bps\);/);
+  assert.match(sdk, /bps \* topSize >= 10_000/);
+  const supply = BigInt(SUPPLY);
+  const one = supply / BigInt(100);
+  assert.deepEqual([isWhale(one, supply), isWhale(one - BigInt(1), supply), isWhale(supply, supply), isWhale(BigInt(0), supply), isWhale(one, BigInt(0))], [true, false, true, false, false]);
+  assert.deepEqual([isWhale(one / BigInt(2), supply, 50), isWhale(one, supply, 0), isWhale(one, supply, 10_001), isWhale(one, supply, 1.5)], [true, false, false, false]);
+  assert.deepEqual([whalePercent(), whalePercent(50), whalePercent(250)], ["1%", "0.5%", "2.5%"]);
+  assert.deepEqual([whaleRuleFitsTop(), whaleRuleFitsTop(99), whaleRuleFitsTop(50, 200)], [true, false, true]);
+  // the share is said once, by the constant: in the rule, the two count lines and the caption
+  for (const line of [SECTIONS.kols.rule, SCAN.heldWhales(2), SCAN.heldWhalesNone, SCAN.heldCaption]) assert.ok(line.includes(`at least ${whalePercent()} of`), line);
+  assert.ok(!/\d\s?%/.test(readFileSync("lib/copy/scan.ts", "utf8").replace(/\/\/.*$/gm, "")), "no share typed by hand in the deck");
+  // with a share under 1% the snapshot's 100 largest may not hold every whale, and the section says so
+  const low = kolSection(facts({ holders: holders({ top: [{ wallet: A, amount: `6000000${COIN}` }] }) }), 50);
+  assert.deepEqual(low.state === "read" && low.held.state === "measured" ? [low.held.rows.map((r) => r.mark), low.held.notes] : null, [["whale"], ["Whales are counted among the 100 largest holders only: with this share there may be more."]]);
+  // the docs still say the threshold waits on the owner
+  assert.match(readFileSync("../../docs/SCANNER.md", "utf8"), /threshold to confirm by the owner/);
+});
+
+test("labelled wallets that bought: a second fact under the heading, with its own rule and the point the trades were read up to", () => {
+  const none = kolSection(facts({ labels: { onFile: 3, newestAt: BEFORE, rows: [], held: [] } }));
+  assert.deepEqual(none.state === "read" ? none.bought : null, { title: "Labelled wallets that bought", rule: SCAN.kolBoughtRule, state: "none", line: "No labelled wallet has bought this coin.", read: readAtLine(READ) });
   // which wallets bought comes from the trades: both answers say up to where the trades were read
   assert.match(readAtLine(READ), /^Trades read up to slot /);
-  const label = { wallet: B, name: "sample label", sourceUrl: "https://example.com/sample-label", sourceKind: "self" as const };
-  const listed = kolSection(facts({ labels: { onFile: 2, rows: [label, { ...label, wallet: C, sourceKind: "list", sourceUrl: "https://example.com/list?page=2" }] } }));
-  assert.deepEqual(listed.state === "listed" ? listed.rows : null, [
-    { wallet: B, name: "sample label", source: "Source on file, recorded as a self-published page", sourceUrl: "https://example.com/sample-label", sourceHost: "example.com" },
-    { wallet: C, name: "sample label", source: "Source on file, recorded as a published list", sourceUrl: "https://example.com/list?page=2", sourceHost: "example.com" },
-  ]);
-  assert.equal(listed.state === "listed" ? listed.read : null, readAtLine(READ));
-  // a label without a public https source, or one that does not read, is not printed and not passed off as "none"
-  for (const bad of [{ sourceUrl: "http://example.com/x" }, { sourceUrl: "javascript:alert(1)" }, { sourceUrl: "https://user:pw@example.com/" }, { sourceUrl: "https://exa mple.com" }, { sourceUrl: "" }, { name: "  " }, { name: "a‮b" }, { wallet: "nope" }]) {
-    assert.deepEqual(kolSection(facts({ labels: { onFile: 1, rows: [{ ...label, ...bad }] } })), { head: sectionHead("kols"), state: "unmeasured", line: "Not measured yet." }, JSON.stringify(bad));
-  }
-  for (const n of [Number.NaN, -1]) assert.equal(kolSection(facts({ labels: { onFile: n, rows: [] } })).state, "slot");
+  const listed = kolSection(facts({ labels: { onFile: 2, newestAt: BEFORE, rows: [label(B), label(C, { sourceKind: "list", sourceUrl: "https://example.com/list?page=2" })], held: [] } }));
+  assert.deepEqual(listed.state === "read" && listed.bought.state === "listed" ? [listed.bought.rows, listed.bought.read] : null, [[
+    { wallet: B, name: "sample label", mark: null, source: "Source on file, recorded as a self-published page", sourceUrl: "https://example.com/sample-label", sourceHost: "example.com" },
+    { wallet: C, name: "sample label", mark: null, source: "Source on file, recorded as a published list", sourceUrl: "https://example.com/list?page=2", sourceHost: "example.com" },
+  ], readAtLine(READ)]);
   // the source line says what the record holds, never what a person did
-  for (const line of [SCAN.sourceSelf, SCAN.sourceList]) assert.ok(/^Source on file/.test(line) && !/\bby\b|party|person|\bthey\b|\bhe\b|\bshe\b/i.test(line), line);
+  for (const line of [SCAN.sourceSelf, SCAN.sourceList, SCAN.sourceProvider]) assert.ok(/^(Source on file|Label from)/.test(line) && !/\bby\b|party|person|\bthey\b|\bhe\b|\bshe\b/i.test(line), line);
+  // a provider's link is the lookup's page, which shows nothing about the one wallet: the line does not call it the label's source
+  assert.equal(SCAN.sourceProvider, "Label from a data provider's lookup. The lookup's public page");
+  assert.ok(!/public source/i.test([SCAN.kolBoughtRule, SCAN.kolCaption, SECTIONS.kols.rule, SCAN.colSource].join(" ")), "no line promises a source that can be checked for every label");
+});
+
+test("a provider's name for a wallet is a stranger's text: refused like a coin's name, and then the short address with the mark", () => {
+  assert.ok(WORDS);
+  assert.equal(LABEL_CAP, 40);
+  assert.equal(shownLabel("sample provider name", WORDS), "sample provider name");
+  assert.equal(shownLabel("x".repeat(60), WORDS), "x".repeat(40));
+  assert.equal(shownLabel("sample name", null), null, "the house list could not be read: nothing passes");
+  for (const stem of WORDS.stems.slice(0, 5)) assert.equal(shownLabel(`sample ${stem} name`, WORDS), null);
+  for (const bad of ["visit example.com", "https://example.com/x", `s${String.fromCodePoint(0x430)}mple`, "", 5, null]) assert.equal(shownLabel(bad, WORDS), null, String(bad));
+  // lib/scan-read.ts is where the list is read, so it is where a provider's name is checked; an operator's own text is not
+  const read = readFileSync("lib/scan-read.ts", "utf8");
+  assert.match(read, /name: sourceKind === "provider" \? shownLabel\(l\.display_name, list\) : l\.display_name/);
+  // refused (null): the shortened address stands where the name would, with the mark "label", in both tables
+  const refused = label(A, { name: null, sourceKind: "provider", sourceUrl: "https://example.com/lookup" });
+  const view = kolSection(facts({ holders: holders({ labelled: [{ wallet: A, amount: `8000000${COIN}` }] }), labels: { onFile: 1, newestAt: BEFORE, rows: [refused], held: [refused] } }));
+  assert.ok(view.state === "read" && view.held.state === "measured" && view.bought.state === "listed");
+  if (view.state !== "read" || view.held.state !== "measured" || view.bought.state !== "listed") return;
+  const line = { wallet: A, name: shortKey(A), mark: "label", source: SCAN.sourceProvider, sourceUrl: "https://example.com/lookup", sourceHost: "example.com" };
+  assert.deepEqual(view.bought.rows, [line]);
+  assert.deepEqual(view.held.rows, [{ wallet: A, mark: "label", label: line, held: "8,000,000", share: "0.8%" }]);
+  // the page says whose statement a label is
+  const coinView = readFileSync("components/scan/ScanCoin.tsx", "utf8");
+  assert.match(coinView, /\{kols\.slot \? null : <p className=\{c\.faint\}>\{kols\.note\}<\/p>\}/);
+  assert.match(coinView, /\{ text: r\.name, name: true, mark: r\.mark \}/);
+  // in the list of holders the mark (label, whale, or both) stands under the name in the same cell
+  assert.match(coinView, /\{ text: r\.label \? r\.label\.name : SCAN\.noLabel, name: true, mark: r\.mark \}/);
+  assert.match(readFileSync("components/scan/ScanParts.tsx", "utf8"), /value\.mark \? <>\{value\.text\}<span className="sr-only">, <\/span><span className=\{c\.mark\}>\{value\.mark\}<\/span><\/> : value\.text/, "a hidden comma stands between a name and its mark");
 });
 
 // ---- the switch -------------------------------------------------------------------------------------------------------
@@ -515,7 +787,12 @@ test("the reads touch only the scanner's tables and wallet_labels, are cached un
   assert.ok(!/\bquery\b/.test(code) && !/Promise\.all/.test(code), "a statement outside the snapshot");
   assert.match(code, /export const SCAN_TAG = "scan";/);
   assert.match(readFileSync("components/scan/actions.ts", "utf8"), /updateTag\("scan"\)/);
-  assert.ok(!/removed_at IS NOT NULL/.test(code) && (code.match(/removed_at IS NULL/g) ?? []).length === 2, "a removed label is never read");
+  assert.ok(!/removed_at IS NOT NULL/.test(code) && (code.match(/removed_at IS NULL/g) ?? []).length === 3, "a removed label is never read");
+  assert.equal((code.match(/FROM\s+wallet_labels l/g) ?? []).length, 2);
+  assert.ok((code.match(/l\.kind = 'kol' AND l\.removed_at IS NULL/g) ?? []).length === 2 && /WHERE kind = 'kol' AND removed_at IS NULL/.test(code), "every label read is of live labels of kind kol");
+  // the labelled holders come out of the snapshot's own row, and their labels are read in the same snapshot
+  assert.match(code, /SELECT slot::text AS slot, taken_at, supply::text AS supply, holders, top, labelled FROM scan_holders WHERE mint = \$1/);
+  assert.match(code, /l\.address = ANY\(\$1::text\[\]\)/);
   const pulse = readFileSync("components/scan/ScanPulse.tsx", "utf8");
   assert.match(pulse, /document\.hidden/);
   assert.ok(!/WebSocket|EventSource/.test(pulse.split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n")));
@@ -532,6 +809,15 @@ test("the seed script is for this machine only: any other database is refused be
   const code = readFileSync(script, "utf8");
   assert.match(code, /LOCAL CHECKS ONLY/);
   assert.match(code, /sample coin/);
+  // the network it writes on its cursor is a name of the scanner's, localnet unless asked; nothing in it is a real label or a real name
+  assert.match(code, /const CLUSTERS = \["mainnet-beta", "devnet", "testnet", "localnet"\];/);
+  assert.match(code, /SEED_SCAN_CLUSTER \?\? "localnet"/);
+  assert.ok(!/helius/i.test(code), "the seed names no provider");
+  for (const cluster of ["mainnet", "Devnet", "x"]) {
+    const run = spawnSync(process.execPath, [script], { env: { ...process.env, DATABASE_URL: "postgres://bop@127.0.0.1:1/postgres", SEED_SCAN_CLUSTER: cluster }, encoding: "utf8", timeout: 20_000 });
+    assert.equal(run.status, 1, cluster);
+    assert.match(run.stderr, /refused\. SEED_SCAN_CLUSTER/);
+  }
 });
 
 test("every scanner table sits in the box that scrolls sideways and says so, and a closed route dialog never leaves focus on the body", () => {
@@ -638,7 +924,7 @@ test("a stranger's name is never the site's heading, first sentence or page titl
   assert.equal(coinPageTitle(MINT), "Coin 2Dag…pnhW, scanner facts");
   assert.ok(!coinHeading(MINT).includes(loud) && !coinPageTitle(MINT).includes(loud));
   const view = readFileSync("components/scan/ScanCoin.tsx", "utf8");
-  assert.match(view, /title=\{coinHeading\(coin\.mint\)\}\n\s+lede=\{<LedeWithStatus lede=\{SCAN\.coinLede\} \/>\}/);
+  assert.match(view, /title=\{coinHeading\(coin\.mint\)\}\n\s+lede=\{<LedeWithStatus lede=\{SCAN\.coinLede\}><Status scan=\{read\.facts\.network\} view="coin" \/><\/LedeWithStatus>\}/);
   assert.ok(!/coinLabel|coin\.name|coin\.symbol/.test(view), "the coin view prints the name and ticker only as rows of the facts");
   const page = readFileSync("app/(site)/scan/[mint]/page.tsx", "utf8");
   assert.match(page, /title: coinPageTitle\(read\.facts\.coin\.mint\)/);
@@ -695,12 +981,12 @@ test("where the read stands: the furthest slot of all sources, with the span no 
   // a cursor that does not read gives no read point at all, and neither does a span that does not read
   for (const bad of [{ slot: "x", startSlot: "1", at }, { slot: "5", startSlot: "9", at }, { slot: "5", startSlot: "1", at: "never" }]) assert.equal(standOf([{ slot: "9", startSlot: "1", at }, bad]), null);
   noFigure(readAtLine({ slot: "9500", at: later, unread: { from: "x", to: "9000" } }));
-  assert.match(readFileSync("lib/scan-read.ts", "utf8"), /k\.start_slot::text AS start_slot, k\.updated_at FROM scan_cursors k ORDER BY k\.start_slot, k\.source/);
+  assert.match(readFileSync("lib/scan-read.ts", "utf8"), /k\.start_slot::text AS start_slot, k\.updated_at, k\.cluster FROM scan_cursors k ORDER BY k\.start_slot, k\.source/);
 });
 
 test("a page turned back to the newest end that came back short is shown as its pinned page at once", () => {
   const one = [listCoin({ mint: A, createdSlot: "900" })];
-  const list = (over: Partial<ScanList> = {}): ScanList => ({ state: "ok", rows: one, newer: null, older: { slot: "900", mint: A }, readAt: READ, ...over });
+  const list = (over: Partial<ScanList> = {}): ScanList => ({ state: "ok", rows: one, newer: null, older: { slot: "900", mint: A }, readAt: READ, network: "localnet", ...over });
   const back = { filter: "curve", dir: "before", cursor: { slot: "800", mint: B } } as const;
   // one coin created above a full page: "newer coins" would show a page of one row, and the pin would fill it a moment later
   assert.deepEqual(shortTop(list(), back), { filter: "curve", dir: "from", cursor: { slot: "900", mint: A } });
@@ -718,7 +1004,7 @@ test("a page turned back to the newest end that came back short is shown as its 
 
 test("an open list stays on its rows: it is pinned to the coin it started at, and newer coins are a link", () => {
   const rows = [listCoin({ mint: A, createdSlot: "900" }), listCoin({ mint: B, createdSlot: "800" })];
-  const list = (over: Partial<ScanList> = {}): ScanList => ({ state: "ok", rows, newer: null, older: null, readAt: READ, ...over });
+  const list = (over: Partial<ScanList> = {}): ScanList => ({ state: "ok", rows, newer: null, older: null, readAt: READ, network: "localnet", ...over });
   const pinned = { filter: "curve", dir: "from", cursor: { slot: "900", mint: A } } as const;
   // the newest page, and a page reached by "newer coins" that has nothing newer, can grow at the top: both are pinned
   assert.deepEqual(pinOf(list(), { filter: "curve", dir: "first" }), pinned);
@@ -756,7 +1042,7 @@ test("the pager keeps its three links in place, a page turn is announced, and fo
   assert.match(links, /onClick=\{off \? \(event: MouseEvent<HTMLAnchorElement>\) => event\.preventDefault\(\) : undefined\}/);
   // the turn is said: a status line that is always there, holding the times of the first and last coin listed
   assert.match(view, /<p className="sr-only" role="status">\{pageStatus\(list\)\}<\/p>/);
-  const list: ScanList = { state: "ok", rows: [listCoin(), listCoin({ mint: A, createdAt: "2027-01-05T13:10:00.000Z" })], newer: null, older: null, readAt: READ };
+  const list: ScanList = { state: "ok", rows: [listCoin(), listCoin({ mint: A, createdAt: "2027-01-05T13:10:00.000Z" })], newer: null, older: null, readAt: READ, network: "localnet" };
   assert.equal(pageStatus(list), "Listing coins created from 2027-01-05 13:10 to 2027-01-05 13:58 UTC.");
   assert.equal(pageStatus({ ...list, rows: [] }), null);
   assert.equal(pageStatus({ ...list, state: "down" }), null);
@@ -776,6 +1062,10 @@ test("the coin view: an error state keeps asking, long lists fold, and the holde
   assert.equal((view.match(/<Fold\b/g) ?? []).length, 2);
   assert.ok(!/g\.wallets\.map\(\(w\) => <li/.test(view) && !/kols\.rows\.map\(\(r\) => \(\s*<tr/.test(view));
   assert.match(view, /caption=\{SCAN\.kolCaption\}/);
+  assert.match(view, /caption=\{SCAN\.heldCaption\}[\s\S]*?head=\{1\}/);
+  // under the heading: the snapshot's line first, as the holders section has it, and the trades' read point under the second fact
+  assert.match(view, /<p className=\{`\$\{c\.faint\} nums`\}>\{kols\.held\.line\}<\/p>/);
+  assert.match(view, /<h4 className=\{c\.sub\}>\{kols\.bought\.title\}<\/h4>\s*<p className=\{c\.rule\}>\{kols\.bought\.rule\}<\/p>\s*<p className=\{`\$\{c\.faint\} nums`\}>\{kols\.bought\.read\}<\/p>/);
   const parts = readFileSync("components/scan/ScanParts.tsx", "utf8");
   assert.match(parts, /data-more=\{i >= FIRST_ROWS \? "" : undefined\}>\{item\.node\}<\/li>/);
   assert.match(parts, /\{items\.length > FIRST_ROWS \? <More count=\{items\.length\} \/> : null\}/);

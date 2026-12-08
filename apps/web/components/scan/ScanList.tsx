@@ -1,11 +1,11 @@
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import { FreshOnShow } from "@/components/coin-dialog/FreshOnShow";
 import { RouteDialog } from "@/components/ui/RouteDialog";
 import { FILTERS, SCAN } from "@/lib/copy/scan";
 import { SCAN_FILTERS, listMessage, listPath, listRowView, pageStatus, parsePage, pastEnd, pinOf, readAtLine, shortTop, type ScanPage } from "@/lib/scan";
 import { readScanList } from "@/lib/scan-read";
 import { OpenLink, ReturnFocus, TurnLink } from "./ScanLinks";
-import { LedeWithStatus, ViewFoot } from "./ScanParts";
+import { LedeWithStatus, Status, ViewFoot } from "./ScanParts";
 import { ScanPulse } from "./ScanPulse";
 import { ScrollBox } from "./ScrollBox";
 import c from "./scan.module.css";
@@ -13,12 +13,13 @@ import c from "./scan.module.css";
 /**
  * What /scan puts on top of the one page: the list's frame. A dialog that is a route, like a coin's, so the address
  * can be shared and Escape and the close button go back. The frame never waits for the database: the rows stream
- * into it (ScanListBody).
+ * into it (ScanListBody), and so does the network the scanner read, into the status line of the lede. Until then
+ * that line is the site's own status, which is true of the site whatever the scanner reads.
  */
-export function ScanListDialog({ children }: { children: ReactNode }) {
+export function ScanListDialog({ query, children }: { query: Promise<Query>; children: ReactNode }) {
   return (
     <FreshOnShow>
-      <RouteDialog size="l" screen title={SCAN.listTitle} lede={<LedeWithStatus lede={SCAN.listLede} />}>
+      <RouteDialog size="l" screen title={SCAN.listTitle} lede={<LedeWithStatus lede={SCAN.listLede}><Suspense fallback={<Status scan={null} view="list" />}><ListStatus query={query} /></Suspense></LedeWithStatus>}>
         {children}
       </RouteDialog>
     </FreshOnShow>
@@ -31,6 +32,12 @@ export function ScanListWaiting() {
 }
 
 type Query = Record<string, string | string[] | undefined>;
+
+/** The status line once the list's read has answered: the same cached read the rows come from, so one snapshot says both. */
+async function ListStatus({ query }: { query: Promise<Query> }) {
+  const list = await readScanList(parsePage(await query));
+  return <Status scan={list.network} view="list" />;
+}
 
 /**
  * The list: coins the scanner read being created, newest first, one page at a time. The filters and the pager are

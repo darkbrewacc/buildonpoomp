@@ -6,6 +6,7 @@
 // no key for any of this and is given none.
 import { clusterLabel } from "../chain.js";
 import { KEEPER_CLUSTERS, KEEPER_MAINNET_APPROVAL_PHRASE } from "../guards.js";
+import { SCAN_CLUSTERS, type ScanCluster, type ScanClusterClaim } from "../repo-scan.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -22,6 +23,29 @@ export interface ScannerNode {
 }
 
 const clean = (v: string | undefined): string => (v ?? "").trim();
+
+/**
+ * The verdict's cluster as `scan_cursors.cluster` stores it: a local or private
+ * ledger is `localnet`, as `EXPECTED_CLUSTER` spells it. Null for a node that
+ * did not say which cluster it is; such a node is refused before this is asked.
+ */
+export function scanClusterOf(cluster: string): ScanCluster | null {
+  const name = cluster === "local" ? "localnet" : cluster;
+  return (SCAN_CLUSTERS as readonly string[]).includes(name) ? (name as ScanCluster) : null;
+}
+
+/**
+ * Why a scanner on `cluster` must not write to a database whose `scan_cursors`
+ * answered `claim`; null when it may. The site prints every coin in the scan
+ * tables as one network's, so one database holds one network.
+ */
+export function clusterRefusal(cluster: ScanCluster, claim: ScanClusterClaim): string | null {
+  if (claim.ok) return null;
+  const parts: string[] = [];
+  if (claim.others.length > 0) parts.push(`scan_cursors holds rows of ${claim.others.join(", ")}`);
+  if (claim.unrecorded > 0) parts.push(`scan_cursors holds ${claim.unrecorded} row(s) written before the cluster was recorded`);
+  return `this scanner reads ${cluster}, and ${parts.join(" and ")}: the scan tables would mix two networks' coins, so nothing is read or written (apps/keeper/README.md, "The scanner's network")`;
+}
 
 /**
  * Decides, from the node's genesis hash and the environment, whether the

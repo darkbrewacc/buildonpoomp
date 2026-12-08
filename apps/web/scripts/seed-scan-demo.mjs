@@ -1,4 +1,4 @@
-// FOR LOCAL CHECKS ONLY. Fills the coin scanner's tables (packages/db/migrations/0006_scanner.sql) with plainly
+// FOR LOCAL CHECKS ONLY. Fills the coin scanner's tables (packages/db/migrations/0006_scanner.sql and 0007_scanner_labels.sql) with plainly
 // synthetic rows, so the two scanner views (/scan and /scan/[mint]) can be looked at in a browser on this machine.
 //
 //   DATABASE_URL=postgres://bop@127.0.0.1:54329/postgres node scripts/seed-scan-demo.mjs
@@ -10,28 +10,56 @@
 // label somebody added): it empties those tables before writing, so it only ever empties its own rows.
 // Running it again writes the same rows afresh.
 //
+// SEED_SCAN_CLUSTER names the network written on the made-up source's cursor row (scan_cursors.cluster), which is
+// what the site reads the scanner's network from: mainnet-beta, devnet, testnet or localnet, or "none" for a row
+// without one (as written before migration 0007). Default: localnet. It is only a name on synthetic rows: nothing
+// here was read from that network, or from any.
+//
 // What it writes:
 //   sample coin 1   on the curve; 6 first buys in the creation slot (4 in one transaction, 2 in another),
-//                   12 first buys in slots 1 to 9, 140 buyers in all, a holders snapshot with 130 holders
-//   sample coin 2   completed, with a pool; a small holders snapshot
+//                   12 first buys in slots 1 to 9, 140 buyers in all, a holders snapshot with 130 holders: three of
+//                   them hold 3%, 1.5% and exactly 1% of the supply (whales by the rule), and six labelled wallets
+//                   are in its labelled list (one of them a whale, one far below the 100 largest, one whose
+//                   provider name the site must not print, one whose label was removed after the snapshot)
+//   sample coin 2   completed, with a pool; a small holders snapshot whose 7 holders each hold 1.4% or more (whales,
+//                   none of them labelled)
+//   sample coin 6   a holders snapshot with one small holder: labels are on file, none holds it, and it has no whale
 //   sample coin 3   on the curve, with buyers and no holders snapshot yet
 //   a fourth coin   whose name holds a word of the house list. The word is taken from apps/poomp/src/policy.ts when
 //                   this runs and is not written in this file. The site must print that coin as its shortened mint.
 //   sample coin 5 to 14   ten more, so the list has a second page
 //   a fifteenth coin     the oldest, with a name of 32 letters and a ticker of 13 with no space in either (for the
 //                   narrow screen): a third page of the list
-//   wallet_labels   one live label ("sample label") for a buyer of sample coin 1, source_kind 'self', with an https
-//                   source on example.com, and one removed label, which the site must never print
+//   wallet_labels   five live labels for wallets of sample coin 1, all with an https source on example.com: "sample
+//                   label" (source_kind 'self', a buyer), "sample list label" ('list'), "sample provider label"
+//                   ('provider', on the 1.5% holder), "sample far label" ('list', a holder below the 100 largest),
+//                   and a 'provider' label whose name holds the word of the house list (read at run time, as the
+//                   fourth coin's is). And one removed label, which the site must never print.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 
+const CLUSTERS = ["mainnet-beta", "devnet", "testnet", "localnet"];
+const asked = (process.env.SEED_SCAN_CLUSTER ?? "localnet").trim();
+if (asked !== "none" && !CLUSTERS.includes(asked)) {
+  console.error(`seed-scan-demo: refused. SEED_SCAN_CLUSTER must be one of ${CLUSTERS.join(", ")}, or none.`);
+  process.exit(1);
+}
+const cluster = asked === "none" ? null : asked;
+
 const url = (process.env.DATABASE_URL ?? "").trim();
 let host = "";
-try { host = new URL(url).hostname; } catch { host = ""; }
-if (!["127.0.0.1", "localhost", "[::1]", "::1"].includes(host)) {
+let rerouted = true;
+try {
+  const parsed = new URL(url);
+  host = parsed.hostname;
+  // pg lets a query parameter name the server (?host=, ?hostaddr=, or a socket folder), over the address's own host.
+  // Any of them is refused, whatever it says: the host that was checked must be the host that is connected to.
+  rerouted = [...parsed.searchParams.keys()].some((k) => ["host", "hostaddr", "socket", "service"].includes(k.toLowerCase()));
+} catch { host = ""; }
+if (rerouted || !["127.0.0.1", "localhost", "[::1]", "::1"].includes(host)) {
   console.error("seed-scan-demo: refused. DATABASE_URL must point at this machine (127.0.0.1 or localhost). This script is for local checks only.");
   process.exit(1);
 }
@@ -91,8 +119,18 @@ async function wallet(mint, label, { bought, sold = 0n, buys = 1, sells = 0, off
   );
   return w;
 }
-async function holders(mint, slot, at, count, top) {
-  await q("INSERT INTO scan_holders (mint, slot, taken_at, supply, holders, top) VALUES ($1,$2,$3,$4,$5,$6::jsonb)", [mint, slot, at, String(SUPPLY), count, JSON.stringify(top)]);
+/** `labelled`: the labelled wallets that held the coin in the same read, at any rank, largest first (migration 0007). */
+async function holders(mint, slot, at, count, top, labelled = []) {
+  const largestFirst = [...labelled].sort((a, b) => (BigInt(a.amount) === BigInt(b.amount) ? (a.wallet < b.wallet ? -1 : 1) : BigInt(a.amount) > BigInt(b.amount) ? -1 : 1));
+  await q("INSERT INTO scan_holders (mint, slot, taken_at, supply, holders, top, labelled) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb)", [mint, slot, at, String(SUPPLY), count, JSON.stringify(top), JSON.stringify(largestFirst)]);
+}
+// The labels are dated before every holders snapshot here, so a coin's view reads as one whose snapshot looked for
+// them. SEED_SCAN_LATE_LABELS=true dates them now, after the snapshots: the view then says that labels added after a
+// snapshot were looked for among its 100 largest only (and "sample far label", below the 100 largest, is still listed
+// because this script wrote it into the snapshot by hand).
+const LABELS_AT = process.env.SEED_SCAN_LATE_LABELS === "true" ? new Date(now) : minutesAgo(600);
+async function label(wallet, name, sourceKind, page) {
+  await q("INSERT INTO wallet_labels (address, kind, display_name, source_url, source_kind, added_at, added_by) VALUES ($1, 'kol', $2, $3, $4, $5, $6)", [wallet, name, `https://example.com/${page}`, sourceKind, LABELS_AT, ME]);
 }
 
 try {
@@ -117,13 +155,20 @@ try {
   for (let i = 0; i < 122; i += 1) buyers1.push(await wallet(mint1, `coin 1 later ${i}`, { bought: (900_000n - BigInt(i) * 7_000n) * COIN + (i === 121 ? 500_000n : 0n), sold: i % 5 === 0 ? 40_000n * COIN : 0n, buys: 1 + (i % 3), sells: i % 5 === 0 ? 1 : 0, offset: 10 + i * 20, slot: slot1 }));
   // one wallet that only sold: it got its coins some other way, and is not a buyer
   await wallet(mint1, "coin 1 seller only", { bought: 0n, sold: 5_000n * COIN, buys: 0, sells: 1 });
-  await holders(mint1, slot1 + 3100, minutesAgo(4), 130, buyers1.slice(0, 100).map((w, i) => ({ wallet: w, amount: String((8_000_000n - BigInt(i) * 70_000n) * COIN) })));
+  // The 100 largest: three at 3%, 1.5% and exactly 1% of the supply, the rest under 1%.
+  const WHALES = [30_000_000n, 15_000_000n, 10_000_000n];
+  const top1 = buyers1.slice(0, 100).map((w, i) => ({ wallet: w, amount: String((WHALES[i] ?? 8_000_000n - BigInt(i) * 70_000n) * COIN) }));
+  // The labelled wallets that held it in that read: the 1.5% holder, three of the 100 largest, and one far below them.
+  // buyers1[21]'s label is removed further down, after the snapshot as it were: the site must not print it.
+  const far = { wallet: buyers1[110], amount: String(1_500n * COIN) };
+  await holders(mint1, slot1 + 3100, minutesAgo(4), 130, top1, [top1[1], top1[20], top1[21], top1[30], top1[40], far]);
 
   // ---- sample coin 2: completed, with a pool ----
   const slot2 = BASE_SLOT + 1300;
   const mint2 = await coin({ n: 2, name: "sample coin 2", symbol: "SAMPLE2", slot: slot2, at: minutesAgo(45), completeSlot: slot2 + 2500, pool: address("pool 2"), lastTradeSlot: slot2 + 2900 });
   const buyers2 = [];
   for (let i = 0; i < 8; i += 1) buyers2.push(await wallet(mint2, `coin 2 buyer ${i}`, { bought: (40_000_000n - BigInt(i) * 3_000_000n) * COIN, sold: BigInt(i) * 1_000_000n * COIN, sells: i > 0 ? 1 : 0, offset: i === 0 ? 0 : 30 + i * 11, slot: slot2 }));
+  // seven holders from 3.8% down to 1.4% of the supply: every one a whale by the rule, none of them labelled
   await holders(mint2, slot2 + 2950, minutesAgo(6), 7, buyers2.slice(0, 7).map((w, i) => ({ wallet: w, amount: String((38_000_000n - BigInt(i) * 4_000_000n) * COIN) })));
 
   // ---- sample coin 3: buyers, and no holders snapshot yet ----
@@ -139,29 +184,34 @@ try {
   for (let n = 5; n <= 14; n += 1) {
     const slot = BASE_SLOT + 1000 - (n - 5) * 100;
     const mint = await coin({ n, name: `sample coin ${n}`, symbol: `SAMPLE${n}`, slot, at: minutesAgo(90 + (n - 5) * 15), completeSlot: n % 4 === 0 ? slot + 900 : null });
-    if (n % 2 === 0) await wallet(mint, `coin ${n} buyer`, { bought: 1_000_000n * COIN, offset: 25, slot });
+    const buyer = n % 2 === 0 ? await wallet(mint, `coin ${n} buyer`, { bought: 1_000_000n * COIN, offset: 25, slot }) : null;
+    // sample coin 6: a snapshot with one small holder. Labels are on file and none holds it; 0.1% is no whale.
+    if (n === 6) await holders(mint, slot + 500, minutesAgo(8), 1, [{ wallet: buyer, amount: String(1_000_000n * COIN) }]);
   }
 
   // ---- the fifteenth: the longest name and ticker a coin can have, with no space to break at (for the 360px check) ----
   await coin({ n: 15, name: "samplecoinwithaverylongunbrokenn", symbol: "SAMPLELONGTCK", slot: BASE_SLOT + 40, at: minutesAgo(250) });
 
-  // ---- labels: one live, one removed ----
-  await q(
-    "INSERT INTO wallet_labels (address, kind, display_name, source_url, source_kind, added_by) VALUES ($1, 'kol', $2, $3, 'self', $4)",
-    [buyers1[20], "sample label", "https://example.com/sample-label", ME],
-  );
+  // ---- labels: five live, one removed. Every name is plainly a sample, and every source is on example.com. ----
+  await label(buyers1[20], "sample label", "self", "sample-label");
+  await label(buyers1[40], "sample list label", "list", "sample-list");
+  await label(buyers1[1], "sample provider label", "provider", "sample-provider");
+  await label(buyers1[110], "sample far label", "list", "sample-list");
+  // a provider's name that holds a word of the house list: the site must print the shortened address in its place
+  await label(buyers1[30], `sample ${houseWord} label`, "provider", "sample-provider");
   await q(
     "INSERT INTO wallet_labels (address, kind, display_name, source_url, source_kind, added_by, removed_at, removed_why) VALUES ($1, 'kol', $2, $3, 'list', $4, now(), $5)",
     [buyers1[21], "removed sample label", "https://example.com/sample-list", ME, "a sample of a removed label"],
   );
 
   // ---- where the made-up source stands ----
-  await q("INSERT INTO scan_cursors (source, slot, start_slot, updated_at) VALUES ($1, $2, $3, $4)", [ME, BASE_SLOT + 4600, BASE_SLOT, minutesAgo(1)]);
+  await q("INSERT INTO scan_cursors (source, slot, start_slot, updated_at, cluster) VALUES ($1, $2, $3, $4, $5)", [ME, BASE_SLOT + 4600, BASE_SLOT, minutesAgo(1), cluster]);
   await q("COMMIT");
 
-  console.log("seed-scan-demo: wrote 15 synthetic coins, their wallets, 2 holders snapshots, 2 labels and 1 cursor.");
-  console.log(`  sample coin 1 (bundled buys, snipers, 140 buyers, 130 holders): /scan/${mint1}`);
-  console.log(`  sample coin 2 (completed, with a pool):                         /scan/${mint2}`);
+  console.log(`seed-scan-demo: wrote 15 synthetic coins, their wallets, 3 holders snapshots, 6 labels and 1 cursor (network on the cursor: ${cluster ?? "none"}).`);
+  console.log(`  sample coin 1 (bundled buys, snipers, 140 buyers, 130 holders, labelled holders, 3 whales): /scan/${mint1}`);
+  console.log(`  sample coin 2 (completed, with a pool, 7 whales, no labelled holder): /scan/${mint2}`);
+  console.log(`  sample coin 6 (a snapshot with no labelled holder and no whale):      /scan/${address("coin 6")}`);
   console.log(`  sample coin 3 (no holders snapshot yet):                        /scan/${mint3}`);
   console.log(`  the fourth coin (its name must print as the shortened mint):    /scan/${mint4}`);
 } catch (error) {

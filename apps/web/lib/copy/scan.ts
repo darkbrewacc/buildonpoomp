@@ -3,15 +3,18 @@
 // print (every template called on sample values). test/copy-rules.test.ts walks every file here and holds each line
 // to the house rules, and test/scan.test.ts holds this deck to the scanner's own line (docs/SCANNER.md section 2):
 // facts with their measuring rule and the slot and UTC time they were read at, and no judgement of any coin or wallet.
-// "Bundled buys", "Snipers" and "KOLs" are the owner's words. Each is a heading that is only ever printed with its
+// "Bundled buys", "Snipers", "KOLs" and "whales" are the owner's words. Each is a heading that is only ever printed with its
 // rule and with WALLETS_LINE (see SECTIONS). Every figure these templates print is one the scanner stored. With none,
 // the page prints SCAN.notMeasured and nothing else: never a made-up figure.
 // A coin's name and ticker are a stranger's words. No sentence here is built around one: they are printed only as the
 // value of a row or a column whose label says who wrote them (nameGiven, symbolGiven, colCoin).
 import { SCAN_HOME_LABEL } from "../scan-link";
+import { whalePercent } from "../scan-whale";
 
 const n = (v: number) => v.toLocaleString("en-US");
 const wallets = (v: number) => (v === 1 ? "1 wallet" : `${n(v)} wallets`);
+/** The whale rule's share, from the one constant (lib/scan-whale.ts). */
+const WHALE = whalePercent();
 
 /** Said under every list of wallets. */
 export const WALLETS_LINE = "These are wallets, not people: one person can use many wallets.";
@@ -67,6 +70,9 @@ export const SCAN = {
   explorerLink: "View on explorer",
   newTab: " (opens in a new tab)",
   opens: (explorer: string) => ` (opens ${explorer} in a new tab)`,
+  noLinks: "The network these records were read from is not recorded, so no address here is linked to an explorer or to pump.fun.",
+  noLocalLinks: (network: string) => `On ${network}, read from a node whose address this site does not know, so no address here is linked to an explorer. pump.fun's own site lists mainnet coins only.`,
+  txPlain: (signature: string) => `transaction ${signature}`,
   noPumpPage: (network: string) => `On ${network}. pump.fun's own site lists mainnet coins only, so there is no pump.fun page to link.`,
   tradesReadAt: (slot: string, at: string) => `Trades read up to slot ${slot}, ${at} UTC.`,
 
@@ -122,13 +128,38 @@ export const SCAN = {
   colOffset: "Slots after creation",
   colFirstBuy: "First buy",
 
-  kolSlot: "KOL list to confirm. No labelled wallet is on file.",
+  kolSlot: "KOL list to confirm. No KOL label is on file.",
+  heldLabelled: (v: number) => `${wallets(v)} with a label on file held the coin in that snapshot.`,
+  heldLabelledNone: "No labelled wallet held the coin in that snapshot.",
+  heldLabelledNoneFound: "No labelled wallet was found holding the coin in that snapshot.",
+  labelsAfter: "Labels added after this snapshot was taken were looked for among its 100 largest holders only: a labelled wallet further down is not listed until the coin is measured again.",
+  heldWhales: (v: number) => `${wallets(v)} held at least ${WHALE} of the supply in that snapshot.`,
+  heldWhalesNone: `No wallet held at least ${WHALE} of the supply in that snapshot.`,
+  heldCaption: `Labelled wallets that held the coin and wallets that held at least ${WHALE} of the supply, in one snapshot, largest first`,
+  labelledCut: (v: number) => `A snapshot stores at most ${n(v)} labelled wallets, largest first, and this one is full: there may be more.`,
+  whalesMayBeShort: "Whales are counted among the 100 largest holders only: with this share there may be more.",
+  labelNote: "A label is what its source says about a wallet. It is not this site's statement.",
+  colLabelMark: "Label and mark",
+  markLabel: "label",
+  markWhale: "whale",
+  markBoth: "label and whale",
+  noLabel: "No label on file",
+  whaleSource: "This site's count from the snapshot",
+  kolBoughtTitle: "Labelled wallets that bought",
+  kolBoughtRule: "Rule: buyers since creation whose address has a live label on file, each printed with where its label comes from.",
   kolNoneBought: "No labelled wallet has bought this coin.",
-  kolCaption: "Labelled wallets that bought this coin, each with the public source of its label",
+  kolCaption: "Labelled wallets that bought this coin, each with where its label comes from",
   colLabel: "Label",
-  colSource: "Source of the label",
+  colSource: "Where the label comes from",
   sourceSelf: "Source on file, recorded as a self-published page",
   sourceList: "Source on file, recorded as a published list",
+  sourceProvider: "Label from a data provider's lookup. The lookup's public page",
+
+  // ---- which network the scanner reads (lib/scan.ts, scanStatus). The site's own status is lib/network.ts's. ----
+  readsList: (network: string) => `This list reads ${network}.`,
+  readsCoin: (network: string) => `This coin was read on ${network}.`,
+  networkUnrecorded: "The network these records were read from is not recorded.",
+  launchingStill: (preview: string) => `Launching here is still a ${preview}.`,
 
   notMeasuredTitle: "Not measured here",
   notMeasuredBody: "Bundles sent as several transactions in one block, and wallets funded from one source. Neither can be told from the records this page reads.",
@@ -150,7 +181,7 @@ export const SECTIONS = {
   buyers: { title: "Buyers", rule: "Rule: the wallets that bought the most coins since the coin was created, by coins bought, up to 100 of them. Amounts are whole coins." },
   bundled: { title: "Bundled buys", rule: "Rule: wallets whose first buy was in the coin's creation slot, and each group of two or more of them that bought in one transaction." },
   snipers: { title: "Snipers", rule: "Rule: wallets whose first buy was in slots 1 to 9 after creation." },
-  kols: { title: "KOLs", rule: "Rule: buyers whose address has a live label on file, printed with the label's public source." },
+  kols: { title: "KOLs and whales", rule: `Rule: KOLs are wallets with a live label on file that held more than zero in the holders snapshot, at any rank when the label was on file at that snapshot, each printed with where its label comes from. Whales are wallets in the holders snapshot holding at least ${WHALE} of supply. The bonding curve, the pool and burn addresses are not holders, so never whales.` },
 } as const;
 
 export const ALL: string[] = [
@@ -161,7 +192,7 @@ export const ALL: string[] = [
   SCAN.empty, SCAN.emptyFilter, SCAN.pastEnd, SCAN.off, SCAN.down, SCAN.unread("412,300,001", "412,340,000"), SCAN.pageStatus("2027-01-05 14:02", "2027-01-05 13:10"), SCAN.notRead, SCAN.startNote,
   SCAN.pagerLabel, SCAN.newer, SCAN.older, SCAN.newest, SCAN.reading,
   SCAN.coinLede, SCAN.coinHeading("2Dag…pnhW"), SCAN.coinTitle("2Dag…pnhW"), SCAN.coinDescription, SCAN.missingTitle, SCAN.missing, SCAN.downTitle, SCAN.downBody,
-  SCAN.back, SCAN.pumpLink, SCAN.explorerLink, SCAN.newTab, SCAN.opens("Solana Explorer"), SCAN.noPumpPage("devnet"), SCAN.tradesReadAt("412,345,678", "2027-01-05 14:02"),
+  SCAN.back, SCAN.pumpLink, SCAN.explorerLink, SCAN.newTab, SCAN.opens("Solana Explorer"), SCAN.noLinks, SCAN.noPumpPage("devnet"), SCAN.noLocalLinks("localnet"), SCAN.txPlain("5Gh1…k2Qd"), SCAN.tradesReadAt("412,345,678", "2027-01-05 14:02"),
   SCAN.factsTitle, SCAN.factsCaption, SCAN.mint, SCAN.nameGiven, SCAN.symbolGiven, SCAN.creator, SCAN.created, SCAN.createdValue("412,345,000", "2027-01-05 13:58"), SCAN.state,
   SCAN.stateCurveLong, SCAN.stateCompletedLong("412,345,600"), SCAN.statePoolLong("412,345,600"), SCAN.statePoolOnly, SCAN.pool,
   SCAN.lastTrade, SCAN.lastTradeValue("412,345,670"), SCAN.lastTradeNone,
@@ -170,7 +201,10 @@ export const ALL: string[] = [
   SCAN.buyersCount(1), SCAN.buyersCount(140), SCAN.buyersNone, SCAN.buyersCaption, SCAN.colBought, SCAN.colSold, SCAN.colBoughtSince, SCAN.colSoldSince, SCAN.sinceNote, SCAN.colBuys, SCAN.colSells,
   SCAN.bundledCount(1), SCAN.bundledCount(6), SCAN.bundledNone, SCAN.bundledCaption, SCAN.groupsTitle, SCAN.groupsNone, SCAN.group(4), SCAN.groupTx,
   SCAN.snipersCount(1), SCAN.snipersCount(12), SCAN.snipersNone, SCAN.snipersCaption, SCAN.colOffset, SCAN.colFirstBuy,
-  SCAN.kolSlot, SCAN.kolNoneBought, SCAN.kolCaption, SCAN.colLabel, SCAN.colSource, SCAN.sourceSelf, SCAN.sourceList,
+  SCAN.kolSlot, SCAN.heldLabelled(1), SCAN.heldLabelled(12), SCAN.heldLabelledNone, SCAN.heldLabelledNoneFound, SCAN.labelsAfter, SCAN.heldWhales(1), SCAN.heldWhales(3), SCAN.heldWhalesNone, SCAN.heldCaption,
+  SCAN.labelledCut(500), SCAN.whalesMayBeShort, SCAN.labelNote, SCAN.colLabelMark, SCAN.markLabel, SCAN.markWhale, SCAN.markBoth, SCAN.noLabel, SCAN.whaleSource,
+  SCAN.kolBoughtTitle, SCAN.kolBoughtRule, SCAN.kolNoneBought, SCAN.kolCaption, SCAN.colLabel, SCAN.colSource, SCAN.sourceSelf, SCAN.sourceList, SCAN.sourceProvider,
+  SCAN.readsList("mainnet"), SCAN.readsCoin("mainnet"), SCAN.networkUnrecorded, SCAN.launchingStill("devnet preview"),
   SCAN.notMeasuredTitle, SCAN.notMeasuredBody, SCAN.listed(100, 140), SCAN.showAll(100), SCAN.showFirst(5), SCAN.under1, SCAN.wide,
   ...Object.values(SECTIONS).flatMap((s) => [s.title, s.rule]),
 ];

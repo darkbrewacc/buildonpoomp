@@ -9,7 +9,8 @@ import { Keeper } from "./keeper.js";
 import { createLogger, errorMessage } from "./log.js";
 import { DryRepo, PgRepo, type Repo } from "./repo.js";
 import { PgScanRepo } from "./repo-scan.js";
-import { scannerVerdict } from "./scanner/guards.js";
+import { clusterRefusal, scanClusterOf, scannerVerdict } from "./scanner/guards.js";
+import type { IdentityFetch } from "./scanner/identity.js";
 import { Scanner } from "./scanner/scanner.js";
 import { BlockFollower } from "./scanner/source.js";
 
@@ -75,9 +76,19 @@ async function main(): Promise<void> {
         const sv = own ? scannerVerdict({ rpcUrl: cfg.scannerRpcUrl!, rpcUrlName: "SCANNER_RPC_URL" }, process.env, scanGenesis, genesisHash) : scannerVerdict(cfg, process.env, scanGenesis);
         if (sv.refusals.length > 0) for (const r of sv.refusals) slog.error("the scanner stays off", { cluster: sv.cluster, reason: r });
         else {
+          const scanCluster = scanClusterOf(sv.cluster);
+          if (scanCluster === null) throw new Error(`"${sv.cluster}" is not a cluster the scan tables can name`);
           scanRepo = PgScanRepo.connect(cfg.databaseUrl, cfg.databaseSsl);
           await scanRepo.ping();
-          scanner = new Scanner({ cfg: cfg.scanner, source: new BlockFollower(scanConnection, { commitment: cfg.scanner.commitment, concurrency: cfg.scanner.blockConcurrency }), repo: scanRepo, log: slog, connection: scanConnection });
+          // One database, one network: a cursor row of another cluster means these tables hold another network's coins.
+          const mixed = clusterRefusal(scanCluster, await scanRepo.claimCluster(scanCluster));
+          if (mixed !== null) throw new Error(mixed);
+          // The identity lookups: only with the switch, a key, and mainnet-beta. Node's own fetch and nothing else.
+          const identityFetch: IdentityFetch = (url, init) => fetch(url, init);
+          const identity = cfg.scanner.identity.enabled && cfg.scannerIdentityKey ? { fetch: identityFetch, key: cfg.scannerIdentityKey } : null;
+          if (cfg.scanner.identity.enabled && !cfg.scannerIdentityKey) slog.warn("SCANNER_IDENTITY_ENABLED is set and HELIUS_API_KEY is not: no identity lookup is made");
+          else if (identity && scanCluster !== "mainnet-beta") slog.warn("identity lookups are for mainnet-beta wallets: none is made on this cluster", { cluster: scanCluster });
+          scanner = new Scanner({ cfg: cfg.scanner, source: new BlockFollower(scanConnection, { commitment: cfg.scanner.commitment, concurrency: cfg.scanner.blockConcurrency }), repo: scanRepo, log: slog, connection: scanConnection, cluster: scanCluster, identity });
           slog.info("scanner on", { cluster: sv.cluster, rpcHost: hostOf(cfg.scannerRpcUrl ?? cfg.rpcUrl), ownNode: own, ...cfg.scanner });
           if (!own && sv.cluster !== "local") slog.warn("the scanner reads through the keeper's own RPC_URL and shares its rate limit with the cranks; on a public cluster give it SCANNER_RPC_URL, or run it as a service of its own (src/scanner/main.ts)");
         }

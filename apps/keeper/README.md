@@ -229,7 +229,7 @@ Not built: priority-fee escalation when a reading does not land, the "no reading
 
 Design and what waits on the owner: `docs/SCANNER.md`. Status: built and tested on this machine with a fake node and a throwaway PostgreSQL. It has never read a public cluster, and nothing of it is deployed or switched on.
 
-A second indexer beside the keeper's own tasks. It reads pump.fun's programs (the curve program and PumpSwap), so it sees every pump.fun coin whether or not it was launched here, and it writes the six tables of `0006_scanner.sql`. It prints facts with the slot they were read at: no score, no verdict, no advice.
+A second indexer beside the keeper's own tasks. It reads pump.fun's programs (the curve program and PumpSwap), so it sees every pump.fun coin whether or not it was launched here, and it writes the tables of `0006_scanner.sql` and `0007_scanner_labels.sql`. It prints facts with the slot they were read at: no score, no verdict, no advice.
 
 It is **off unless `SCANNER_ENABLED=true`**. With it off, nothing of it runs, reads or writes, and `/healthz` says `"scanner":null`.
 
@@ -241,12 +241,13 @@ It is **off unless `SCANNER_ENABLED=true`**. With it off, nothing of it runs, re
 
 **Mainnet.** `src/scanner/guards.ts`: on mainnet-beta it does not start without `EXPECTED_CLUSTER=mainnet-beta`, `KEEPER_MAINNET_APPROVED` set to the keeper's own approval phrase, and an https `RPC_URL` (`SCANNER_RPC_URL` when that is the node it reads). A node that does not say which cluster it is reads as a refusal. Inside the keeper the keeper's own guard has already passed by then; the service of its own makes the same check itself.
 
-Three tasks:
+Four tasks:
 
 | Task | Every | What it does |
 |---|---|---|
 | `scan` | `SCANNER_INTERVAL_SECS` (2) | asks the source for the slots after the cursor and stores each one in its own database transaction |
 | `scanHolders` | `SCANNER_HOLDERS_INTERVAL_SECS` (30) | a holders snapshot for up to `SCANNER_HOLDERS_MAX_COINS_PER_TICK` (5) coins that traded since their last one: coins with no snapshot first, then the oldest snapshot |
+| `scanIdentity` | `SCANNER_IDENTITY_INTERVAL_SECS` (300) | off unless switched on (below): asks a provider's identity lookup about up to `SCANNER_IDENTITY_MAX_REQUESTS_PER_TICK` (10) wallets the scanner already holds, and stores a label for each one the provider lists as a "Key Opinion Leader" |
 | `scanPrune` | `SCANNER_PRUNE_INTERVAL_SECS` (60) | deletes up to `SCANNER_PRUNE_BATCH` (20000) `scan_trades` rows older than `SCANNER_TRADE_DAYS` (7), oldest first. `scan_wallets` is never touched |
 
 **The source** (`src/scanner/source.ts`). A source hands over fetched transactions with their signatures, one slot at a time in chain order, and says the last slot it fully delivered. One is built, the block follower, on `getSlot`, `getBlocks` and `getBlock` only (full transactions, `maxSupportedTransactionVersion` from the SDK). It keeps the transactions that name a pump.fun program, among their own keys or the ones a lookup table loads, and drops failed ones (a failed transaction emitted nothing). A streaming source would be a second class behind the same interface; none is built.
@@ -282,9 +283,87 @@ Two things to know about the rows:
 
 **Holders snapshots** (`src/scanner/holders.ts`): every token account of the mint on the coin's own token program (`fetchTokenAccounts` of `snapshot.ts`, which now takes the program and still asks Token-2022 when none is named), then `scanExcludedOwners` and `holdersTop` of the SDK, and one overwritten `scan_holders` row with the slot it was read at. Coins with no snapshot are read first, then the coin whose snapshot is oldest, so a coin that trades on every pass goes to the back once it was measured and cannot keep a quiet coin from ever being read. With more coins due than `SCANNER_HOLDERS_MAX_COINS_PER_TICK` per pass can serve, snapshots still fall behind; the slot on each row says how far. A coin whose read failed waits ten minutes.
 
-**`/healthz`** carries `scanner`: the source, the cursor slot, the newest slot and how far behind the cursor was at the last pass, why the last pass stopped (`cap`, `budget`, `missing_block`, `gap`, `fork`, `tip_below_cursor`, `no_metadata`, `undecoded`), `stalledPasses`, `undecodedSlot` (the slot it is held at by an event it does not decode, or null), running totals, and the three tasks with a fixed error word and never an error's text.
+A snapshot also writes `scan_holders.labelled`: the balance of every wallet with a live `wallet_labels` row that held more than zero in the same read, at any rank, largest first, at most 500 (`labelledHolders` of the SDK). "Live" means live when the snapshot was taken: a label added later (an import, a lookup's answer) enters a coin's `labelled` only with that coin's next snapshot, which is taken after its next trade. Until then a coin view finds a later label only among the snapshot's 100 largest, and says so. The live label addresses are read once per pass, and only when a coin is due. The bonding curve, the pool and burn addresses are left out as they are from `top`. Whales are not stored: a coin view takes them from `top` and `supply` with `isWhale` of the SDK (`WHALE_SHARE_BPS`, 100 basis points, threshold to confirm by the owner).
+
+**`/healthz`** carries `scanner`: the source, the cursor slot, the newest slot and how far behind the cursor was at the last pass, why the last pass stopped (`cap`, `budget`, `missing_block`, `gap`, `fork`, `tip_below_cursor`, `no_metadata`, `undecoded`), `stalledPasses`, `undecodedSlot` (the slot it is held at by an event it does not decode, or null), running totals (with `identityRequests` and `identityLabels`), `cluster` (the network it reads), `identity` (`on`, and `paused` with a fixed word or null), and the four tasks with a fixed error word and never an error's text.
 
 Two scanners on one database do not change a figure (the cursor row is locked while a slot is written); the second one only costs RPC calls.
+
+### The scanner's network
+
+The service of its own (`src/scanner/main.ts`) reads the node at `SCANNER_RPC_URL` (or `RPC_URL`), and that may be another network than the keeper and the site use. It takes the network from the node's genesis hash (`scannerVerdict` and `scanClusterOf` in `src/scanner/guards.ts`; a local or private ledger is `localnet`, and a node that does not say which cluster it is was refused before this) and writes it on every cursor row it makes: `scan_cursors.cluster`, one of `mainnet-beta`, `devnet`, `testnet`, `localnet`. The site reads the scanner's network from that column and from nowhere else.
+
+One database holds one network. Before it reads anything, the scanner looks at every `scan_cursors` row (`claimCluster`) and reads and writes nothing when:
+
+- a row names another network, or
+- a row has no network (it was written before migration `0007`).
+
+The check runs again where it matters: a first cursor row is written under a lock and only while no row says another network or none, and a scanner whose own cursor row turns out to belong to another network stops there. So two scanners of two networks started at once beside empty tables cannot both go on. Not covered: scan tables with coin rows and no cursor row at all (someone deleted every cursor row by hand); the scanner takes such a database as empty. Inside the keeper a refusal is a log line and the keeper runs without the scanner; the service of its own exits.
+
+The way out is the operator's, and it is by hand: a database for each network, or empty the scan tables (`scan_trades`, `scan_wallets`, `scan_holders`, `scan_coins`, `scan_cursors`) before pointing the scanner at another network. For rows written before `0007` on a network the operator is sure of, set `cluster` on them by hand. Nothing in this repository does either.
+
+The mainnet guard above is unchanged: a mainnet node is still refused without `EXPECTED_CLUSTER=mainnet-beta` and the approval phrase.
+
+### Identity lookups (off by default)
+
+Design: `docs/SCANNER.md` section 8. Code: `src/scanner/identity.ts`. **No request to the provider has ever been made from this repository**: the tests hand the task a fake fetch built from the examples on the provider's pages.
+
+The `scanIdentity` task asks the Helius Wallet API's identity lookup (beta; `GET /v1/wallet/{wallet}/identity` on `api.helius.xyz`) about one wallet per request. An answer whose `category` or one of whose `tags` is exactly `Key Opinion Leader` becomes a `wallet_labels` row: kind `kol`, source kind `provider`, added by `helius-identity`, display name the provider's `name`, source link the provider's public page about the lookup.
+
+- **On only when** `SCANNER_IDENTITY_ENABLED=true`, `HELIUS_API_KEY` is set, and the scanner reads mainnet-beta. Anything else: the task does nothing and `/healthz` says `"identity":{"on":false,...}`.
+- **Which wallets.** Only ones already in the scan tables: the 100 largest holders (`scan_holders.top`) and the 100 largest buyers (`scan_wallets` by `bought`) of the `SCANNER_IDENTITY_MAX_COINS_PER_TICK` (20) coins with the newest holders snapshot. Ahead of those in every pass: each wallet with a live label this lookup wrote whose last check is older than the recheck period, wherever it ranks today, so a label the provider dropped is retired even when its wallet has left every list. No other address is ever sent. A wallet a person labelled as a KOL, or whose lookup label a person removed, is never asked about: the answer could not be written.
+- **Coverage.** At the defaults a pass looks through up to about 4,000 wallets and asks about 10, and the 20 newest snapshots change between passes. Most wallets of most coin views are never asked about. Raising the two caps raises the cost with them.
+- **How often.** A wallet is asked about at most once in `IDENTITY_RECHECK_DAYS` (30); `scan_identity_checks` holds the address, the time and yes or no. A pass makes at most `SCANNER_IDENTITY_MAX_REQUESTS_PER_TICK` (10) requests, failed ones included, and stops at the task's time budget. At the defaults that is at most 2,880 requests a day. The provider charges credits for each request: read its pricing page for the figure before switching this on (not checked here, and nothing in this repository prices it).
+- **The key.** Read in one place (`identityKeyOf` in `src/config.ts`), held in an object that prints as `[set]`, and put into the `X-Api-Key` request header only. It is never in an address, a log line, an error or a row. The host is fixed in code and a redirect is an error.
+- **Answers.** 200 with exactly the documented fields: stored. 200 with any other shape, or one that repeats the key it was sent anywhere in it: an error, nothing stored, the task pauses an hour. 404: the provider has no entry, stored as `found = false`; the body of a 404 is never read, so if the provider ever moved the lookup and answered 404 for everything, rechecked labels would be retired and wallets marked unfound for the recheck period (retired labels come back with the next answer that lists them). An answer the database does not take: nothing stored, five minutes. 401 or 403: the task pauses six hours and logs the status. 429: fifteen minutes. Anything else (400 and 500 included), or no answer: five minutes. The wallet whose request failed is not asked about again for a day.
+- **A person's row wins.** A label a person added (`npm run labels`) is never written over, and a label a person removed is never put back. When a later answer no longer lists a wallet as a "Key Opinion Leader", the provider's own row is marked removed with the reason `the provider no longer lists it` (or `the provider's name for it does not pass the label rules`, when the answer still lists the wallet under a name that may not be printed; `found` is then true); only a row removed for one of these two reasons can come back by a later answer, and `npm run labels -- remove` refuses both as its `--why`, so a person's removal is never taken for one.
+- **`identityLabels`** in `/healthz` counts labels written, brought back or renamed. A recheck that finds the same name counts as nothing.
+- **A malformed `HELIUS_API_KEY`** is refused at start only when `SCANNER_IDENTITY_ENABLED=true`. With the lookups off the key is neither checked nor held, so it cannot stop the block scanning.
+- The provider bills each request and says the lookup needs a paid plan; see its pages. Nothing here is priced.
+- Not used: the batch lookup. The provider's pages do not say what an address with no entry looks like in a batch answer, so the task could not tell "no entry" from a fault.
+
+### The labels tool: `npm run labels`
+
+`src/labels.ts`. It reads a file the owner supplies and `DATABASE_URL`; it fetches nothing and reads no node and no key.
+
+```
+DATABASE_URL=... npm run labels -- import <file.csv|file.json> --by <who> [--dry-run] [--restore]
+DATABASE_URL=... npm run labels -- remove <address> <kind> --why "<reason>"
+DATABASE_URL=... npm run labels -- list [--all]
+```
+
+- A row is `address`, `kind` (`kol` or `trader`), `display_name`, `source_url` (https) and `source_kind` (`self`: the person published the address themselves; `list`: a third party's public list). A CSV file starts with that header line; a JSON file is an array of objects with those keys. `provider` is not accepted from a file.
+- Every row is checked first (`labelRowProblems` of the SDK: a real address, a known kind, a one-line name, an https link). One bad row and nothing is written; each problem is printed with its row number.
+- `--by` is who is adding the rows, stored as `added_by`. `--dry-run` prints what would be written.
+- A label that was removed stays removed: the import skips it and says so. `--restore` is for the case where putting it back is meant.
+- `remove` keeps the row and records when and why, so the site stops printing it and a later import or lookup does not bring it back. `list` prints the live rows; `--all` the removed ones too.
+
+### A mainnet scanner service on Render: what the owner types
+
+Not deployed, and nothing here creates a service. These are the names only; every value is the owner's to type into the service's settings, and none belongs in a file of this repository. Start command: `node dist/scanner/main.js`.
+
+| Name | What it is |
+|---|---|
+| `SCANNER_ENABLED` | the switch |
+| `SCANNER_RPC_URL` | the mainnet node (https). It carries the provider's key, so it is a secret |
+| `DATABASE_URL`, `DATABASE_SSL` | the database, with `0006` and `0007` applied, holding no other network's scan rows |
+| `EXPECTED_CLUSTER` | the network the owner means the service to read |
+| `KEEPER_MAINNET_APPROVED` | the approval phrase of `src/scanner/guards.ts`, typed by the owner |
+| `SCANNER_IDENTITY_ENABLED`, `HELIUS_API_KEY` | only for the identity lookups; the second is a secret |
+| optional | `IDENTITY_RECHECK_DAYS`, `SCANNER_IDENTITY_INTERVAL_SECS`, `SCANNER_IDENTITY_MAX_REQUESTS_PER_TICK`, `SCANNER_IDENTITY_MAX_COINS_PER_TICK`, and the other `SCANNER_*` settings of `.env.example` |
+
+It needs no `KEEPER_KEYPAIR`, no `REWARDS_KEYPAIR` and no program id of ours.
+
+### How many RPC calls the block follower makes in a day on mainnet
+
+Counted from the code and the cluster's slot time, not measured: the scanner has never read mainnet. What a call costs is on the provider's own pages.
+
+- A slot takes about 400 ms, so a day has about 216,000 slots (86,400 s / 0.4 s).
+- **`getBlock`: one per slot that has a block**, so at most about 216,000 a day; skipped slots need none. Each answer is a full block with every transaction, which is the heavy part.
+- **`getSlot` and `getBlocks`: one each per pass.** A pass starts every `SCANNER_INTERVAL_SECS` (2 s), so at most 43,200 of each a day (fewer when passes run long).
+- Together the follower makes at most about 302,400 calls a day while it keeps up. After a stop it reads the same blocks later, not more of them; a block the node did not hand over is asked for again on the next pass.
+- **Holders snapshots, apart from the follower:** up to `SCANNER_HOLDERS_MAX_COINS_PER_TICK` (5) coins every `SCANNER_HOLDERS_INTERVAL_SECS` (30 s) is at most 14,400 snapshots a day. Each is one `getProgramAccounts` (every token account of the mint) and one `getTokenSupply`, plus one `getAccountInfo` when the creation event did not name the token program: at most 28,800 to 43,200 calls a day.
+- The identity lookups are not RPC calls: at most 2,880 requests a day at the defaults, to the provider's Wallet API.
 
 Not built, and not measured: a streaming source, a backfill of coins created before the start, any figure on mainnet (block size, calls per day, how far behind a pass falls, the size of the tables), and the end-to-end run on a local validator with pump.fun's programs (`scripts/test-keeper.sh` does not start the scanner).
 
@@ -308,15 +387,15 @@ The platform operator creates the treasury's token account once per quote token 
 ## Test
 
 ```sh
-npm run typecheck && npm test            # pure logic, the HTTP endpoints, the pump.fun watch, the version 3 tasks and the coin scanner: 169 tests (16 need a database and are skipped without one)
-bash ../../scripts/with-test-db.sh npm test   # the same, with the 16 SQL tests run against a throwaway PostgreSQL
+npm run typecheck && npm test            # pure logic, the HTTP endpoints, the pump.fun watch, the version 3 tasks and the coin scanner: 192 tests (20 need a database and are skipped without one)
+bash ../../scripts/with-test-db.sh npm test   # the same, with the 20 SQL tests run against a throwaway PostgreSQL
 bash ../../scripts/test-keeper.sh        # end to end: local validator + pump.fun programs + Postgres, each file of test/e2e on its own fresh ledger (13 and 3 tests); `npm run test:e2e` runs the same script
 bash ../../scripts/with-test-db.sh bash ../../scripts/smoke-keeper.sh   # the built process
 ```
 
 `npm test` needs no cluster and no database: the `upstream` tests drive the real check over a fake connection that can only read accounts, and the new SQL is checked against a fake pool that records the statements it is given. What that SQL does to a real PostgreSQL is covered by the migration tests in `packages/db`, by the end-to-end run, and for version 3 by the six `SQL:` tests of `test/keeper-v3.test.ts`, which run when `TEST_DATABASE_URL` is set and apply `schema.sql` and every migration to a fresh database first. The version 3 tests drive the real keeper over accounts encoded with the program's own coder, a chain fake that records what was simulated and what was sent, and a database fake that records the writes.
 
-The coin scanner's tests (`test/scanner.test.ts`, `test/scanner-config.test.ts`) use pump.fun events encoded from the vendored IDLs, a fake node that serves blocks, and a fake database that runs the same steps as the SQL. Its five `SQL:` tests run the same scenarios against PostgreSQL when `TEST_DATABASE_URL` is set and compare every stored column.
+The coin scanner's tests (`test/scanner.test.ts`, `test/scanner-config.test.ts`, `test/scanner-identity.test.ts`, `test/labels.test.ts`) use pump.fun events encoded from the vendored IDLs, a fake node that serves blocks, and a fake database that runs the same steps as the SQL. Its five `SQL:` tests run the same scenarios against PostgreSQL when `TEST_DATABASE_URL` is set and compare every stored column.
 
 The end-to-end run launches a SOL coin and a USDC coin with every feature, a coin priced in a quote-control token and a coin priced in another pump.fun coin, trades them through the SDK's trading builders, and takes them through fee collection, buyback and burn, team payouts, loyalty epochs with claims, burn milestones, graduation with the split switching, and dev-lock milestones paying holders. A plain SOL coin then covers what version 1's run covered: the one-transaction launch, one-snapshot rewards, recovery after a crash between sending an epoch and recording it, an abandoned epoch and an expired one. It uses the TEST build of the program (seconds instead of hours) and never leaves this machine.
 

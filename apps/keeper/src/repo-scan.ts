@@ -1,8 +1,9 @@
-// The coin scanner's SQL (docs/SCANNER.md; tables of 0006_scanner.sql).
+// The coin scanner's SQL (docs/SCANNER.md; tables of 0006_scanner.sql and 0007_scanner_labels.sql).
 //
 // `Repo` (repo.ts) is the vault keeper's SQL. The scanner writes other tables
 // (`scan_coins`, `scan_trades`, `scan_wallets`, `scan_holders`,
-// `scan_cursors`) and reads none of the keeper's, so its queries live here,
+// `scan_cursors`, `scan_identity_checks`, and `wallet_labels` rows of the
+// identity lookup) and reads none of the keeper's, so its queries live here,
 // behind `ScanRepo`, and the scanner can be tested with a fake.
 //
 // HOW A BLOCK IS WRITTEN: `ScanRepo.tx` opens one database transaction and
@@ -20,7 +21,47 @@
 // symbols and links are text typed by strangers and are only ever passed as
 // query parameters.
 import pg from "pg";
+import { HELIUS_IDENTITY_ADDED_BY } from "@bop/sdk";
 import type { PoolLike, Queryable } from "./repo.js";
+
+/** `scan_cursors.cluster`: the network a source reads, as the scanner's guard names it (a local validator is `localnet`). */
+export const SCAN_CLUSTERS = ["mainnet-beta", "devnet", "testnet", "localnet"] as const;
+export type ScanCluster = (typeof SCAN_CLUSTERS)[number];
+/** What `scan_cursors` says about the network before a scanner writes to it. */
+export interface ScanClusterClaim {
+  /** True when every row is of the cluster asked about, or there is no row. */
+  ok: boolean;
+  /** The other clusters that have a row. */
+  others: string[];
+  /** Rows with no cluster: written before 0007, so nothing says which network they read. */
+  unrecorded: number;
+}
+/** `wallet_labels.removed_why` of a provider label the provider stopped listing. Such a label comes back when the provider lists it again; a label removed for any other reason never does. */
+export const IDENTITY_RETIRED_WHY = "the provider no longer lists it";
+/** `wallet_labels.removed_why` of a provider label whose name, as the provider now gives it, does not pass the label rules. It comes back the same way, when a name that passes is answered. */
+export const IDENTITY_UNPRINTABLE_WHY = "the provider's name for it does not pass the label rules";
+/** The reasons only the lookup writes. A person's removal never carries one (`removedWhyProblem` in labels.ts refuses them), so a person's removal is never taken for a retirement and undone. */
+export const IDENTITY_RETIRE_REASONS: readonly string[] = [IDENTITY_RETIRED_WHY, IDENTITY_UNPRINTABLE_WHY];
+/** Which wallets a pass of the identity task may ask about. */
+export interface ScanIdentityDueQuery {
+  /** Most addresses handed back. */
+  limit: number;
+  /** The coins looked through, newest holders snapshot first. */
+  coins: number;
+  /** An address checked at or after this time is not due. */
+  before: Date;
+  /** Addresses left out (a request about them failed a short while ago). */
+  skip: readonly string[];
+}
+/** One answer of the identity lookup, as it is stored. Nothing else of the answer is kept. */
+export interface ScanIdentityAnswer {
+  address: string;
+  checkedAt: Date;
+  /** True when the answer listed the address as a "Key Opinion Leader": what `scan_identity_checks.found` says, whether or not a label could be made of it. */
+  found: boolean;
+  /** The label the answer makes; null when the provider has no entry, does not list the address as a "Key Opinion Leader", or names it with a name that does not pass the label rules (`found` true). */
+  label: { displayName: string; sourceUrl: string } | null;
+}
 
 /** What the scanner needs to know about a coin it has a row for. */
 export interface ScanCoinRef {
@@ -107,6 +148,8 @@ export interface ScanHoldersRow {
   holders: number;
   /** At most 100, largest first, ties by address. */
   top: { wallet: string; amount: string }[];
+  /** The labelled wallets that held more than zero in the same read, at any rank: at most 500, largest first, ties by address. */
+  labelled: { wallet: string; amount: string }[];
 }
 
 /** The statements of one block, inside one database transaction. */
@@ -138,9 +181,19 @@ export interface ScanTx {
 export interface ScanRepo {
   /** False when nothing can be written: the scanner then reads nothing either. */
   readonly writable: boolean;
-  /** The last slot fully read from `source`; null when it has never run. */
+  /** The last slot fully read from `source`; null when it has never run. After `claimCluster` it throws when the source's row says another network. */
   cursor(source: string): Promise<number | null>;
-  /** Writes the starting cursor of a source that has none (it has read nothing at or below `slot`), and gives back the cursor it now has (a row that was already there wins). */
+  /**
+   * Says whether `scan_cursors` is of `cluster` and nothing else. When it is, every cursor row this object writes
+   * from then on carries `cluster`. A scanner calls it once, before it reads or writes anything else, and does not
+   * go on when the answer is not ok: the coins of two networks would end up in one list.
+   */
+  claimCluster(cluster: ScanCluster): Promise<ScanClusterClaim>;
+  /**
+   * Writes the starting cursor of a source that has none (it has read nothing at or below `slot`), and gives back
+   * the cursor it now has (a row that was already there wins). After `claimCluster` it throws instead of writing
+   * when a row of another cluster has appeared since.
+   */
   startCursor(source: string, slot: number): Promise<number>;
   /** The coins with a row among `mints`, and the coins whose pool is one of `pools`. */
   lookupCoins(mints: readonly string[], pools: readonly string[]): Promise<ScanCoinRef[]>;
@@ -154,6 +207,27 @@ export interface ScanRepo {
   holdersDue(limit: number, skip: readonly string[]): Promise<ScanHoldersDue[]>;
   /** Overwrites the coin's one `scan_holders` row. */
   saveHolders(row: ScanHoldersRow): Promise<void>;
+  /** Every address with a live `wallet_labels` row, of any kind. */
+  liveLabelAddresses(): Promise<string[]>;
+  /**
+   * Addresses the identity lookup may be asked about, in two parts. First, every address with a live label the
+   * lookup itself wrote whose last check is older than `before`, wherever the wallet now ranks, oldest check
+   * first: a label the provider has dropped is retired even when its wallet left every list. Then the 100 largest
+   * holders and the 100 largest buyers of the coins whose holders snapshot is newest, that were never checked or
+   * were last checked before `before`, newest snapshot first, ties by address. An address somebody else labelled
+   * as a KOL (a row not written by the lookup, live or removed), or whose lookup label a person removed, is never
+   * asked about: that row stands whatever a provider says, so the answer could not be written.
+   */
+  identityDue(q: ScanIdentityDueQuery): Promise<string[]>;
+  /**
+   * Stores one answer in one database transaction: the `scan_identity_checks` row, and the label. A label is
+   * written or renamed only where the lookup's own live row is, where there is none, or where its own row was
+   * retired because the provider had stopped listing the address; a row a person added or removed is never
+   * touched. With no label in the answer, the lookup's own live row is retired with `IDENTITY_RETIRED_WHY`
+   * (`IDENTITY_UNPRINTABLE_WHY` when the answer still lists the address, under a name that may not be printed).
+   * `labelWritten` is true only when a row was added, brought back, or changed its name or source.
+   */
+  saveIdentity(answer: ScanIdentityAnswer): Promise<{ labelWritten: boolean; labelRetired: boolean }>;
   /** Deletes at most `limit` `scan_trades` rows with a block time before `before`, oldest first. Returns how many went. */
   pruneTrades(before: Date, limit: number): Promise<number>;
   close(): Promise<void>;
@@ -172,7 +246,11 @@ function* chunks<T>(rows: readonly T[]): Generator<readonly T[]> {
 
 /** `ScanTx` on one PostgreSQL connection that has a transaction open. */
 export class PgScanTx implements ScanTx {
-  constructor(private readonly c: Queryable) {}
+  /** `cluster`: what a cursor row made here says about its network; null when the repo made no claim. */
+  constructor(
+    private readonly c: Queryable,
+    private readonly cluster: ScanCluster | null = null,
+  ) {}
 
   async lockCursor(source: string): Promise<number | null> {
     const r = await this.c.query("SELECT slot FROM scan_cursors WHERE source = $1 FOR UPDATE", [source]);
@@ -313,15 +391,25 @@ export class PgScanTx implements ScanTx {
   async moveCursor(source: string, slot: number): Promise<void> {
     await this.c.query(
       // a row made here has read this one slot and nothing below it; a row that is there keeps its start_slot
-      "INSERT INTO scan_cursors (source, slot, start_slot) VALUES ($1, $2::bigint, $2::bigint - 1) ON CONFLICT (source) DO UPDATE SET slot = GREATEST(scan_cursors.slot, EXCLUDED.slot), updated_at = now()",
-      [source, slot],
+      "INSERT INTO scan_cursors (source, slot, start_slot, cluster) VALUES ($1, $2::bigint, $2::bigint - 1, $3) ON CONFLICT (source) DO UPDATE SET slot = GREATEST(scan_cursors.slot, EXCLUDED.slot), updated_at = now()",
+      [source, slot, this.cluster],
     );
   }
 }
 
+/** Held for the length of the transaction that writes a source's first cursor row, so two scanners that start at once on an empty table cannot each write their own network. Arbitrary, fixed. */
+const CLUSTER_LOCK_KEY = 4_207_190_012;
+
 export class PgScanRepo implements ScanRepo {
   readonly writable = true;
-  constructor(private readonly pool: PoolLike) {}
+  /** Set by `claimCluster` (a test may hand it in); every cursor row written after it carries it. */
+  private cluster: ScanCluster | null;
+  constructor(
+    private readonly pool: PoolLike,
+    cluster: ScanCluster | null = null,
+  ) {
+    this.cluster = cluster;
+  }
 
   /** A pool of the scanner's own. `ssl`: false for none, otherwise whether the server certificate must verify. */
   static connect(url: string, ssl: false | { rejectUnauthorized: boolean }): PgScanRepo {
@@ -335,14 +423,55 @@ export class PgScanRepo implements ScanRepo {
     await this.pool.query("SELECT 1");
   }
 
+  /** After a claim, a row of this source that says another network (or none) is refused: read on, and two networks' coins would be one list. */
+  private own(source: string, row: { cluster: unknown }): void {
+    if (this.cluster !== null && row.cluster !== this.cluster) throw new Error(`scan_cursors holds a row of another network than ${this.cluster} for the source "${source}": nothing is read or written`);
+  }
+
   async cursor(source: string): Promise<number | null> {
-    const r = await this.pool.query("SELECT slot FROM scan_cursors WHERE source = $1", [source]);
-    return r.rows[0] ? num(r.rows[0].slot) : null;
+    const r = await this.pool.query("SELECT slot, cluster FROM scan_cursors WHERE source = $1", [source]);
+    if (!r.rows[0]) return null;
+    // checked on every pass: two scanners that started at once on empty tables both passed their claim
+    this.own(source, r.rows[0]);
+    return num(r.rows[0].slot);
+  }
+
+  async claimCluster(cluster: ScanCluster): Promise<ScanClusterClaim> {
+    const r = await this.pool.query("SELECT cluster, count(*)::int AS n FROM scan_cursors GROUP BY cluster");
+    const others = r.rows.filter((x) => x.cluster !== null && x.cluster !== cluster).map((x) => x.cluster as string).sort();
+    const unrecorded = r.rows.filter((x) => x.cluster === null).reduce((n, x) => n + num(x.n), 0);
+    const ok = others.length === 0 && unrecorded === 0;
+    if (ok) this.cluster = cluster;
+    return { ok, others, unrecorded };
   }
 
   async startCursor(source: string, slot: number): Promise<number> {
-    await this.pool.query("INSERT INTO scan_cursors (source, slot, start_slot) VALUES ($1, $2::bigint, $2::bigint) ON CONFLICT (source) DO NOTHING", [source, slot]);
-    return (await this.cursor(source)) ?? slot;
+    const cluster = this.cluster;
+    const c = await this.pool.connect();
+    try {
+      await c.query("BEGIN");
+      await c.query("SELECT pg_advisory_xact_lock($1)", [CLUSTER_LOCK_KEY]);
+      // with a claimed cluster the row is written only while no row says another network (or says none)
+      await c.query(
+        `INSERT INTO scan_cursors (source, slot, start_slot, cluster)
+         SELECT $1, $2::bigint, $2::bigint, $3::text
+          WHERE $3::text IS NULL OR NOT EXISTS (SELECT 1 FROM scan_cursors WHERE cluster IS DISTINCT FROM $3::text)
+         ON CONFLICT (source) DO NOTHING`,
+        [source, slot, cluster],
+      );
+      const r = await c.query("SELECT slot, cluster FROM scan_cursors WHERE source = $1", [source]);
+      await c.query("COMMIT");
+      if (r.rows[0]) {
+        this.own(source, r.rows[0]);
+        return num(r.rows[0].slot);
+      }
+    } catch (e) {
+      await c.query("ROLLBACK").catch(() => {});
+      throw e;
+    } finally {
+      c.release();
+    }
+    throw new Error(`scan_cursors holds a row of another network than ${cluster}: the starting cursor was not written`);
   }
 
   async lookupCoins(mints: readonly string[], pools: readonly string[]): Promise<ScanCoinRef[]> {
@@ -355,7 +484,7 @@ export class PgScanRepo implements ScanRepo {
     const c = await this.pool.connect();
     try {
       await c.query("BEGIN");
-      const out = await fn(new PgScanTx(c));
+      const out = await fn(new PgScanTx(c, this.cluster));
       await c.query("COMMIT");
       return out;
     } catch (e) {
@@ -384,10 +513,95 @@ export class PgScanRepo implements ScanRepo {
 
   async saveHolders(row: ScanHoldersRow): Promise<void> {
     await this.pool.query(
-      `INSERT INTO scan_holders (mint, slot, taken_at, supply, holders, top) VALUES ($1, $2, $3, $4, $5, $6::jsonb)
-       ON CONFLICT (mint) DO UPDATE SET slot = EXCLUDED.slot, taken_at = EXCLUDED.taken_at, supply = EXCLUDED.supply, holders = EXCLUDED.holders, top = EXCLUDED.top`,
-      [row.mint, row.slot, row.takenAt, text(row.supply), row.holders, JSON.stringify(row.top)],
+      `INSERT INTO scan_holders (mint, slot, taken_at, supply, holders, top, labelled) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb)
+       ON CONFLICT (mint) DO UPDATE SET slot = EXCLUDED.slot, taken_at = EXCLUDED.taken_at, supply = EXCLUDED.supply, holders = EXCLUDED.holders, top = EXCLUDED.top, labelled = EXCLUDED.labelled`,
+      [row.mint, row.slot, row.takenAt, text(row.supply), row.holders, JSON.stringify(row.top), JSON.stringify(row.labelled)],
     );
+  }
+
+  async liveLabelAddresses(): Promise<string[]> {
+    const r = await this.pool.query("SELECT DISTINCT address FROM wallet_labels WHERE removed_at IS NULL");
+    return r.rows.map((x) => x.address as string);
+  }
+
+  async identityDue(q: ScanIdentityDueQuery): Promise<string[]> {
+    if (q.limit <= 0) return [];
+    // `stale`: the lookup's own live labels whose check is older than the recheck period, wherever the wallet ranks
+    // today. Without them a label the provider dropped stayed live for as long as its wallet was outside every list.
+    // `fresh`: the buyers are read through scan_wallets_bought_idx, in the order the coin view lists them. An address
+    // in several coins is one candidate, placed by the newest of their snapshots. `mine` is a lookup label a person
+    // removed: no answer about it could ever be written, so it is not asked about.
+    const r = await this.pool.query(
+      `WITH stale AS (
+              SELECT l.address, k.checked_at FROM wallet_labels l LEFT JOIN scan_identity_checks k ON k.address = l.address
+               WHERE l.kind = 'kol' AND l.added_by = $5 AND l.source_kind = 'provider' AND l.removed_at IS NULL
+                 AND (k.address IS NULL OR k.checked_at < $2) AND l.address <> ALL($4::text[])
+               ORDER BY k.checked_at ASC NULLS FIRST, l.address COLLATE "C" LIMIT $3),
+            coins AS (SELECT mint, slot, top FROM scan_holders ORDER BY slot DESC, mint COLLATE "C" LIMIT $1),
+            cand AS (
+              SELECT e.value ->> 'wallet' AS address, c.slot FROM coins c CROSS JOIN LATERAL jsonb_array_elements(c.top) AS e(value)
+              UNION ALL
+              SELECT b.wallet, c.slot FROM coins c CROSS JOIN LATERAL
+                (SELECT w.wallet FROM scan_wallets w WHERE w.mint = c.mint AND w.buys > 0 ORDER BY w.bought DESC, w.wallet LIMIT 100) b
+            ),
+            fresh AS (
+              SELECT cand.address, max(cand.slot) AS slot FROM cand LEFT JOIN scan_identity_checks k ON k.address = cand.address
+               WHERE cand.address IS NOT NULL AND (k.address IS NULL OR k.checked_at < $2) AND cand.address <> ALL($4::text[])
+                 AND NOT EXISTS (SELECT 1 FROM wallet_labels l WHERE l.address = cand.address AND l.kind = 'kol' AND l.added_by <> $5)
+                 AND NOT EXISTS (SELECT 1 FROM wallet_labels mine WHERE mine.address = cand.address AND mine.kind = 'kol' AND mine.added_by = $5
+                                    AND mine.removed_at IS NOT NULL AND (mine.removed_why IS NULL OR mine.removed_why <> ALL($6::text[])))
+                 AND NOT EXISTS (SELECT 1 FROM stale s WHERE s.address = cand.address)
+               GROUP BY cand.address ORDER BY max(cand.slot) DESC, cand.address COLLATE "C" LIMIT $3)
+       SELECT u.address FROM (
+                SELECT address, 0 AS part, row_number() OVER (ORDER BY checked_at ASC NULLS FIRST, address COLLATE "C") AS n FROM stale
+                UNION ALL
+                SELECT address, 1 AS part, row_number() OVER (ORDER BY slot DESC, address COLLATE "C") AS n FROM fresh) u
+        ORDER BY u.part, u.n LIMIT $3`,
+      [Math.max(0, q.coins), q.before, q.limit, [...q.skip], HELIUS_IDENTITY_ADDED_BY, [...IDENTITY_RETIRE_REASONS]],
+    );
+    return r.rows.map((x) => x.address as string);
+  }
+
+  async saveIdentity(answer: ScanIdentityAnswer): Promise<{ labelWritten: boolean; labelRetired: boolean }> {
+    const c = await this.pool.connect();
+    try {
+      await c.query("BEGIN");
+      await c.query(
+        "INSERT INTO scan_identity_checks (address, checked_at, found) VALUES ($1, $2, $3) ON CONFLICT (address) DO UPDATE SET checked_at = EXCLUDED.checked_at, found = EXCLUDED.found",
+        [answer.address, answer.checkedAt, answer.found],
+      );
+      let labelWritten = false;
+      let labelRetired = false;
+      if (answer.label) {
+        // A label brought back takes the time it came back as `added_at`, as an import's --restore does: the site
+        // compares that time with a holders snapshot's to say which labels the snapshot could not have looked for.
+        // The WHERE is what keeps a person's row, and a removal a person made, from ever being written over. Its
+        // last line leaves a live row that already says the same alone, so a recheck that changes nothing counts as nothing.
+        const r = await c.query(
+          `INSERT INTO wallet_labels AS l (address, kind, display_name, source_url, source_kind, added_at, added_by)
+           VALUES ($1, 'kol', $2, $3, 'provider', $4, $5)
+           ON CONFLICT (address, kind) DO UPDATE SET display_name = EXCLUDED.display_name, source_url = EXCLUDED.source_url, removed_at = NULL, removed_why = NULL,
+                 added_at = CASE WHEN l.removed_at IS NOT NULL THEN EXCLUDED.added_at ELSE l.added_at END
+            WHERE l.added_by = $5 AND l.source_kind = 'provider' AND (l.removed_at IS NULL OR l.removed_why = ANY($6::text[]))
+              AND (l.removed_at IS NOT NULL OR l.display_name IS DISTINCT FROM EXCLUDED.display_name OR l.source_url IS DISTINCT FROM EXCLUDED.source_url)`,
+          [answer.address, answer.label.displayName, answer.label.sourceUrl, answer.checkedAt, HELIUS_IDENTITY_ADDED_BY, [...IDENTITY_RETIRE_REASONS]],
+        );
+        labelWritten = (r.rowCount ?? 0) > 0;
+      } else {
+        const r = await c.query(
+          "UPDATE wallet_labels SET removed_at = $2, removed_why = $4 WHERE address = $1 AND kind = 'kol' AND added_by = $3 AND source_kind = 'provider' AND removed_at IS NULL",
+          [answer.address, answer.checkedAt, HELIUS_IDENTITY_ADDED_BY, answer.found ? IDENTITY_UNPRINTABLE_WHY : IDENTITY_RETIRED_WHY],
+        );
+        labelRetired = (r.rowCount ?? 0) > 0;
+      }
+      await c.query("COMMIT");
+      return { labelWritten, labelRetired };
+    } catch (e) {
+      await c.query("ROLLBACK").catch(() => {});
+      throw e;
+    } finally {
+      c.release();
+    }
   }
 
   async pruneTrades(before: Date, limit: number): Promise<number> {

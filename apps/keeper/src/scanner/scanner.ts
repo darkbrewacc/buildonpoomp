@@ -3,10 +3,14 @@
 // whether or not it was launched here, and writes the `scan_*` tables the
 // site reads.
 //
-// Three tasks, each on its own interval, never two at once:
+// Four tasks, each on its own interval, never two at once:
 //   scan         asks the source for the slots after the cursor and stores
 //                each one in its own database transaction (ingest.ts)
 //   scanHolders  holders snapshots for a few coins that traded (holders.ts)
+//   scanIdentity asks a provider's documented identity lookup about a few
+//                wallets the scanner already holds (identity.ts). Off unless
+//                SCANNER_IDENTITY_ENABLED=true, a key is set and the scanner
+//                reads mainnet-beta; it then does nothing at all
 //   scanPrune    deletes `scan_trades` rows older than SCANNER_TRADE_DAYS, a
 //                bounded batch per pass; `scan_wallets` is never touched
 //
@@ -17,22 +21,31 @@
 // reads whole. Moving on would lose those rows for good, because a slot at or
 // below the cursor is never read again.
 //
-// It is OFF unless SCANNER_ENABLED=true. It holds no key and is handed none:
-// its dependencies are a read-only connection, a source and its own SQL. It
-// signs nothing and sends nothing. It runs in a loop of its own, so a failure
+// ONE DATABASE, ONE NETWORK. The scanner is told which cluster its node is
+// (from the genesis hash its guard checked) and writes it on its cursor row.
+// Before it reads or writes anything it asks `scan_cursors` whether every row
+// there is of that cluster; if not, every task fails with an ALERT and
+// nothing is read: the site prints the scan tables as one network's coins.
+//
+// It is OFF unless SCANNER_ENABLED=true. It holds no signing key and is
+// handed none: its dependencies are a read-only connection, a source and its
+// own SQL (and, for the identity lookups alone, a provider's API key that
+// only identity.ts ever reads). It signs nothing and sends nothing. It runs in a loop of its own, so a failure
 // here, or a long pass, never holds up or stops a keeper task.
 import type { Connection } from "@solana/web3.js";
 import { MAX_SUPPORTED_TRANSACTION_VERSION } from "@bop/sdk";
 import type { ScannerConfig } from "../config.js";
 import type { TaskReport } from "../health.js";
 import { errorMessage, type Logger } from "../log.js";
-import type { ScanCoinRef, ScanRepo } from "../repo-scan.js";
+import type { ScanCluster, ScanCoinRef, ScanRepo } from "../repo-scan.js";
+import { clusterRefusal } from "./guards.js";
 import { scanHolders, type ScanHoldersResult } from "./holders.js";
+import { newIdentityState, scanIdentity, type IdentityFetch, type IdentityKey, type IdentityPauseReason, type ScanIdentityResult } from "./identity.js";
 import { addSkips, applySlot, noSkips, parseSlot, planSlot, slotRefs, type SlotSkips, type SlotUndecoded } from "./ingest.js";
 import type { ScanPumpResult, ScanSlot, ScanSource, ScanStop } from "./source.js";
 
 /** In the order one pass runs them. */
-export const SCANNER_TASKS = ["scan", "scanHolders", "scanPrune"] as const;
+export const SCANNER_TASKS = ["scan", "scanHolders", "scanIdentity", "scanPrune"] as const;
 export type ScannerTask = (typeof SCANNER_TASKS)[number];
 
 /** Coins and pools the scanner remembers between slots. Past this many it forgets them all and asks the database again. */
@@ -59,6 +72,13 @@ export interface ScannerDeps {
   log: Logger;
   /** Only the holders snapshots use it, for three read-only calls. No key comes with it. */
   connection: Connection;
+  /** The cluster the node really is, from the genesis hash the guard checked (`scanClusterOf`). Written on the cursor row. */
+  cluster: ScanCluster;
+  /**
+   * What the identity lookups need: the request function and the provider's key. Left out or null: no lookup is
+   * ever made, whatever the settings say. Only `scanner/identity.ts` reads the key.
+   */
+  identity?: { fetch: IdentityFetch; key: IdentityKey } | null;
   /** Unix seconds; a test passes its own clock. */
   now?: () => number;
 }
@@ -76,7 +96,11 @@ export interface ScanTickResult extends ScanPumpResult {
 /** What /healthz says about the scanner: counts, slots and fixed words. No address, no text from a node. */
 export interface ScannerReport {
   source: string;
+  /** The cluster the scanner reads, as its cursor row says it. */
+  cluster: ScanCluster;
   commitment: string;
+  /** The identity lookups: whether they run at all, and the fixed word for why they rest (null when they do not). */
+  identity: { on: boolean; paused: IdentityPauseReason | null };
   /** The last slot fully read; null before the first pass. */
   cursorSlot: number | null;
   /** The source's newest slot at the last pass. */
@@ -89,7 +113,7 @@ export interface ScannerReport {
   stalledPasses: number;
   /** The slot the scanner is held at by an event it does not decode (it needs an SDK update); null when there is none. */
   undecodedSlot: number | null;
-  totals: { slots: number; transactions: number; events: number; coins: number; trades: number; holdersSnapshots: number; prunedTrades: number } & SlotSkips;
+  totals: { slots: number; transactions: number; events: number; coins: number; trades: number; holdersSnapshots: number; identityRequests: number; identityLabels: number; prunedTrades: number } & SlotSkips;
   tasks: Record<ScannerTask, TaskReport>;
 }
 
@@ -100,12 +124,16 @@ export class Scanner {
   private coins = new Map<string, ScanCoinRef>();
   private pools = new Map<string, string>();
   private holdersPaused = new Map<string, number>();
+  private readonly identityState = newIdentityState();
+  /** True once `scan_cursors` was found to be of this scanner's cluster and nothing else. */
+  private clusterClaimed = false;
+  private clusterRefusals = 0;
   private cursorSlot: number | null = null;
   private tipSlot: number | null = null;
   private lastStop: ScanStop = null;
   private stall: { slot: number; passes: number } | null = null;
   private undecodedSlot: number | null = null;
-  private readonly totals = { slots: 0, transactions: 0, events: 0, coins: 0, trades: 0, holdersSnapshots: 0, prunedTrades: 0, ...noSkips() };
+  private readonly totals = { slots: 0, transactions: 0, events: 0, coins: 0, trades: 0, holdersSnapshots: 0, identityRequests: 0, identityLabels: 0, prunedTrades: 0, ...noSkips() };
   private stopping = false;
   private wake: (() => void) | null = null;
   private loop: Promise<void> | null = null;
@@ -118,6 +146,31 @@ export class Scanner {
 
   private get deadline(): number {
     return Date.now() + this.deps.cfg.budgetSecs * 1000;
+  }
+
+  // ---- one database, one network -----------------------------------------------------------------
+  /**
+   * Asks `scan_cursors` once whether every row there is of this scanner's cluster. Throws when it is not, on every
+   * call, so no task reads or writes; the service of its own calls it before it starts and stops there.
+   */
+  async ensureCluster(): Promise<void> {
+    const { repo, log, cluster } = this.deps;
+    if (this.clusterClaimed || !repo.writable) return;
+    const claim = await repo.claimCluster(cluster);
+    const refusal = clusterRefusal(cluster, claim);
+    if (refusal === null) {
+      this.clusterClaimed = true;
+      return;
+    }
+    // said at once, then every SCAN_STALL_ALERT_AFTER passes: waiting cures it no more than it cures a fork
+    if (this.clusterRefusals % SCAN_STALL_ALERT_AFTER === 0) log.error("ALERT: the scan tables belong to another network; the scanner reads and writes nothing", { cluster, others: claim.others, unrecorded: claim.unrecorded });
+    this.clusterRefusals += 1;
+    throw new Error(refusal);
+  }
+
+  /** True when the identity lookups run at all: switched on, handed a key, and on mainnet-beta (the provider's entries are of mainnet wallets). */
+  get identityOn(): boolean {
+    return this.deps.cfg.identity.enabled && !!this.deps.identity && this.deps.cluster === "mainnet-beta";
   }
 
   // ---- scan --------------------------------------------------------------------------------------
@@ -174,6 +227,7 @@ export class Scanner {
     const tick: ScanTickResult = { started: false, blocks: 0, tip: 0, deliveredThrough: 0, stopped: null, transactions: 0, coins: 0, trades: 0, wallets: 0, skips: noSkips() };
     // nowhere to write: nothing is read either
     if (!repo.writable) return tick;
+    await this.ensureCluster();
     let cursor = await repo.cursor(source.name);
     if (cursor === null) {
       const tip = await source.tip();
@@ -268,9 +322,28 @@ export class Scanner {
   /** Holders snapshots for coins that traded since their last one. Capped per pass; sends nothing. */
   async scanHolders(): Promise<ScanHoldersResult> {
     const { cfg, repo, log, connection } = this.deps;
+    await this.ensureCluster();
     const r = await scanHolders({ connection, repo, log, maxCoinsPerTick: cfg.holdersMaxCoinsPerTick, deadline: this.deadline, stopping: () => this.stopping, now: this.now, paused: this.holdersPaused });
     this.totals.holdersSnapshots += r.written;
     if (r.outOfBudget) log.warn("holders snapshots used up the time budget; the rest waits for the next pass", { picked: r.picked, written: r.written, budgetSecs: cfg.budgetSecs });
+    return r;
+  }
+
+  /**
+   * Identity lookups for a few wallets the scanner already holds. Null, and no request, unless they are on
+   * (`identityOn`). Capped per pass; a request that fails stores nothing and rests the task.
+   */
+  async scanIdentity(): Promise<ScanIdentityResult | null> {
+    const { cfg, repo, log, identity } = this.deps;
+    if (!this.identityOn || !identity) return null;
+    await this.ensureCluster();
+    const r = await scanIdentity({
+      repo, log, fetch: identity.fetch, key: identity.key, maxRequests: cfg.identity.maxRequestsPerTick, maxCoins: cfg.identity.maxCoinsPerTick, recheckDays: cfg.identity.recheckDays,
+      deadline: this.deadline, stopping: () => this.stopping, now: this.now, state: this.identityState,
+    });
+    this.totals.identityRequests += r.requests;
+    this.totals.identityLabels += r.labels;
+    if (r.outOfBudget) log.warn("identity lookups used up the time budget; the rest waits for the next pass", { due: r.due, requests: r.requests, budgetSecs: cfg.budgetSecs });
     return r;
   }
 
@@ -352,7 +425,9 @@ export class Scanner {
   report(): ScannerReport {
     return {
       source: this.deps.source.name,
+      cluster: this.deps.cluster,
       commitment: this.deps.cfg.commitment,
+      identity: { on: this.identityOn, paused: this.identityState.pause && this.identityState.pause.until > this.now() ? this.identityState.pause.reason : null },
       cursorSlot: this.cursorSlot,
       tipSlot: this.tipSlot,
       behindSlots: this.cursorSlot !== null && this.tipSlot !== null ? Math.max(0, this.tipSlot - this.cursorSlot) : null,

@@ -1,5 +1,5 @@
 // The coin scanner's reads (docs/SCANNER.md section 3): the list of coins and one coin's facts, from the keeper's
-// PostgreSQL (packages/db migration 0006). Server only. Only the scan_* tables and wallet_labels are read, never the
+// PostgreSQL (packages/db migrations 0006 and 0007). Server only. Only the scan_* tables and wallet_labels are read, never the
 // vault keeper's own tables, and a page view makes no chain read: everything here is a row the scanner stored.
 // Cached like lib/coin-holders.ts ("use cache"), under the tag "scan" so the open views can ask for a true read
 // (components/scan/actions.ts). A read that fails answers "down" and the page prints no figure: never a guess.
@@ -9,8 +9,8 @@ import path from "node:path";
 import { cacheLife, cacheTag } from "next/cache";
 import { isAddress } from "./base58";
 import {
-  GROUP_CAP, LIST_CAP, PAGE_SIZE, SNIPER_FIRST_OFFSET, SNIPER_LAST_OFFSET, pageOf, parseHouseWords, shownName, shownSymbol, standOf,
-  type HouseWords, type ReadAt, type ScanCoinRead, type ScanGroup, type ScanLabel, type ScanList, type ScanListCoin, type ScanPage, type ScanWallet,
+  GROUP_CAP, LABELLED_CAP, LIST_CAP, PAGE_SIZE, SNIPER_FIRST_OFFSET, SNIPER_LAST_OFFSET, pageOf, parseHouseWords, scanNetworkOf, shownLabel, shownName, shownSymbol, standOf,
+  type HouseWords, type ReadAt, type ScanCoinRead, type ScanGroup, type ScanLabel, type ScanList, type ScanListCoin, type ScanNetwork, type ScanPage, type ScanWallet,
 } from "./scan";
 import { databaseConfigured, transaction, type Tx } from "./server/db";
 
@@ -51,11 +51,16 @@ const snapshot = <T>(work: (q: Tx) => Promise<T>): Promise<T> => transaction(asy
 });
 
 // ---- where the scanner stands ---------------------------------------------------------------------------------------
-type CursorRow = { slot: string; start_slot: string; updated_at: Date };
-/** How far the trades were read, out of every source's cursor, with any span no source covered (lib/scan.ts, standOf). Null: no source has stored one. */
-async function readStand(q: Tx): Promise<ReadAt | null> {
-  const rows = await q<CursorRow>("SELECT k.slot::text AS slot, k.start_slot::text AS start_slot, k.updated_at FROM scan_cursors k ORDER BY k.start_slot, k.source");
-  return standOf(rows.map((r) => ({ slot: String(r.slot), startSlot: String(r.start_slot), at: r.updated_at.toISOString() })));
+type CursorRow = { slot: string; start_slot: string; updated_at: Date; cluster: string | null };
+/**
+ * Out of every source's cursor, in the view's own snapshot: how far the trades were read, with any span no source
+ * covered (lib/scan.ts, standOf; null when no source has stored one), and the network the sources read
+ * (scan_cursors.cluster, migration 0007; "unrecorded" unless every row names the same one). With no cursor row at
+ * all nothing was read from any network, and the network is null: there are no records to call unrecorded.
+ */
+async function readStand(q: Tx): Promise<{ readAt: ReadAt | null; network: ScanNetwork | null }> {
+  const rows = await q<CursorRow>("SELECT k.slot::text AS slot, k.start_slot::text AS start_slot, k.updated_at, k.cluster FROM scan_cursors k ORDER BY k.start_slot, k.source");
+  return { readAt: standOf(rows.map((r) => ({ slot: String(r.slot), startSlot: String(r.start_slot), at: r.updated_at.toISOString() }))), network: rows.length === 0 ? null : scanNetworkOf(rows.map((r) => r.cluster)) };
 }
 
 // ---- the list -------------------------------------------------------------------------------------------------------
@@ -86,12 +91,12 @@ export async function readScanList(page: ScanPage): Promise<ScanList> {
   cacheTag(SCAN_TAG);
   if (!databaseConfigured()) {
     cacheLife(RETRY);
-    return { state: "off", rows: [], newer: null, older: null, readAt: null };
+    return { state: "off", rows: [], newer: null, older: null, readAt: null, network: null };
   }
   try {
     const where = FILTER_SQL[page.filter];
     const limit = PAGE_SIZE + 1;
-    const { fetched, hasNewer, readAt } = await snapshot(async (q) => {
+    const { fetched, hasNewer, stand } = await snapshot(async (q) => {
       const fetched = page.dir === "first" ? await q<ListRow>(`${LIST_SELECT} WHERE ${where} ${NEWEST_FIRST} LIMIT $1`, [limit])
         : page.dir === "after" ? await q<ListRow>(`${LIST_SELECT} WHERE ${where} AND ${OLDER_THAN} ${NEWEST_FIRST} LIMIT $1`, [limit, page.cursor.slot, page.cursor.mint])
         : page.dir === "from" ? await q<ListRow>(`${LIST_SELECT} WHERE ${where} AND ${FROM_KEY} ${NEWEST_FIRST} LIMIT $1`, [limit, page.cursor.slot, page.cursor.mint])
@@ -100,7 +105,7 @@ export async function readScanList(page: ScanPage): Promise<ScanList> {
       const [above] = page.dir === "from" && fetched.length > 0
         ? await q<{ newer: boolean }>(`SELECT EXISTS (SELECT 1 FROM scan_coins c WHERE ${where} AND ${ABOVE_KEY}) AS newer`, [fetched[0].created_slot, fetched[0].mint])
         : [{ newer: false }];
-      return { fetched, hasNewer: above?.newer === true, readAt: await readStand(q) };
+      return { fetched, hasNewer: above?.newer === true, stand: await readStand(q) };
     });
     const list = houseWords();
     const coins: ScanListCoin[] = fetched.map((r) => ({
@@ -108,17 +113,17 @@ export async function readScanList(page: ScanPage): Promise<ScanList> {
       completeSlot: r.complete_slot === null ? null : String(r.complete_slot), pool: r.pool, holders: r.holders === null ? null : Number(r.holders), holdersSlot: r.holders_slot === null ? null : String(r.holders_slot), buyers: Number(r.buyers),
     }));
     cacheLife(FRESH);
-    return { state: "ok", ...pageOf(coins, page.dir, PAGE_SIZE, hasNewer), readAt };
+    return { state: "ok", ...pageOf(coins, page.dir, PAGE_SIZE, hasNewer), readAt: stand.readAt, network: stand.network };
   } catch (error) {
     console.error("scan list read failed:", error instanceof Error ? error.message : error);
     cacheLife(RETRY);
-    return { state: "down", rows: [], newer: null, older: null, readAt: null };
+    return { state: "down", rows: [], newer: null, older: null, readAt: null, network: null };
   }
 }
 
 // ---- one coin -------------------------------------------------------------------------------------------------------
 type CoinRow = { mint: string; name: string; symbol: string; creator: string; created_slot: string; created_at: Date; created_signature: string; complete_slot: string | null; pool: string | null; last_trade_slot: string | null };
-type HoldersRow = { slot: string; taken_at: Date; supply: string; holders: number; top: unknown };
+type HoldersRow = { slot: string; taken_at: Date; supply: string; holders: number; top: unknown; labelled: unknown };
 type WalletRow = { wallet: string; bought: string; sold: string; buys: number; sells: number; first_buy_offset: string | null; first_buy_signature: string | null };
 type CountsRow = { buyers: number; launch: number; snipers: number };
 type GroupRow = { signature: string; size: number; wallets: string[]; groups: number };
@@ -127,6 +132,13 @@ type LabelRow = { address: string; display_name: string; source_url: string; sou
 // Every ORDER BY here names its column through the table's alias. A bare name would be read as the output column of
 // the same name, which is text (a u64 does not fit a number), and text sorts "95" above "900".
 const WALLET_SELECT = "SELECT w.wallet, w.bought::text AS bought, w.sold::text AS sold, w.buys, w.sells, w.first_buy_offset::text AS first_buy_offset, w.first_buy_signature FROM scan_wallets w";
+/** The addresses a snapshot's list names, for the label lookup. Whether the list reads whole is lib/scan.ts's question, not this one's. */
+const walletsOf = (list: unknown, cap: number): string[] => (Array.isArray(list) ? list.slice(0, cap).map((e: unknown) => (e as { wallet?: unknown } | null)?.wallet).filter((w): w is string => typeof w === "string" && isAddress(w)) : []);
+/** A label row for lib/scan.ts. A provider's name is a stranger's text and passes the house check here, where the list is read; null: not printed. */
+const toLabel = (l: LabelRow, list: HouseWords | null): ScanLabel => {
+  const sourceKind = l.source_kind === "self" ? "self" : l.source_kind === "provider" ? "provider" : "list";
+  return { wallet: l.address, name: sourceKind === "provider" ? shownLabel(l.display_name, list) : l.display_name, sourceUrl: l.source_url, sourceKind };
+};
 const toWallet = (r: WalletRow): ScanWallet => ({
   wallet: r.wallet, bought: String(r.bought), sold: String(r.sold), buys: Number(r.buys), sells: Number(r.sells),
   firstBuyOffset: r.first_buy_offset === null ? null : String(r.first_buy_offset), firstBuySignature: r.first_buy_signature,
@@ -151,7 +163,7 @@ export async function readScanCoin(mint: string): Promise<ScanCoinRead> {
         `SELECT mint, name, symbol, creator, created_slot::text AS created_slot, created_at, created_signature, complete_slot::text AS complete_slot, pool, last_trade_slot::text AS last_trade_slot
            FROM scan_coins WHERE mint = $1`, [mint]);
       if (!row) return null;
-      const [holders] = await q<HoldersRow>("SELECT slot::text AS slot, taken_at, supply::text AS supply, holders, top FROM scan_holders WHERE mint = $1", [mint]);
+      const [holders] = await q<HoldersRow>("SELECT slot::text AS slot, taken_at, supply::text AS supply, holders, top, labelled FROM scan_holders WHERE mint = $1", [mint]);
       const [counts] = await q<CountsRow>(
         `SELECT (count(*) FILTER (WHERE buys > 0))::int AS buyers, (count(*) FILTER (WHERE first_buy_offset = 0))::int AS launch,
                 (count(*) FILTER (WHERE first_buy_offset BETWEEN $2 AND $3))::int AS snipers
@@ -163,18 +175,27 @@ export async function readScanCoin(mint: string): Promise<ScanCoinRead> {
            FROM scan_wallets w WHERE w.mint = $1 AND w.first_buy_offset = 0
           GROUP BY w.first_buy_signature HAVING count(*) >= 2 ORDER BY count(*) DESC, w.first_buy_signature LIMIT $3`, [mint, LIST_CAP, GROUP_CAP]);
       const snipers = await q<WalletRow>(`${WALLET_SELECT} WHERE w.mint = $1 AND w.first_buy_offset BETWEEN $2 AND $3 ORDER BY w.first_buy_offset, w.wallet LIMIT $4`, [mint, SNIPER_FIRST_OFFSET, SNIPER_LAST_OFFSET, LIST_CAP]);
-      const [onFile] = await q<{ n: number }>("SELECT count(*)::int AS n FROM wallet_labels WHERE kind = 'kol' AND removed_at IS NULL");
+      // `newest`: when the newest live label was added (or brought back). A label newer than the holders snapshot is not in its `labelled` list.
+      const [onFile] = await q<{ n: number; newest: Date | null }>("SELECT count(*)::int AS n, max(added_at) AS newest FROM wallet_labels WHERE kind = 'kol' AND removed_at IS NULL");
       const labels = await q<LabelRow>(
         `SELECT l.address, l.display_name, l.source_url, l.source_kind
            FROM wallet_labels l JOIN scan_wallets b ON b.wallet = l.address AND b.mint = $1 AND b.buys > 0
           WHERE l.kind = 'kol' AND l.removed_at IS NULL ORDER BY l.display_name, l.address LIMIT $2`, [mint, LIST_CAP]);
-      return { row, holders, counts, top, launch, groups, snipers, onFile, labels, readAt: await readStand(q) };
+      // The live labels of the wallets the snapshot names: its labelled holders at any rank, and its 100 largest (a
+      // label added after the snapshot was taken is a live label too, and among the 100 largest is the only place it
+      // can be found: lib/scan.ts says so on the page when `newestAt` is later than the snapshot). A label removed
+      // since is not read, so not printed.
+      const named = holders ? [...new Set([...walletsOf(holders.labelled, LABELLED_CAP), ...walletsOf(holders.top, LIST_CAP)])] : [];
+      const held = named.length === 0 ? [] : await q<LabelRow>(
+        `SELECT l.address, l.display_name, l.source_url, l.source_kind
+           FROM wallet_labels l WHERE l.kind = 'kol' AND l.removed_at IS NULL AND l.address = ANY($1::text[])`, [named]);
+      return { row, holders, counts, top, launch, groups, snipers, onFile, labels, held, stand: await readStand(q) };
     });
     if (!read) {
       cacheLife(RETRY);
       return { state: "missing" };
     }
-    const { row, holders, counts, top, launch, groups, snipers, onFile, labels, readAt } = read;
+    const { row, holders, counts, top, launch, groups, snipers, onFile, labels, held, stand } = read;
     const list = houseWords();
     cacheLife(FRESH);
     return {
@@ -185,15 +206,15 @@ export async function readScanCoin(mint: string): Promise<ScanCoinRead> {
           createdSlot: String(row.created_slot), createdAt: row.created_at.toISOString(), createdSignature: row.created_signature,
           completeSlot: row.complete_slot === null ? null : String(row.complete_slot), pool: row.pool, lastTradeSlot: row.last_trade_slot === null ? null : String(row.last_trade_slot),
         },
-        holders: holders ? { slot: String(holders.slot), takenAt: holders.taken_at.toISOString(), supply: String(holders.supply), holders: Number(holders.holders), top: holders.top } : null,
+        holders: holders ? { slot: String(holders.slot), takenAt: holders.taken_at.toISOString(), supply: String(holders.supply), holders: Number(holders.holders), top: holders.top, labelled: holders.labelled } : null,
         buyers: { total: Number(counts?.buyers ?? Number.NaN), top: top.map(toWallet) },
         launch: {
           total: Number(counts?.launch ?? Number.NaN), wallets: launch.map(toWallet), groupsTotal: groups.length > 0 ? Number(groups[0].groups) : 0,
           groups: groups.map((g): ScanGroup => ({ signature: g.signature, size: Number(g.size), wallets: g.wallets })),
         },
         snipers: { total: Number(counts?.snipers ?? Number.NaN), wallets: snipers.map(toWallet) },
-        labels: { onFile: Number(onFile?.n ?? Number.NaN), rows: labels.map((l): ScanLabel => ({ wallet: l.address, name: l.display_name, sourceUrl: l.source_url, sourceKind: l.source_kind === "self" ? "self" : "list" })) },
-        readAt,
+        labels: { onFile: Number(onFile?.n ?? Number.NaN), newestAt: onFile?.newest instanceof Date ? onFile.newest.toISOString() : null, rows: labels.map((l) => toLabel(l, list)), held: held.map((l) => toLabel(l, list)) },
+        readAt: stand.readAt, network: stand.network,
       },
     };
   } catch (error) {

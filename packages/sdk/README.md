@@ -511,6 +511,26 @@ For the scanner of `docs/SCANNER.md`: reading pump.fun itself, every coin, witho
 
 The first buy here goes by the `user` of pump.fun's trade event; the early-buy rule above goes by balance changes. Not measured: buys sent as several transactions in one block, and wallets funded from one source.
 
+## Labelled wallets and the whale rule (`labels.ts`)
+
+Pure helpers for the scanner's labelled wallets (`docs/SCANNER.md`). No network, no clock, no setting: this package names no endpoint and makes no request. The one place a request is made is the keeper's `src/scanner/identity.ts`. Nothing here reads pump.fun's or any other site's pages.
+
+| Export | What it is |
+|---|---|
+| `WHALE_SHARE_BPS` | `100`: a "whale" is a wallet in a coin's holders snapshot holding at least this share of supply, in basis points. **Threshold to confirm by the owner.** The one place it is set |
+| `isWhale(amount, supply, bps?)` | exact integer test, `amount * 10000 >= supply * bps`; a supply of zero has no whale |
+| `whalesOf(top, supply, bps?)` | the whales among a snapshot's largest holders, in the order given |
+| `whaleRuleFitsTop(bps?, topSize = 100)` | true when the `topSize` largest are sure to hold every whale (true for the default rule) |
+| `SCAN_LABELLED_MAX`, `labelledHolders(balancesByOwner, labelled, excludedOwners?, limit?)` | the labelled wallets holding more than zero at any rank, summed per owner, largest first, ties by address, at most 500; `total` is the count before the cut |
+| `LABEL_KINDS`, `LabelKind`, `LABEL_SOURCE_KINDS`, `LabelSourceKind`, `LABEL_NAME_MAX`, `LABEL_SOURCE_URL_MAX`, `LabelRow` | the values and limits of a `wallet_labels` row |
+| `isWalletAddress(text)` | the base58 text of a 32-byte address, written the one way `toBase58` writes it |
+| `labelNameProblem(name)`, `labelSourceUrlProblem(url)`, `labelRowProblems(row, sourceKinds?)` | why a value cannot be stored, or none. A reason never repeats the value |
+| `HELIUS_KOL_CATEGORY` | `"Key Opinion Leader"`, the provider's documented category and tag |
+| `HELIUS_IDENTITY_ADDED_BY`, `HELIUS_IDENTITY_BATCH_MAX` | `wallet_labels.added_by` of a provider label; the documented batch size |
+| `parseHeliusIdentity(body, asked)` | strict reader of the documented single answer (`HeliusIdentity`): the five required fields, the one optional field, nothing else, and the address that was asked. Anything else throws `HeliusIdentityShapeError`, whose text never repeats the answer |
+| `parseHeliusBatchIdentity(body, asked)` | the same for the documented batch answer (`HeliusBatchEntry[]`). The scanner does not call the batch lookup: the pages do not say what an address with no entry looks like there |
+| `heliusIdentityIsKol(identity)`, `heliusKolLabel(identity, sourceUrl)` | whether the category or a tag is exactly the documented text, and the label row it makes |
+
 ## pump.fun compatibility (P0)
 
 pump.fun is somebody else's program and it changes. Everything in this section

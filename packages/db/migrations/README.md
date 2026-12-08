@@ -10,6 +10,8 @@ that has been applied anywhere: the runner compares checksums and refuses.
 | `0005_growth_v3.sql` | version 3 of the vault (growth build), one file for every feature. P0: `coins.pending_creator_fee`, `trades.fee_block0` and `trades.fee_buyback`, `upstream_programs`. Public cranks and the fine print: `vault_events.fee_payer`, `keeper_heartbeat`, `platform_state`, `platform_key_changes`, `reward_epochs.reset_signature`. Rules on `coins`: stall (`rewards_stall_secs`, `rewards_due_since`, `stall_anchor`), early window (`created_slot`, `created_slot_source`, `sniper_window_slots`, `early_collected_at`), fee hold (`trial_secs`, `trial_state`, `trial_end`, `trial_escrow_lamports`), `dev_vest_start`, `held_expired`. Tables `early_buyers`, `early_files`, `holder_stats`, `held_shares`. Five more `vault_events.kind` values: `stalled_release`, `dev_stall_burn`, `dev_release`, `trial`, `held_share`. |
 | `0006_scanner.sql` | the coin scanner (`docs/SCANNER.md`): `scan_coins` (one row per pump.fun coin the scanner saw created), `scan_trades` (the columns of `trades` without `is_vault`), `scan_wallets` (one running total per coin and wallet, with the wallet's first buy), `scan_holders` (one holders picture per coin, the 100 largest in `top`), `scan_cursors` (the last slot each data source fully read, and the slot it started after), `wallet_labels` (a name for an address with its public source; ships empty). |
 
+| `0007_scanner_labels.sql` | the scanner's labelled wallets and its network (`docs/SCANNER.md` section 8): `scan_holders.labelled` (the labelled wallets that held the coin in the same read, at most 500), `scan_cursors.cluster` (the network a source reads), `'provider'` as a third `wallet_labels.source_kind`, and `scan_identity_checks` (which addresses the identity lookup was asked about, when, and yes or no). |
+
 Notes on `0005_growth_v3.sql`:
 
 - Everything is additive with a default or nullable, so rows written before it stay valid and a version 2 coin reads as every new rule off.
@@ -27,6 +29,15 @@ Notes on `0006_scanner.sql`:
 - `scan_holders.top` is an array of at most 100 `{"wallet", "amount"}` entries; `amount` is a decimal string (a u64 does not fit a JSON number). The check counts the entries; it does not read inside them.
 - A removed label keeps its row (`removed_at`, `removed_why`) and is left out by `removed_at IS NULL` in the join.
 - `schema.sql`'s header comment still lists the migrations up to `0005` only. It was left alone on purpose: editing it changes the checksum of `0000_schema`, and the runner then refuses every database that has it applied.
+
+Notes on `0007_scanner_labels.sql`:
+
+- It needs `0006`: it adds columns to `scan_holders`, `scan_cursors` and `wallet_labels`. Both new columns are `ADD COLUMN IF NOT EXISTS`, one with a default and one nullable, so no row that was there is rewritten by hand and none becomes invalid. It inserts no row.
+- `scan_holders.labelled` has the shape of `top`: an array of `{"wallet", "amount"}`, `amount` a decimal string, largest first, ties by address. A row written before the column reads as `[]`: no labelled wallet was looked for.
+- `scan_cursors.cluster` is one of `mainnet-beta`, `devnet`, `testnet`, `localnet`, or NULL on a row written before the column. Every row is meant to be one network; the scanner enforces that (it refuses to start beside a row of another network or a NULL one), the table does not.
+- The `wallet_labels_source_kind_check` CHECK is replaced inside one `DO` block, and only while it does not name `'provider'`, so piping the file in again changes nothing. This is the one constraint the file drops, and it puts it back in the same block.
+- `scan_identity_checks` holds an address, a time and a boolean. Nothing of a provider's answer is kept there, and no column anywhere holds a key.
+- "Whale" is not stored: it is a rule on `scan_holders.top` and `supply` (`WHALE_SHARE_BPS` in the SDK). `wallet_labels.kind` still refuses `'whale'`.
 
 Queries the website needs:
 
@@ -54,5 +65,14 @@ SELECT w.*, l.display_name, l.source_url, l.source_kind
  WHERE w.mint = $1 AND w.buys > 0 ORDER BY w.bought DESC, w.wallet LIMIT 100;
 -- scanner: wallets whose first buy was in the coin's creation slot (1 to 9 slots after it: first_buy_offset BETWEEN 1 AND 9)
 SELECT wallet, bought, first_buy_signature FROM scan_wallets WHERE mint = $1 AND first_buy_offset = 0;
+-- scanner: the network the scan tables hold (no row: no source has run; one row: that network)
+SELECT DISTINCT cluster FROM scan_cursors;
+-- scanner: the labelled wallets that hold a coin, at any rank, in the stored order, each with its live label
+SELECT h.slot, h.taken_at, e.value ->> 'wallet' AS wallet, e.value ->> 'amount' AS amount, l.kind, l.display_name, l.source_url, l.source_kind
+  FROM scan_holders h CROSS JOIN LATERAL jsonb_array_elements(h.labelled) WITH ORDINALITY AS e(value, at)
+  JOIN wallet_labels l ON l.address = e.value ->> 'wallet' AND l.removed_at IS NULL
+ WHERE h.mint = $1 ORDER BY e.at;
+-- scanner: whales are the entries of scan_holders.top with amount * 10000 >= supply * WHALE_SHARE_BPS (the SDK's isWhale)
+SELECT slot, taken_at, supply, top FROM scan_holders WHERE mint = $1;
 ```
 

@@ -2,8 +2,9 @@
 //   npx tsx src/scanner/main.ts        or, built:  node dist/scanner/main.js
 //
 // The same three tasks the keeper runs when SCANNER_ENABLED=true, without the
-// keeper: it reads RPC_URL (or SCANNER_RPC_URL when that is set), DATABASE_URL
-// and the SCANNER_* settings and nothing else. On a public cluster this is
+// keeper: it reads RPC_URL (or SCANNER_RPC_URL when that is set), DATABASE_URL,
+// the SCANNER_* settings and, for the identity lookups alone, IDENTITY_RECHECK_DAYS
+// and HELIUS_API_KEY, and nothing else. On a public cluster this is
 // the way to run it: a process and an RPC key of its own, so that nothing it
 // reads is taken from what the keeper's cranks need. It loads no keypair and asks for none (KEEPER_KEYPAIR and
 // REWARDS_KEYPAIR are never read here), it signs nothing and sends nothing.
@@ -18,7 +19,8 @@ import { hostOf, loadScannerServiceConfig } from "../config.js";
 import { publicScanner, startHealthServer } from "../health.js";
 import { createLogger, errorMessage } from "../log.js";
 import { PgScanRepo } from "../repo-scan.js";
-import { scannerVerdict } from "./guards.js";
+import { clusterRefusal, scanClusterOf, scannerVerdict } from "./guards.js";
+import type { IdentityFetch } from "./identity.js";
 import { Scanner } from "./scanner.js";
 import { BlockFollower } from "./source.js";
 
@@ -37,13 +39,33 @@ async function main(): Promise<void> {
     for (const r of verdict.refusals) log.error("refusing to start", { cluster: verdict.cluster, reason: r });
     throw new Error(`refusing to start on ${verdict.cluster}: ${verdict.refusals.join("; ")}`);
   }
-  log.info("cluster checked", { cluster: verdict.cluster });
+  const cluster = scanClusterOf(verdict.cluster);
+  if (cluster === null) throw new Error(`refusing to start: "${verdict.cluster}" is not a cluster the scan tables can name`);
+  log.info("cluster checked", { cluster });
   const repo = PgScanRepo.connect(cfg.databaseUrl, cfg.databaseSsl);
   await repo.ping();
+  // One database, one network: a cursor row of another cluster means these tables hold another network's coins.
+  const mixed = clusterRefusal(cluster, await repo.claimCluster(cluster));
+  if (mixed !== null) {
+    log.error("refusing to start", { cluster, reason: mixed });
+    await repo.close().catch(() => {});
+    throw new Error(`refusing to start on ${cluster}: ${mixed}`);
+  }
 
-  const scanner = new Scanner({ cfg: cfg.scanner, source: new BlockFollower(connection, { commitment: cfg.scanner.commitment, concurrency: cfg.scanner.blockConcurrency }), repo, log, connection });
+  // The identity lookups: only with the switch, a key, and mainnet-beta. The key is handed to the scanner as an
+  // object that prints as "[set]"; the request function is Node's own fetch and nothing else.
+  const identityFetch: IdentityFetch = (url, init) => fetch(url, init);
+  const identity = cfg.scanner.identity.enabled && cfg.identityKey ? { fetch: identityFetch, key: cfg.identityKey } : null;
+  if (cfg.scanner.identity.enabled && !cfg.identityKey) log.warn("SCANNER_IDENTITY_ENABLED is set and HELIUS_API_KEY is not: no identity lookup is made");
+  else if (identity && cluster !== "mainnet-beta") log.warn("identity lookups are for mainnet-beta wallets: none is made on this cluster", { cluster });
+  else if (identity) log.info("identity lookups on", { ...cfg.scanner.identity, intervalSecs: cfg.scanner.intervals.scanIdentity });
+
+  const scanner = new Scanner({ cfg: cfg.scanner, source: new BlockFollower(connection, { commitment: cfg.scanner.commitment, concurrency: cfg.scanner.blockConcurrency }), repo, log, connection, cluster, identity });
   const startedAt = new Date().toISOString();
-  const longest = Math.max(...Object.values(cfg.scanner.intervals), cfg.scanner.budgetSecs) * 1000;
+  // The identity task's interval counts only where that task runs: with the lookups off it is a setting of nothing,
+  // and it must not stretch the time after which a silent loop is called stalled.
+  const { scanIdentity: identityInterval, ...otherIntervals } = cfg.scanner.intervals;
+  const longest = Math.max(...Object.values(otherIntervals), scanner.identityOn ? identityInterval : 0, cfg.scanner.budgetSecs) * 1000;
   const server = await startHealthServer(cfg.port, () => {
     // liveness only, as the keeper's: the loop is running and not stopping
     const staleMs = Date.now() - scanner.lastLoopAt;

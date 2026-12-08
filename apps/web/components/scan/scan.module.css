@@ -51,6 +51,9 @@
 /* A name is a stranger's text and may be 32 letters with no space: it wraps inside its own cell, anywhere, instead of
    pushing every figure out of the box. The least width keeps a short box from squeezing it to a letter a line. */
 .table tbody .name { min-width: 9rem; max-width: 16rem; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; font-weight: 600; }
+/* A label's source is a sentence and a link: it wraps inside its own cell, so a table with a source column fits a
+   wide screen whole and scrolls less on a narrow one. */
+.table tbody .source { min-width: 13rem; white-space: normal; line-height: 1.25; }
 /* A figure with the slot it was read at under it: two short lines inside the row's height. */
 .table tbody .two { padding-block: 0; line-height: 1.2; }
 .at { display: block; color: var(--muted); }
@@ -68,6 +71,10 @@
 /* ---- links: an address, a transaction, a coin. Each is a 44px target. ---- */
 .key, .open, .textLink { display: inline-flex; align-items: center; min-width: var(--target); min-height: var(--target); color: var(--ink); font-weight: 600; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 0.2em; transition: text-decoration-color var(--t-hover) ease; }
 .key { font-variant-numeric: tabular-nums; }
+/* An address with no network on record is text, not a link (ScanParts.tsx, KeyLink): the same weight, no underline. */
+.plain { font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+/* The mark under a label's name (label, whale, or both): quiet, on a line of its own, as a coin's ticker is. */
+.mark { display: block; color: var(--muted); font-size: var(--step-small); font-weight: 600; line-height: 1.2; }
 .keys { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-4); margin: 0; padding: 0; list-style: none; }
 .group { display: grid; gap: 0; padding: var(--space-2) var(--space-4); border-radius: var(--radius-inner); background: var(--tile); color: var(--tile-ink); }
 .groups { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
@@ -118,6 +125,8 @@ strong.status { display: block; margin-top: var(--space-1); text-wrap: balance; 
 }
 @media (max-width: 40em) {
   .list .table thead th { white-space: nowrap; }
+  /* A source's column on a phone: its table scrolls sideways either way, so the sentence gets room for two lines, not three. */
+  .table tbody .source { min-width: 15rem; }
   /* The pager's three links are always there, so on a phone they close up to stay on one line. */
   .pager .pill { padding: 0 var(--space-3); }
 }

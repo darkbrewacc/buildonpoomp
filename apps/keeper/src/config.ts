@@ -114,6 +114,38 @@ export interface Config {
    * all the same; it says this in the log. Null when the settings are right.
    */
   scannerConfigError: string | null;
+  /**
+   * `HELIUS_API_KEY`, for the scanner's identity lookups and nothing else.
+   * Null when it is not set, and then no lookup is made. It is held apart
+   * from `scanner` because that object is logged whole.
+   */
+  scannerIdentityKey: ApiKey | null;
+}
+
+/**
+ * A provider's API key, held so that it cannot end up in a log line by
+ * accident: it prints as `[set]` through JSON, a template string and Node's
+ * own inspection, and the text itself comes out of `reveal()` only. The one
+ * caller of `reveal()` is the identity lookup, which puts it in a request
+ * header (`src/scanner/identity.ts`).
+ */
+export class ApiKey {
+  readonly #text: string;
+  constructor(text: string) {
+    this.#text = text;
+  }
+  reveal(): string {
+    return this.#text;
+  }
+  toJSON(): string {
+    return "[set]";
+  }
+  toString(): string {
+    return "[set]";
+  }
+  [Symbol.for("nodejs.util.inspect.custom")](): string {
+    return "[set]";
+  }
 }
 
 /**
@@ -127,7 +159,7 @@ export interface ScannerConfig {
   /** `SCANNER_COMMITMENT`: the level blocks are read at. `confirmed` as the keeper's other readers, or `finalized`. */
   commitment: "confirmed" | "finalized";
   /** Seconds between two passes of each scanner task. */
-  intervals: { scan: number; scanHolders: number; scanPrune: number };
+  intervals: { scan: number; scanHolders: number; scanIdentity: number; scanPrune: number };
   /** `SCANNER_MAX_BLOCKS_PER_TICK`: most blocks one `scan` pass reads; the rest waits for the next pass. */
   maxBlocksPerTick: number;
   /** `SCANNER_BLOCK_CONCURRENCY`: blocks asked for at once. They are still stored one by one, in chain order. */
@@ -140,6 +172,25 @@ export interface ScannerConfig {
   tradeDays: number;
   /** `SCANNER_PRUNE_BATCH`: most rows one `scanPrune` pass deletes. */
   pruneBatch: number;
+  /** The identity lookups (docs/SCANNER.md section 8). No key in here: this object is logged whole. */
+  identity: ScannerIdentityConfig;
+}
+
+/**
+ * The scanner's identity lookups: wallets the scanner already holds are asked
+ * of a provider's documented lookup, and a wallet the provider lists as a
+ * "Key Opinion Leader" gets a `wallet_labels` row. Off unless
+ * `SCANNER_IDENTITY_ENABLED=true` AND `HELIUS_API_KEY` is set, and only on mainnet-beta.
+ */
+export interface ScannerIdentityConfig {
+  /** `SCANNER_IDENTITY_ENABLED`. False by default: no request is ever made. */
+  enabled: boolean;
+  /** `IDENTITY_RECHECK_DAYS`: a wallet is asked about at most once in this many days. */
+  recheckDays: number;
+  /** `SCANNER_IDENTITY_MAX_REQUESTS_PER_TICK`: most requests one `scanIdentity` pass makes, failed ones included. */
+  maxRequestsPerTick: number;
+  /** `SCANNER_IDENTITY_MAX_COINS_PER_TICK`: the coins, newest holders snapshot first, whose wallets one pass looks through. */
+  maxCoinsPerTick: number;
 }
 
 /** What the scanner needs when it runs as a service of its own (`src/scanner/main.ts`): a node and the database. No key. */
@@ -149,6 +200,8 @@ export interface ScannerServiceConfig extends DbConfig {
   port: number;
   logLevel: Level;
   scanner: ScannerConfig;
+  /** `HELIUS_API_KEY`, or null. Not a signing key: it opens the provider's identity lookup and nothing else. */
+  identityKey: ApiKey | null;
 }
 
 /**
@@ -252,6 +305,26 @@ function logLevelOf(env: Env): Level {
 }
 
 /**
+ * `HELIUS_API_KEY`, or null when it is not set. This is the only place the
+ * variable is read. A value that could not be sent as a header (a space, a
+ * line break, anything outside printable ASCII) is refused without being
+ * repeated.
+ *
+ * `wanted` false (`SCANNER_IDENTITY_ENABLED` is not true): the key has no use,
+ * so it is neither checked nor held, and the answer is null. A key pasted with
+ * a line break must not stop the block scanning of a service whose lookups
+ * are off.
+ */
+export function identityKeyOf(env: Env = process.env, wanted = true): ApiKey | null {
+  if (!wanted) return null;
+  const raw = env.HELIUS_API_KEY?.trim();
+  if (!raw) return null;
+  // the value is not repeated: it is a key
+  if (!/^[\x21-\x7e]{8,200}$/.test(raw)) throw new Error("HELIUS_API_KEY must be 8 to 200 printable characters with no space");
+  return new ApiKey(raw);
+}
+
+/**
  * The coin scanner's settings. Every one is optional and is validated whether
  * or not the scanner is on, so a typing mistake is found before the day it is
  * switched on. This throws; the scanner's own service lets it (it has nothing
@@ -267,6 +340,7 @@ export function loadScannerConfig(env: Env = process.env): ScannerConfig {
     intervals: {
       scan: int(env, "SCANNER_INTERVAL_SECS", 2, 1, 86_400),
       scanHolders: int(env, "SCANNER_HOLDERS_INTERVAL_SECS", 30, 1, 86_400),
+      scanIdentity: int(env, "SCANNER_IDENTITY_INTERVAL_SECS", 300, 1, 86_400),
       scanPrune: int(env, "SCANNER_PRUNE_INTERVAL_SECS", 60, 1, 86_400),
     },
     maxBlocksPerTick: int(env, "SCANNER_MAX_BLOCKS_PER_TICK", 60, 1, 10_000),
@@ -275,6 +349,12 @@ export function loadScannerConfig(env: Env = process.env): ScannerConfig {
     holdersMaxCoinsPerTick: int(env, "SCANNER_HOLDERS_MAX_COINS_PER_TICK", 5, 1, 1000),
     tradeDays: int(env, "SCANNER_TRADE_DAYS", 7, 1, 3650),
     pruneBatch: int(env, "SCANNER_PRUNE_BATCH", 20_000, 1, 1_000_000),
+    identity: {
+      enabled: bool(env, "SCANNER_IDENTITY_ENABLED", false),
+      recheckDays: int(env, "IDENTITY_RECHECK_DAYS", 30, 1, 3650),
+      maxRequestsPerTick: int(env, "SCANNER_IDENTITY_MAX_REQUESTS_PER_TICK", 10, 1, 1000),
+      maxCoinsPerTick: int(env, "SCANNER_IDENTITY_MAX_COINS_PER_TICK", 20, 1, 1000),
+    },
   };
 }
 
@@ -286,7 +366,8 @@ export function loadScannerConfig(env: Env = process.env): ScannerConfig {
 export function loadScannerServiceConfig(env: Env = process.env): ScannerServiceConfig {
   fixedProgram(env, "PUMP_PROGRAM_ID", PUMP_PROGRAM_ID);
   fixedProgram(env, "PUMP_AMM_PROGRAM_ID", PUMP_AMM_PROGRAM_ID);
-  return { ...loadDbConfig(env), rpcUrl: scannerRpcUrlOf(env) ?? rpcUrlOf(env), port: int(env, "PORT", 8080, 0, 65535), logLevel: logLevelOf(env), scanner: loadScannerConfig(env) };
+  const scanner = loadScannerConfig(env);
+  return { ...loadDbConfig(env), rpcUrl: scannerRpcUrlOf(env) ?? rpcUrlOf(env), port: int(env, "PORT", 8080, 0, 65535), logLevel: logLevelOf(env), scanner, identityKey: identityKeyOf(env, scanner.identity.enabled) };
 }
 
 /**
@@ -296,11 +377,12 @@ export function loadScannerServiceConfig(env: Env = process.env): ScannerService
  * scanner is switched off instead, with its defaults, and the reason is kept
  * for the log.
  */
-function keeperScannerConfig(env: Env): Pick<Config, "scanner" | "scannerRpcUrl" | "scannerConfigError"> {
+function keeperScannerConfig(env: Env): Pick<Config, "scanner" | "scannerRpcUrl" | "scannerConfigError" | "scannerIdentityKey"> {
   try {
-    return { scanner: loadScannerConfig(env), scannerRpcUrl: scannerRpcUrlOf(env), scannerConfigError: null };
+    const scanner = loadScannerConfig(env);
+    return { scanner, scannerRpcUrl: scannerRpcUrlOf(env), scannerConfigError: null, scannerIdentityKey: identityKeyOf(env, scanner.identity.enabled) };
   } catch (e) {
-    return { scanner: { ...loadScannerConfig({}), enabled: false }, scannerRpcUrl: null, scannerConfigError: e instanceof Error ? e.message : String(e) };
+    return { scanner: { ...loadScannerConfig({}), enabled: false }, scannerRpcUrl: null, scannerConfigError: e instanceof Error ? e.message : String(e), scannerIdentityKey: null };
   }
 }
 
@@ -467,6 +549,7 @@ export function describeConfig(c: Config): Record<string, unknown> {
     observeDelaySecs: [c.observeMinDelaySecs, c.observeMaxDelaySecs],
     maxPendingFeeCoinsPerTick: c.maxPendingFeeCoinsPerTick,
     upstreamSampleMint: c.upstreamSampleMint?.toBase58() ?? null,
-    scanner: c.scannerConfigError ? { enabled: false, configError: c.scannerConfigError } : c.scanner.enabled ? { ...c.scanner, ...(c.scannerRpcUrl ? { rpcHost: hostOf(c.scannerRpcUrl) } : {}) } : { enabled: false },
+    // the identity key is said as set or not set, never as its text
+    scanner: c.scannerConfigError ? { enabled: false, configError: c.scannerConfigError } : c.scanner.enabled ? { ...c.scanner, ...(c.scannerRpcUrl ? { rpcHost: hostOf(c.scannerRpcUrl) } : {}), ...(c.scanner.identity.enabled ? { identityKey: c.scannerIdentityKey ? "set" : "not set" } : {}) } : { enabled: false },
   };
 }

@@ -5,13 +5,17 @@
 //
 // Rules of the file (docs/SCANNER.md section 2):
 //  - a figure is printed only when the scanner stored it. Everything else is "Not measured yet."
-//  - the owner's headings ("Bundled buys", "Snipers", "KOLs") leave this file only as a SectionHead: the heading,
-//    its measuring rule and the wallets line together. Nothing here ranks, scores or judges a coin or a wallet.
+//  - the owner's headings ("Bundled buys", "Snipers", "KOLs and whales") leave this file only as a SectionHead: the
+//    heading, its measuring rule and the wallets line together. Nothing here ranks, scores or judges a coin or a wallet.
+//  - the scanner may read another network than the one this site launches on (docs/SCANNER.md section 8). What these
+//    views say of the network, and where their links lead, follows the scanner's own record (scanStatus, scanLinks).
 import { isAddress } from "./base58";
 import { FILTERS, SCAN, SECTIONS, WALLETS_LINE } from "./copy/scan";
 import { share } from "./holders";
 import { META, textProblem } from "./metadata-rules";
+import { NOT_AFFILIATED, explorerNameOf, explorerQueryOf, previewLabel, statusSentence, type Network } from "./network";
 import { SCAN_PATH } from "./scan-link";
+import { WHALE_SHARE_BPS, isWhale, whaleRuleFitsTop } from "./scan-whale";
 
 /** pump.fun coins have 6 decimals. */
 const COIN_UNIT = BigInt(1_000_000);
@@ -27,6 +31,8 @@ export const SNIPER_LAST_OFFSET = 9;
 
 /** How many rows each list of a coin's view shows at most (docs/SCANNER.md section 4: the 100 largest). */
 export const LIST_CAP = 100;
+/** Most entries of a snapshot's labelled holders (packages/db migration 0007: scan_holders.labelled holds no more). */
+export const LABELLED_CAP = 500;
 /** How many groups of first buys in one transaction are listed at most. */
 export const GROUP_CAP = 20;
 /** How many rows show before "show all", as the vault activity table does it. */
@@ -231,6 +237,59 @@ export function standOf(cursors: ScanCursorRow[]): ReadAt | null {
   return { slot: String(end.slot), at: end.at, unread: from !== null && to !== null ? { from: String(from), to: String(to) } : null };
 }
 
+// ---- the scanner's own network ----------------------------------------------------------------------------------------
+/** The networks a source writes on its cursor row (scan_cursors.cluster, from the genesis hash it checked). */
+export const SCAN_CLUSTERS = ["mainnet-beta", "devnet", "testnet", "localnet"] as const;
+export type ScanCluster = (typeof SCAN_CLUSTERS)[number];
+/** The network the scanner's records were read from. "unrecorded": no cursor row, one without a network, or rows that disagree. */
+export type ScanNetwork = ScanCluster | "unrecorded";
+/** One network out of every cursor row's `cluster`. Anything but one known name on every row is "unrecorded": never a guess. */
+export function scanNetworkOf(clusters: readonly unknown[]): ScanNetwork {
+  const names = new Set(clusters);
+  if (names.size !== 1) return "unrecorded";
+  const [only] = names;
+  return (SCAN_CLUSTERS as readonly unknown[]).includes(only) ? (only as ScanCluster) : "unrecorded";
+}
+/** A network inside a sentence: "mainnet", "devnet", "testnet", "localnet". */
+export const scanNetworkWords = (network: ScanCluster): string => (network === "mainnet-beta" ? "mainnet" : network);
+
+/**
+ * The status line of a scanner view: the network its figures were read from, this site's own status, and that the
+ * site is not pump.fun's. `site` is the network this build launches on (lib/network.ts); `scan` the scanner's, or
+ * null when nothing was read (the records are off, down, or hold no such coin).
+ *  - nothing read, or the scanner reads the very network this build previews: the site's own line, as it always was.
+ *  - anything else: the scanner's network in plain words, then that launching here is still the preview it is
+ *    (said only while this build is one), then the notice. So a devnet preview that lists mainnet coins says both.
+ */
+export function scanStatus(site: Network, scan: ScanNetwork | null, view: "list" | "coin"): string {
+  if (scan === null || (scan === site && previewLabel(site) !== null)) return statusSentence(site);
+  const reads = scan === "unrecorded" ? SCAN.networkUnrecorded : view === "list" ? SCAN.readsList(scanNetworkWords(scan)) : SCAN.readsCoin(scanNetworkWords(scan));
+  const preview = previewLabel(site);
+  return [reads, preview ? SCAN.launchingStill(preview) : null, NOT_AFFILIATED].filter(Boolean).join(" ");
+}
+
+/**
+ * Where a scanner view's links lead: the explorer of the network the scanner read, never of the one this site
+ * launches on. `query` null: no address or transaction is linked at all. That is so when the network is not
+ * recorded (a link without a network would open mainnet's explorer, which is a guess), and when the scanner read a
+ * local validator while this site runs on another network: an explorer page of a local validator needs the node's
+ * address, and this site does not know the scanner's (the usual local port may be another process's chain).
+ * `pump`: pump.fun's own site lists mainnet coins only. `words`: the network inside a sentence, or null when it
+ * is not recorded.
+ */
+export type ScanLinks = { query: string | null; explorer: string; pump: boolean; words: string | null };
+export function scanLinks(scan: ScanNetwork | null, site: Network, siteRpcUrl: string | null | undefined): ScanLinks {
+  if (scan === null || scan === "unrecorded") return { query: null, explorer: explorerNameOf("none"), pump: false, words: null };
+  // a local validator's explorer page needs its RPC address, which this site knows only when it is on a local validator too
+  const query = scan === "testnet" ? "?cluster=testnet" : scan === "localnet" && site !== "localnet" ? null : explorerQueryOf(scan, siteRpcUrl);
+  return { query, explorer: explorerNameOf(scan === "testnet" ? "none" : scan), pump: scan === "mainnet-beta", words: scanNetworkWords(scan) };
+}
+const EXPLORER = "https://explorer.solana.com";
+export const scanAddressUrl = (links: ScanLinks, address: string): string | null => (links.query === null ? null : `${EXPLORER}/address/${address}${links.query}`);
+export const scanTxUrl = (links: ScanLinks, signature: string): string | null => (links.query === null ? null : `${EXPLORER}/tx/${signature}${links.query}`);
+/** What stands under a coin's facts in place of a pump.fun link, or null on mainnet, where the link is offered. */
+export const noPumpLine = (links: ScanLinks): string | null => (links.pump ? null : links.words === null ? SCAN.noLinks : links.query === null ? SCAN.noLocalLinks(links.words) : SCAN.noPumpPage(links.words));
+
 // ---- the list -------------------------------------------------------------------------------------------------------
 export type ScanFilter = keyof typeof FILTERS;
 export const SCAN_FILTERS: readonly ScanFilter[] = ["all", "curve", "completed"];
@@ -303,7 +362,8 @@ export type ScanListCoin = {
   /** Wallets with at least one buy since creation. */
   buyers: number;
 };
-export type ScanList = { state: "ok" | "off" | "down"; rows: ScanListCoin[]; newer: ScanCursor | null; older: ScanCursor | null; readAt: ReadAt | null };
+/** `network`: the scanner's own, out of its cursor rows. Null when the records were not read (off, down). */
+export type ScanList = { state: "ok" | "off" | "down"; rows: ScanListCoin[]; newer: ScanCursor | null; older: ScanCursor | null; readAt: ReadAt | null; network: ScanNetwork | null };
 
 export const stateWord = (coin: { completeSlot: string | null; pool: string | null }) => (coin.pool ? SCAN.statePool : coin.completeSlot ? SCAN.stateCompleted : SCAN.stateCurve);
 
@@ -365,9 +425,14 @@ export function pageStatus(list: ScanList): string | null {
 // ---- one coin -------------------------------------------------------------------------------------------------------
 /** One coin and wallet's running totals (`scan_wallets`). Amounts are base units as decimal strings. */
 export type ScanWallet = { wallet: string; bought: string; sold: string; buys: number; sells: number; firstBuyOffset: string | null; firstBuySignature: string | null };
-export type ScanHolders = { slot: string; takenAt: string; supply: string; holders: number; top: unknown };
+/** `top`: the 100 largest holders. `labelled`: every labelled wallet that held more than zero in the same read, at any rank. Both as stored. */
+export type ScanHolders = { slot: string; takenAt: string; supply: string; holders: number; top: unknown; labelled: unknown };
 export type ScanGroup = { signature: string; size: number; wallets: string[] };
-export type ScanLabel = { wallet: string; name: string; sourceUrl: string; sourceKind: "self" | "list" };
+/**
+ * A live label of kind kol. `name`: the operator's text for `self` and `list`. A provider's name is a stranger's
+ * text: lib/scan-read.ts puts it through shownLabel first, and null here means it may not be printed.
+ */
+export type ScanLabel = { wallet: string; name: string | null; sourceUrl: string; sourceKind: "self" | "list" | "provider" };
 export type ScanCoin = {
   mint: string; name: string | null; symbol: string | null; creator: string; createdSlot: string; createdAt: string; createdSignature: string;
   completeSlot: string | null; pool: string | null; lastTradeSlot: string | null;
@@ -380,9 +445,14 @@ export type ScanCoinFacts = {
   /** First buys in the creation slot, and the groups of them sharing one transaction. */
   launch: { total: number; wallets: ScanWallet[]; groupsTotal: number; groups: ScanGroup[] };
   snipers: { total: number; wallets: ScanWallet[] };
-  /** `onFile`: live labels of kind kol in all. `rows`: those whose wallet bought this coin. */
-  labels: { onFile: number; rows: ScanLabel[] };
+  /**
+   * `onFile`: live labels of kind kol in all. `newestAt`: when the newest of them was added or brought back (null: none, or not read).
+   * `rows`: those whose wallet bought this coin. `held`: those of the wallets in the holders snapshot.
+   */
+  labels: { onFile: number; newestAt?: string | null; rows: ScanLabel[]; held: ScanLabel[] };
   readAt: ReadAt | null;
+  /** The network the scanner's records were read from. Null: no source has stored a cursor at all. */
+  network: ScanNetwork | null;
 };
 export type ScanCoinRead = { state: "ok"; facts: ScanCoinFacts } | { state: "missing" } | { state: "down" };
 
@@ -499,27 +569,144 @@ export function bundledSection(f: ScanCoinFacts): BundledSection {
   };
 }
 
-export type LabelLine = { wallet: string; name: string; source: string; sourceUrl: string; sourceHost: string };
-export type KolSection = { head: SectionHead } & ({ state: "slot" | "unmeasured"; line: string } | { state: "none"; line: string; read: string } | { state: "listed"; rows: LabelLine[]; read: string });
+/** `mark`: set when the name may not be printed and the shortened address stands in its place. */
+export type LabelLine = { wallet: string; name: string; mark: string | null; source: string; sourceUrl: string; sourceHost: string };
 /** A label's name is the operator's own text (wallet_labels.display_name), cut at this many letters. */
 export const LABEL_CAP = 40;
 /**
- * The labelled buyers. A label is printed only with a public https source. With no live label on file the section is
- * the marked slot; with labels on file and none among this coin's buyers it says so. A label row that does not read
- * is never replaced by a guess, and never by "none": the section then says "Not measured yet."
+ * A provider's name for a wallet as this site will print it, or null: the same refusal a stranger's coin name gets
+ * (the house list, a disguise, a link), cut at LABEL_CAP. lib/scan-read.ts calls it, where the house list is read.
  */
-export function kolSection(f: ScanCoinFacts): KolSection {
-  const head = sectionHead("kols");
-  const rows: LabelLine[] = [];
-  for (const l of f.labels.rows) {
-    const name = plainText(l.name, LABEL_CAP);
-    let url: URL | null = null;
-    try { url = /^https:\/\/[^\s]+$/.test(l.sourceUrl) ? new URL(l.sourceUrl) : null; } catch { url = null; }
-    if (!name || !isAddress(l.wallet) || !url || url.protocol !== "https:" || url.username || url.password) return { head, state: "unmeasured", line: SCAN.notMeasured };
-    rows.push({ wallet: l.wallet, name, source: l.sourceKind === "self" ? SCAN.sourceSelf : SCAN.sourceList, sourceUrl: url.href, sourceHost: url.hostname });
+export const shownLabel = (raw: unknown, words: HouseWords | null) => shownText(raw, LABEL_CAP, words);
+const SOURCE_WORDS = { self: SCAN.sourceSelf, list: SCAN.sourceList, provider: SCAN.sourceProvider } as const;
+/**
+ * One label as it is printed, or null when it does not read: a label is printed only with a public https source.
+ * A provider's name that may not be printed is the shortened address with the mark "label"; an operator's name
+ * that does not read is not replaced by anything.
+ */
+function labelLine(l: ScanLabel): LabelLine | null {
+  let url: URL | null = null;
+  try { url = /^https:\/\/[^\s]+$/.test(l.sourceUrl) ? new URL(l.sourceUrl) : null; } catch { url = null; }
+  if (!isAddress(l.wallet) || !url || url.protocol !== "https:" || url.username || url.password || !(l.sourceKind in SOURCE_WORDS)) return null;
+  const name = plainText(l.name, LABEL_CAP);
+  if (!name && l.sourceKind !== "provider") return null;
+  return { wallet: l.wallet, name: name ?? shortKey(l.wallet), mark: name ? null : SCAN.markLabel, source: SOURCE_WORDS[l.sourceKind], sourceUrl: url.href, sourceHost: url.hostname };
+}
+function labelLines(list: ScanLabel[]): LabelLine[] | null {
+  const out: LabelLine[] = [];
+  for (const l of list) {
+    const line = labelLine(l);
+    if (!line) return null;
+    out.push(line);
   }
+  return out;
+}
+
+/** The entries of a snapshot's list (`top`, `labelled`): each an address and an amount above zero, at most `cap`. Null when it does not read. */
+function snapshotEntries(list: unknown, cap: number): { wallet: string; amount: bigint; raw: string }[] | null {
+  if (!Array.isArray(list) || list.length > cap) return null;
+  const out: { wallet: string; amount: bigint; raw: string }[] = [];
+  for (const entry of list as unknown[]) {
+    const e = entry as { wallet?: unknown; amount?: unknown } | null;
+    const amount = e ? digits(e.amount) : null;
+    if (!e || typeof e.wallet !== "string" || !isAddress(e.wallet) || amount === null || amount === ZERO) return null;
+    out.push({ wallet: e.wallet, amount, raw: e.amount as string });
+  }
+  return out;
+}
+
+/** One wallet of the "KOLs and whales" list. `label` null: a whale with no label on file. */
+export type HeldLine = { wallet: string; mark: string; label: LabelLine | null; held: string; share: string };
+/** What one holders snapshot says of labelled wallets and whales. */
+export type KolHeld =
+  | { state: "unmeasured"; line: string }
+  | { state: "measured"; line: string; labelled: string | null; whales: string; rows: HeldLine[]; notes: string[] };
+/** The labelled wallets that bought, a second fact under the same heading. "slot": no label is on file, and the section's slot line says so. */
+export type KolBought = { title: string; rule: string } & ({ state: "slot" } | { state: "none"; line: string; read: string } | { state: "listed"; rows: LabelLine[]; read: string });
+export type KolSection = { head: SectionHead } & (
+  | { state: "unmeasured"; line: string }
+  | { state: "read"; slot: string | null; note: string; held: KolHeld; bought: KolBought }
+);
+
+/**
+ * From one holders snapshot: every wallet with a live label that held more than zero (at any rank for a label that
+ * was on file when the snapshot was taken, from its `labelled` list; among its 100 largest for a label added since,
+ * and then the limit is a note under the table), and every holder at or above the whale rule (from the 100 largest
+ * and the supply). A wallet that is both has both marks. Largest first, ties by address. A whale needs no label on
+ * file. "Not measured yet." with no snapshot, or one whose lists do not read whole or disagree with each other.
+ */
+function kolHeld(f: ScanCoinFacts, labels: LabelLine[], bps: number): KolHeld {
+  const unmeasured: KolHeld = { state: "unmeasured", line: SCAN.notMeasured };
+  const h = f.holders;
+  if (!h) return unmeasured;
+  const slot = slotText(h.slot);
+  const at = stampText(h.takenAt);
+  const supply = digits(h.supply);
+  const top = snapshotEntries(h.top, LIST_CAP);
+  const labelled = snapshotEntries(h.labelled, LABELLED_CAP);
+  if (!slot || !at || supply === null || supply === ZERO || !top || !labelled) return unmeasured;
+  const byWallet = new Map(labels.map((l) => [l.wallet, l]));
+  const found = new Map<string, { amount: bigint; raw: string; whale: boolean }>();
+  for (const e of labelled) {
+    if (found.has(e.wallet)) return unmeasured;
+    found.set(e.wallet, { amount: e.amount, raw: e.raw, whale: false });
+  }
+  const inTop = new Set<string>();
+  for (const e of top) {
+    const seen = found.get(e.wallet);
+    // one wallet, two amounts: the two lists were not one read
+    if (inTop.has(e.wallet) || (seen && seen.amount !== e.amount)) return unmeasured;
+    inTop.add(e.wallet);
+    found.set(e.wallet, { amount: e.amount, raw: e.raw, whale: isWhale(e.amount, supply, bps) });
+  }
+  const kept = [...found].filter(([wallet, v]) => v.whale || byWallet.has(wallet));
+  kept.sort((a, b) => (a[1].amount === b[1].amount ? (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0) : a[1].amount > b[1].amount ? -1 : 1));
+  const rows: HeldLine[] = [];
+  let withLabel = 0;
+  let whales = 0;
+  for (const [wallet, v] of kept) {
+    const label = byWallet.get(wallet) ?? null;
+    const held = wholeCoins(v.raw);
+    if (held === null) return unmeasured;
+    if (label) withLabel += 1;
+    if (v.whale) whales += 1;
+    rows.push({ wallet, mark: label && v.whale ? SCAN.markBoth : label ? SCAN.markLabel : SCAN.markWhale, label, held, share: share(v.raw, h.supply) });
+  }
+  const onFile = countOk(f.labels.onFile) && f.labels.onFile > 0;
+  // A snapshot lists the wallets whose label was on file when it was taken. A label added since is looked for among
+  // the 100 largest only, so with one on file the page says that, and never "none" of wallets nobody looked for.
+  // A time that does not read counts as later: the limit is said when it cannot be ruled out.
+  const newest = f.labels.newestAt ? Date.parse(f.labels.newestAt) : Number.NaN;
+  const taken = Date.parse(h.takenAt);
+  const late = onFile && !(Number.isFinite(newest) && Number.isFinite(taken) && newest <= taken);
+  const notes: string[] = [];
+  if (late) notes.push(SCAN.labelsAfter);
+  if (labelled.length >= LABELLED_CAP) notes.push(SCAN.labelledCut(LABELLED_CAP));
+  if (!whaleRuleFitsTop(bps, LIST_CAP)) notes.push(SCAN.whalesMayBeShort);
+  return {
+    state: "measured", line: SCAN.holdersSnapshot(slot, at),
+    labelled: withLabel > 0 ? SCAN.heldLabelled(withLabel) : !onFile ? null : late ? SCAN.heldLabelledNoneFound : SCAN.heldLabelledNone,
+    whales: whales > 0 ? SCAN.heldWhales(whales) : SCAN.heldWhalesNone, rows, notes,
+  };
+}
+
+/**
+ * The "KOLs and whales" section. With no live label on file it carries the marked slot line, never a made-up name;
+ * the whales of the snapshot are listed all the same. A label row that does not read is never replaced by a guess,
+ * and never by "none": the whole section then says "Not measured yet." `bps`: the whale rule's share (the tests pass others).
+ */
+export function kolSection(f: ScanCoinFacts, bps: number = WHALE_SHARE_BPS): KolSection {
+  const head = sectionHead("kols");
+  const bought = labelLines(f.labels.rows);
+  const held = labelLines(f.labels.held);
+  if (!bought || !held) return { head, state: "unmeasured", line: SCAN.notMeasured };
+  const onFile = countOk(f.labels.onFile) && f.labels.onFile > 0;
+  const any = onFile || bought.length > 0 || held.length > 0;
   // which wallets bought is read from the trades, so both answers carry the point the trades were read up to
   const read = readAtLine(f.readAt);
-  if (rows.length > 0) return { head, state: "listed", rows: rows.slice(0, LIST_CAP), read };
-  return countOk(f.labels.onFile) && f.labels.onFile > 0 ? { head, state: "none", line: SCAN.kolNoneBought, read } : { head, state: "slot", line: SCAN.kolSlot };
+  const title = { title: SCAN.kolBoughtTitle, rule: SCAN.kolBoughtRule };
+  return {
+    head, state: "read", slot: any ? null : SCAN.kolSlot, note: SCAN.labelNote, held: kolHeld(f, held, bps),
+    bought: bought.length > 0 ? { ...title, state: "listed", rows: bought.slice(0, LIST_CAP), read } : any ? { ...title, state: "none", line: SCAN.kolNoneBought, read } : { ...title, state: "slot" },
+  };
 }

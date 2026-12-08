@@ -1,12 +1,14 @@
 import { FreshOnShow } from "@/components/coin-dialog/FreshOnShow";
-import { CLUSTER_NAME, PUMP_SITE_HAS_COIN, explorerAddress, explorerName, pumpCoinUrl } from "@/components/coin-dialog/format";
+import { pumpCoinUrl } from "@/components/coin-dialog/format";
 import { Button } from "@/components/ui/Button";
 import { RouteDialog } from "@/components/ui/RouteDialog";
 import { ExternalIcon } from "@/components/ui/icons";
+import { CONFIG } from "@/lib/config";
 import { SCAN } from "@/lib/copy/scan";
-import { SCAN_PATH, bundledSection, buyersSection, coinFactRows, coinHeading, holdersSection, kolSection, snipersSection, type ScanCoinFacts } from "@/lib/scan";
+import { NETWORK } from "@/lib/network";
+import { SCAN_PATH, bundledSection, buyersSection, coinFactRows, coinHeading, holdersSection, kolSection, noPumpLine, scanAddressUrl, scanLinks, snipersSection, type ScanCoinFacts, type ScanLinks } from "@/lib/scan";
 import { readScanCoin } from "@/lib/scan-read";
-import { Fold, Head, KeyLink, LedeWithStatus, Table, TxLink, ViewFoot } from "./ScanParts";
+import { Fold, Head, KeyLink, LedeWithStatus, Status, Table, TxLink, ViewFoot, type Cell } from "./ScanParts";
 import { ScanPulse } from "./ScanPulse";
 import d from "@/components/coin-dialog/dialog.module.css";
 import c from "./scan.module.css";
@@ -23,6 +25,9 @@ const Back = () => <form method="dialog"><Button type="submit" tone="soft" size=
  * they are never this view's heading or first sentence. The heading is the site's own words and the shortened mint;
  * the two texts are rows of the facts, under labels that say the creator wrote them (lib/scan.ts, coinFactRows).
  * Every state of the view keeps asking (ScanPulse): a read that failed once heals on its own within seconds.
+ * The status line and every link out follow the network the scanner read (facts.network), which may not be the one
+ * this site launches on: the explorer's pages, and pump.fun's own page (a link under the coin's facts), offered only
+ * where that site lists the coin.
  */
 export async function ScanCoinDialog({ mint }: { mint: string }) {
   const read = await readScanCoin(mint);
@@ -41,6 +46,8 @@ export async function ScanCoinDialog({ mint }: { mint: string }) {
     );
   }
   const { coin } = read.facts;
+  const links = scanLinks(read.facts.network, NETWORK, CONFIG.rpcUrl);
+  const explorer = scanAddressUrl(links, coin.mint);
   return (
     <FreshOnShow>
       <RouteDialog
@@ -48,18 +55,17 @@ export async function ScanCoinDialog({ mint }: { mint: string }) {
         screen
         closeHref={SCAN_PATH}
         title={coinHeading(coin.mint)}
-        lede={<LedeWithStatus lede={SCAN.coinLede} />}
+        lede={<LedeWithStatus lede={SCAN.coinLede}><Status scan={read.facts.network} view="coin" /></LedeWithStatus>}
         footer={
           <>
             <Back />
-            {PUMP_SITE_HAS_COIN ? (
-              <Button tone="soft" size="s" href={pumpCoinUrl(coin.mint)} target="_blank" rel="noopener noreferrer" iconEnd={<ExternalIcon />}>{SCAN.pumpLink}<span className="sr-only">{SCAN.newTab}</span></Button>
+            {explorer ? (
+              <Button tone="soft" size="s" href={explorer} target="_blank" rel="noopener noreferrer" iconEnd={<ExternalIcon />}>{SCAN.explorerLink}<span className="sr-only">{SCAN.opens(links.explorer)}</span></Button>
             ) : null}
-            <Button tone="soft" size="s" href={explorerAddress(coin.mint)} target="_blank" rel="noopener noreferrer" iconEnd={<ExternalIcon />}>{SCAN.explorerLink}<span className="sr-only">{SCAN.opens(explorerName)}</span></Button>
           </>
         }
       >
-        <ScanCoinView facts={read.facts} />
+        <ScanCoinView facts={read.facts} links={links} />
         <ScanPulse />
       </RouteDialog>
     </FreshOnShow>
@@ -67,7 +73,7 @@ export async function ScanCoinDialog({ mint }: { mint: string }) {
 }
 
 /** The sections, in the order of docs/SCANNER.md section 4. Each prints only what lib/scan.ts made of a stored row. */
-function ScanCoinView({ facts }: { facts: ScanCoinFacts }) {
+function ScanCoinView({ facts, links }: { facts: ScanCoinFacts; links: ScanLinks }) {
   const { coin } = facts;
   const id = (name: string) => `scan-${name}`;
   const holders = holdersSection(facts.holders);
@@ -75,6 +81,7 @@ function ScanCoinView({ facts }: { facts: ScanCoinFacts }) {
   const bundled = bundledSection(facts);
   const snipers = snipersSection(facts);
   const kols = kolSection(facts);
+  const noPump = noPumpLine(links);
   return (
     <div className={c.view} data-scan="coin" data-state="ok">
       <section className={c.section} aria-labelledby={id("facts")}>
@@ -83,11 +90,14 @@ function ScanCoinView({ facts }: { facts: ScanCoinFacts }) {
           {coinFactRows(coin).map((row) => (
             <div key={row.key} className={`${d.kvRow} ${c.factRow}`} data-row={row.key}>
               <dt>{row.label}</dt>
-              <dd>{row.address ? <KeyLink address={row.address} full /> : row.value}{row.tx ? <> <TxLink signature={row.tx}>{SCAN.groupTx}</TxLink></> : null}</dd>
+              <dd>{row.address ? <KeyLink address={row.address} links={links} full /> : row.value}{row.tx ? <> <TxLink signature={row.tx} links={links}>{SCAN.groupTx}</TxLink></> : null}</dd>
             </div>
           ))}
         </dl>
-        {PUMP_SITE_HAS_COIN ? null : <p className={c.faint}>{SCAN.noPumpPage(CLUSTER_NAME)}</p>}
+        {/* pump.fun's own page, where that site lists the coin (links.pump): a link under the facts, so the dialog's foot keeps to two buttons and one row on a phone */}
+        {links.pump ? (
+          <p><a className={c.textLink} href={pumpCoinUrl(coin.mint)} target="_blank" rel="noopener noreferrer" data-pump="">{SCAN.pumpLink}<span className="sr-only">{SCAN.newTab}</span></a></p>
+        ) : noPump ? <p className={c.faint}>{noPump}</p> : null}
       </section>
 
       <section className={c.section} aria-labelledby={id("holders")} data-section="holders" data-measured={holders.state}>
@@ -98,6 +108,7 @@ function ScanCoinView({ facts }: { facts: ScanCoinFacts }) {
             <p className={`${c.fact} nums`}>{holders.count}</p>
             {holders.none ? <p>{holders.none}</p> : (
               <Table
+                links={links}
                 caption={SCAN.holdersCaption}
                 columns={[{ label: SCAN.colRank }, { label: SCAN.colWallet }, { label: SCAN.colHeld, num: true }, { label: SCAN.colShare, num: true }]}
                 rows={holders.rows.map((r) => [{ text: String(r.place) }, { address: r.wallet }, { text: r.held, num: true }, { text: r.share, num: true }])}
@@ -115,6 +126,7 @@ function ScanCoinView({ facts }: { facts: ScanCoinFacts }) {
         {buyers.state === "measured" && buyers.rows.length > 0 ? (
           <>
             <Table
+              links={links}
               caption={SCAN.buyersCaption}
               columns={[{ label: SCAN.colWallet }, { label: SCAN.colBought, num: true }, { label: SCAN.colSold, num: true }, { label: SCAN.colBuys, num: true }, { label: SCAN.colSells, num: true }]}
               rows={buyers.rows.map((r) => [{ address: r.wallet }, { text: r.bought, num: true }, { text: r.sold, num: true }, { text: r.buys, num: true }, { text: r.sells, num: true }])}
@@ -131,6 +143,7 @@ function ScanCoinView({ facts }: { facts: ScanCoinFacts }) {
         {bundled.state === "measured" && bundled.rows.length > 0 ? (
           <>
             <Table
+              links={links}
               caption={SCAN.bundledCaption}
               columns={[{ label: SCAN.colWallet }, { label: SCAN.colBoughtSince, num: true, long: true }, { label: SCAN.colSoldSince, num: true, long: true }, { label: SCAN.colFirstBuy }]}
               rows={bundled.rows.map((r) => [{ address: r.wallet }, { text: r.bought, num: true }, { text: r.sold, num: true }, { tx: r.tx }])}
@@ -146,8 +159,8 @@ function ScanCoinView({ facts }: { facts: ScanCoinFacts }) {
                   key: g.tx,
                   node: (
                     <>
-                      <p className={`${c.groupLine} nums`}>{g.line} <TxLink signature={g.tx}>{SCAN.groupTx}</TxLink></p>
-                      <Fold className={c.keys} items={g.wallets.map((w) => ({ key: w, node: <KeyLink address={w} /> }))} />
+                      <p className={`${c.groupLine} nums`}>{g.line} <TxLink signature={g.tx} links={links}>{SCAN.groupTx}</TxLink></p>
+                      <Fold className={c.keys} items={g.wallets.map((w) => ({ key: w, node: <KeyLink address={w} links={links} /> }))} />
                       {g.note ? <p className={`${c.faint} nums`}>{g.note}</p> : null}
                     </>
                   ),
@@ -166,6 +179,7 @@ function ScanCoinView({ facts }: { facts: ScanCoinFacts }) {
         {snipers.state === "measured" && snipers.rows.length > 0 ? (
           <>
             <Table
+              links={links}
               caption={SCAN.snipersCaption}
               columns={[{ label: SCAN.colWallet }, { label: SCAN.colOffset, num: true, long: true }, { label: SCAN.colBoughtSince, num: true, long: true }, { label: SCAN.colFirstBuy }]}
               rows={snipers.rows.map((r) => [{ address: r.wallet }, { text: r.offset, num: true }, { text: r.bought, num: true }, { tx: r.tx }])}
@@ -178,14 +192,47 @@ function ScanCoinView({ facts }: { facts: ScanCoinFacts }) {
 
       <section className={c.section} aria-labelledby={id("kols")} data-section="kols" data-measured={kols.state}>
         <Head head={kols.head} id={id("kols")} />
-        {kols.state === "listed" ? (
-          <Table
-            caption={SCAN.kolCaption}
-            columns={[{ label: SCAN.colLabel }, { label: SCAN.colWallet }, { label: SCAN.colSource }]}
-            rows={kols.rows.map((r) => [{ text: r.name, name: true }, { address: r.wallet }, { source: { text: r.source, url: r.sourceUrl, host: r.sourceHost } }])}
-          />
-        ) : <p className={kols.state === "slot" ? c.slot : c.fact} data-slot={kols.state === "slot" ? "" : undefined}>{kols.line}</p>}
-        {kols.state === "listed" || kols.state === "none" ? <p className={`${c.faint} nums`}>{kols.read}</p> : null}
+        {kols.state === "read" ? (
+          <>
+            {kols.slot ? <p className={c.slot} data-slot="">{kols.slot}</p> : null}
+            {kols.held.state === "measured" ? (
+              <>
+                <p className={`${c.faint} nums`}>{kols.held.line}</p>
+                {kols.held.labelled ? <p className={`${c.fact} nums`} data-held="labelled">{kols.held.labelled}</p> : null}
+                <p className={`${c.fact} nums`} data-held="whales">{kols.held.whales}</p>
+                {kols.held.rows.length > 0 ? (
+                  <Table
+                    links={links}
+                    caption={SCAN.heldCaption}
+                    columns={[{ label: SCAN.colLabelMark }, { label: SCAN.colWallet }, { label: SCAN.colHeld, num: true }, { label: SCAN.colShare, num: true, long: true }, { label: SCAN.colSource }]}
+                    rows={kols.held.rows.map((r): Cell[] => [
+                      { text: r.label ? r.label.name : SCAN.noLabel, name: true, mark: r.mark }, { address: r.wallet }, { text: r.held, num: true }, { text: r.share, num: true },
+                      r.label ? { source: { text: r.label.source, url: r.label.sourceUrl, host: r.label.sourceHost } } : { text: SCAN.whaleSource, wraps: true },
+                    ])}
+                    head={1}
+                  />
+                ) : null}
+                {kols.held.notes.map((note) => <p key={note} className={`${c.faint} nums`}>{note}</p>)}
+              </>
+            ) : <p className={c.fact} data-held="unmeasured">{kols.held.line}</p>}
+            {kols.slot ? null : <p className={c.faint}>{kols.note}</p>}
+            {kols.bought.state === "slot" ? null : (
+              <>
+                <h4 className={c.sub}>{kols.bought.title}</h4>
+                <p className={c.rule}>{kols.bought.rule}</p>
+                <p className={`${c.faint} nums`}>{kols.bought.read}</p>
+                {kols.bought.state === "listed" ? (
+                  <Table
+                    links={links}
+                    caption={SCAN.kolCaption}
+                    columns={[{ label: SCAN.colLabel }, { label: SCAN.colWallet }, { label: SCAN.colSource }]}
+                    rows={kols.bought.rows.map((r) => [{ text: r.name, name: true, mark: r.mark }, { address: r.wallet }, { source: { text: r.source, url: r.sourceUrl, host: r.sourceHost } }])}
+                  />
+                ) : <p className={c.fact}>{kols.bought.line}</p>}
+              </>
+            )}
+          </>
+        ) : <p className={c.fact}>{kols.line}</p>}
       </section>
 
       <section className={c.section} aria-labelledby={id("not")}>

@@ -4,8 +4,8 @@ import { Suspense } from "react";
 import { ScanCoinDialog } from "@/components/scan/ScanCoin";
 import { CONFIG } from "@/lib/config";
 import { SCAN } from "@/lib/copy/scan";
-import { NETWORK, statusSentence } from "@/lib/network";
-import { coinPageTitle } from "@/lib/scan";
+import { NETWORK } from "@/lib/network";
+import { coinPageTitle, scanStatus } from "@/lib/scan";
 import { readScanCoin } from "@/lib/scan-read";
 
 type Props = { params: Promise<{ mint: string }> };
@@ -20,7 +20,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const robots = { index: false, follow: false };
   if (read.state === "missing") return { title: SCAN.missingTitle, robots };
   if (read.state === "down") return { title: SCAN.downTitle, robots };
-  return { title: coinPageTitle(read.facts.coin.mint), description: `${SCAN.coinDescription} ${statusSentence(NETWORK)}`, robots };
+  return { title: coinPageTitle(read.facts.coin.mint), description: `${SCAN.coinDescription} ${scanStatus(NETWORK, read.facts.network, "coin")}`, robots };
 }
 
 // One pump.fun coin as the scanner stored it (docs/SCANNER.md). It exists only while NEXT_PUBLIC_SCANNER_ENABLED is

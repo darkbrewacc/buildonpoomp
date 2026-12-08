@@ -22,7 +22,8 @@ import { BURN_ADDRESSES, MAX_SUPPORTED_TRANSACTION_VERSION, PUMP_AMM_PROGRAM_ID,
 import { loadScannerConfig, type ScannerConfig } from "../src/config.js";
 import { createLogger } from "../src/log.js";
 import type { PoolLike } from "../src/repo.js";
-import { PgScanRepo, tradeKey, type ScanCoinInsert, type ScanCoinRef, type ScanCoinTouch, type ScanHoldersDue, type ScanHoldersRow, type ScanRepo, type ScanTradeRow, type ScanTx, type ScanWalletDelta } from "../src/repo-scan.js";
+import { IDENTITY_RETIRED_WHY, IDENTITY_RETIRE_REASONS, IDENTITY_UNPRINTABLE_WHY, PgScanRepo, tradeKey, type ScanCluster, type ScanClusterClaim, type ScanCoinInsert, type ScanCoinRef, type ScanCoinTouch, type ScanHoldersDue, type ScanHoldersRow, type ScanIdentityAnswer, type ScanIdentityDueQuery, type ScanRepo, type ScanTradeRow, type ScanTx, type ScanWalletDelta } from "../src/repo-scan.js";
+import { clusterRefusal, scanClusterOf } from "../src/scanner/guards.js";
 import { SCAN_HOLDERS_FAILED_PAUSE_SECS, scanHolders } from "../src/scanner/holders.js";
 import { applySlot, parseSlot, planSlot, slotRefs, walletDeltas } from "../src/scanner/ingest.js";
 import { SCAN_STALL_ALERT_AFTER, Scanner } from "../src/scanner/scanner.js";
@@ -155,6 +156,22 @@ interface MemState {
   cursors: Map<string, number>;
   /** scan_cursors.start_slot: the slot each source started after. */
   starts: Map<string, number>;
+  /** scan_cursors.cluster; null = a row written before the column. */
+  clusters: Map<string, ScanCluster | null>;
+  /** wallet_labels, by "address kind". */
+  labels: Map<string, MemLabel>;
+  /** scan_identity_checks, by address. */
+  checks: Map<string, { checkedAt: Date; found: boolean }>;
+}
+interface MemLabel {
+  address: string;
+  kind: "kol" | "trader";
+  displayName: string;
+  sourceUrl: string;
+  sourceKind: "self" | "list" | "provider";
+  addedBy: string;
+  removedAt: Date | null;
+  removedWhy: string | null;
 }
 /** What both databases are compared on: every column the scanner writes, as text. */
 interface Dump {
@@ -169,18 +186,37 @@ const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 class MemScanRepo implements TestRepo {
   writable = true;
-  s: MemState = { coins: new Map(), trades: new Map(), wallets: new Map(), holders: new Map(), cursors: new Map(), starts: new Map() };
+  s: MemState = { coins: new Map(), trades: new Map(), wallets: new Map(), holders: new Map(), cursors: new Map(), starts: new Map(), clusters: new Map(), labels: new Map(), checks: new Map() };
+  /** As PgScanRepo's: what a cursor row written here says. The scenarios run as a scanner on a local validator that has claimed the tables. */
+  cluster: ScanCluster | null = "localnet";
   txs = 0;
   lookups: { mints: string[]; pools: string[] }[] = [];
   /** The next transaction fails after its statements ran: everything it did must be undone. */
   failNextTx: string | null = null;
   pruned: { before: Date; limit: number }[] = [];
 
-  cursor = async (source: string) => this.s.cursors.get(source) ?? null;
+  private own(source: string): void {
+    if (this.cluster !== null && this.s.clusters.has(source) && this.s.clusters.get(source) !== this.cluster) throw new Error(`scan_cursors holds a row of another network than ${this.cluster} for the source "${source}": nothing is read or written`);
+  }
+  cursor = async (source: string) => {
+    this.own(source);
+    return this.s.cursors.get(source) ?? null;
+  };
+  claimCluster = async (cluster: ScanCluster): Promise<ScanClusterClaim> => {
+    const all = [...this.s.clusters.values()];
+    const others = [...new Set(all.filter((c): c is ScanCluster => c !== null && c !== cluster))].sort();
+    const unrecorded = all.filter((c) => c === null).length;
+    const ok = others.length === 0 && unrecorded === 0;
+    if (ok) this.cluster = cluster;
+    return { ok, others, unrecorded };
+  };
   startCursor = async (source: string, slot: number) => {
+    this.own(source);
     if (!this.s.cursors.has(source)) {
+      if (this.cluster !== null && [...this.s.clusters.values()].some((c) => c !== this.cluster)) throw new Error(`scan_cursors holds a row of another network than ${this.cluster}: the starting cursor was not written`);
       this.s.cursors.set(source, slot);
       this.s.starts.set(source, slot);
+      this.s.clusters.set(source, this.cluster);
     }
     return this.s.cursors.get(source)!;
   };
@@ -271,7 +307,10 @@ class MemScanRepo implements TestRepo {
         }
       },
       moveCursor: async (source, slot) => {
-        if (!s.starts.has(source)) s.starts.set(source, slot - 1);
+        if (!s.starts.has(source)) {
+          s.starts.set(source, slot - 1);
+          s.clusters.set(source, this.cluster);
+        }
         s.cursors.set(source, Math.max(s.cursors.get(source) ?? slot, slot));
       },
     };
@@ -284,6 +323,55 @@ class MemScanRepo implements TestRepo {
       .slice(0, limit)
       .map((c) => ({ mint: c.mint, tokenProgram: c.tokenProgram, pool: c.pool, lastTradeSlot: c.lastTradeSlot! }));
   saveHolders = async (row: ScanHoldersRow) => void this.s.holders.set(row.mint, row);
+  labelReads = 0;
+  liveLabelAddresses = async () => {
+    this.labelReads += 1;
+    return [...new Set([...this.s.labels.values()].filter((l) => l.removedAt === null).map((l) => l.address))];
+  };
+  identityDue = async (q: ScanIdentityDueQuery): Promise<string[]> => {
+    if (q.limit <= 0) return [];
+    const mine = (l: { addedBy: string; sourceKind: string }) => l.addedBy === "helius-identity" && l.sourceKind === "provider";
+    // first the lookup's own live labels whose check is old, wherever the wallet ranks; oldest check first
+    const stale = [...this.s.labels.values()]
+      .filter((l) => l.kind === "kol" && mine(l) && l.removedAt === null && !q.skip.includes(l.address) && !((this.s.checks.get(l.address)?.checkedAt ?? new Date(0)) >= q.before))
+      .sort((a, b) => (this.s.checks.get(a.address)?.checkedAt.getTime() ?? -1) - (this.s.checks.get(b.address)?.checkedAt.getTime() ?? -1) || byText(a.address, b.address))
+      .slice(0, q.limit)
+      .map((l) => l.address);
+    const coins = [...this.s.holders.values()].sort((a, b) => b.slot - a.slot || byText(a.mint, b.mint)).slice(0, Math.max(0, q.coins));
+    const newest = new Map<string, number>();
+    for (const c of coins) {
+      const buyers = [...this.s.wallets.values()].filter((w) => w.mint === c.mint && w.buys > 0).sort((a, b) => (a.bought === b.bought ? byText(a.wallet, b.wallet) : a.bought > b.bought ? -1 : 1)).slice(0, 100).map((w) => w.wallet);
+      for (const address of [...c.top.map((t) => t.wallet), ...buyers]) newest.set(address, Math.max(newest.get(address) ?? c.slot, c.slot));
+    }
+    const fresh = [...newest]
+      .filter(([address]) => {
+        const k = this.s.checks.get(address);
+        const own = this.s.labels.get(`${address} kol`);
+        // a person's row, or the lookup's row a person removed: no answer could be written
+        const stands = own && (own.addedBy !== "helius-identity" || (own.removedAt !== null && !IDENTITY_RETIRE_REASONS.includes(own.removedWhy ?? "")));
+        return (!k || k.checkedAt < q.before) && !q.skip.includes(address) && !stands && !stale.includes(address);
+      })
+      .sort((a, b) => b[1] - a[1] || byText(a[0], b[0]))
+      .slice(0, q.limit)
+      .map(([address]) => address);
+    return [...stale, ...fresh].slice(0, q.limit);
+  };
+  saveIdentity = async (a: ScanIdentityAnswer) => {
+    this.s.checks.set(a.address, { checkedAt: a.checkedAt, found: a.found });
+    const id = `${a.address} kol`;
+    const had = this.s.labels.get(id);
+    const own = had !== undefined && had.addedBy === "helius-identity" && had.sourceKind === "provider";
+    if (a.label) {
+      if (had && !(own && (had.removedAt === null || IDENTITY_RETIRE_REASONS.includes(had.removedWhy ?? "")))) return { labelWritten: false, labelRetired: false };
+      if (had && had.removedAt === null && had.displayName === a.label.displayName && had.sourceUrl === a.label.sourceUrl) return { labelWritten: false, labelRetired: false };
+      this.s.labels.set(id, { address: a.address, kind: "kol", displayName: a.label.displayName, sourceUrl: a.label.sourceUrl, sourceKind: "provider", addedBy: "helius-identity", removedAt: null, removedWhy: null });
+      return { labelWritten: true, labelRetired: false };
+    }
+    if (!own || had.removedAt !== null) return { labelWritten: false, labelRetired: false };
+    had.removedAt = a.checkedAt;
+    had.removedWhy = a.found ? IDENTITY_UNPRINTABLE_WHY : IDENTITY_RETIRED_WHY;
+    return { labelWritten: false, labelRetired: true };
+  };
   pruneTrades = async (before: Date, limit: number) => {
     this.pruned.push({ before, limit });
     const old = [...this.s.trades.entries()].filter(([, r]) => r.blockTime < before).sort((a, b) => a[1].blockTime.getTime() - b[1].blockTime.getTime()).slice(0, limit);
@@ -313,10 +401,10 @@ class MemScanRepo implements TestRepo {
 }
 
 const cfgOf = (over: Partial<ScannerConfig> = {}): ScannerConfig => ({ ...loadScannerConfig({ SCANNER_ENABLED: "true" }), ...over });
-function scannerOn(repo: ScanRepo, chain: FakeChain, over: Partial<ScannerConfig> = {}, more: { connection?: unknown; now?: () => number; lines?: string[] } = {}): Scanner {
+function scannerOn(repo: ScanRepo, chain: FakeChain, over: Partial<ScannerConfig> = {}, more: { connection?: unknown; now?: () => number; lines?: string[]; cluster?: ScanCluster } = {}): Scanner {
   const cfg = cfgOf(over);
   const log = more.lines ? createLogger("debug", {}, (l) => more.lines!.push(l)) : quiet;
-  return new Scanner({ cfg, source: new BlockFollower(chain.connection, { commitment: cfg.commitment, concurrency: cfg.blockConcurrency }), repo, log, connection: (more.connection ?? {}) as Connection, now: more.now });
+  return new Scanner({ cfg, source: new BlockFollower(chain.connection, { commitment: cfg.commitment, concurrency: cfg.blockConcurrency }), repo, log, connection: (more.connection ?? {}) as Connection, cluster: more.cluster ?? "localnet", now: more.now });
 }
 const walletOf = (d: Dump, mint: PublicKey, wallet: PublicKey) => d.wallets.find((w) => w.mint === mint.toBase58() && w.wallet === wallet.toBase58());
 
@@ -937,9 +1025,9 @@ test("the holders task picks coins that traded since their last snapshot, most r
   memCoin(repo, classic, 700, { tokenProgram: TOKEN_PROGRAM_ID.toBase58() });
   memCoin(repo, unnamed, 600, { tokenProgram: "" });
   // a snapshot newer than the coin's last trade: not due
-  repo.s.holders.set(fresh.toBase58(), { mint: fresh.toBase58(), slot: 800, takenAt: new Date(0), supply: 1n, holders: 0, top: [] });
+  repo.s.holders.set(fresh.toBase58(), { mint: fresh.toBase58(), slot: 800, takenAt: new Date(0), supply: 1n, holders: 0, top: [], labelled: [] });
   // a snapshot older than the coin's last trade: due
-  repo.s.holders.set(quiet1.toBase58(), { mint: quiet1.toBase58(), slot: 499, takenAt: new Date(0), supply: 1n, holders: 3, top: [] });
+  repo.s.holders.set(quiet1.toBase58(), { mint: quiet1.toBase58(), slot: 499, takenAt: new Date(0), supply: 1n, holders: 3, top: [], labelled: [] });
 
   const [h1, h2, h3] = [pk(), pk(), pk()];
   const accounts = new Map<string, TokenAccount[]>([
@@ -968,6 +1056,7 @@ test("the holders task picks coins that traded since their last snapshot, most r
   assert.deepEqual({ ...saved, takenAt: saved.takenAt.getTime() }, {
     mint: busy.toBase58(), slot: 7_777, takenAt: 1_800_000_000_000, supply: 1_000_000n, holders: 3,
     top: [h1, h2].map((k) => k.toBase58()).sort(byText).map((wallet) => ({ wallet, amount: "100" })).concat([{ wallet: h3.toBase58(), amount: "7" }]),
+    labelled: [], // wallet_labels ships empty: no labelled wallet, and never a made-up one
   });
   // each coin is read on its own token program; the classic program is asked with its account size
   assert.deepEqual(node.calls.programAccounts.map((c) => [c.program, c.filters, c.dataSize]), [[TOKEN_2022_PROGRAM_ID.toBase58(), 1, null], [TOKEN_PROGRAM_ID.toBase58(), 2, 165]]);
@@ -1068,8 +1157,12 @@ async function withDb(fn: (db: pg.Pool) => Promise<void>): Promise<void> {
 /** PgScanRepo with what the scenarios read back: every column the scanner writes, as text, in the fake's order. */
 class PgTestRepo extends PgScanRepo implements TestRepo {
   txs = 0;
-  constructor(private readonly db: pg.Pool) {
-    super(db as unknown as PoolLike);
+  /** The scenarios run as a scanner on a local validator that has claimed the tables; a test of the claim itself passes null. */
+  constructor(
+    private readonly db: pg.Pool,
+    cluster: ScanCluster | null = "localnet",
+  ) {
+    super(db as unknown as PoolLike, cluster);
   }
   override async tx<T>(fn: (t: ScanTx) => Promise<T>): Promise<T> {
     this.txs += 1;
@@ -1225,8 +1318,8 @@ test("SQL: holders due, no snapshot first and then the oldest snapshot, ties by 
     await coin("c", 800, null, "");
     await coin("d", 700);
     await coin("never", null);
-    await repo.saveHolders({ mint: "c", slot: 800, takenAt: new Date(1_800_000_000_000), supply: 5n, holders: 1, top: [{ wallet: "w", amount: "5" }] }); // as new as its last trade: not due
-    await repo.saveHolders({ mint: "d", slot: 650, takenAt: new Date(1_800_000_000_000), supply: 5n, holders: 1, top: [] }); // older than its last trade: due
+    await repo.saveHolders({ mint: "c", slot: 800, takenAt: new Date(1_800_000_000_000), supply: 5n, holders: 1, top: [{ wallet: "w", amount: "5" }], labelled: [] }); // as new as its last trade: not due
+    await repo.saveHolders({ mint: "d", slot: 650, takenAt: new Date(1_800_000_000_000), supply: 5n, holders: 1, top: [], labelled: [] }); // older than its last trade: due
     assert.deepEqual(await repo.holdersDue(10, []), [
       { mint: "B", tokenProgram: "TP", pool: "poolB", lastTradeSlot: 900 },
       { mint: "a", tokenProgram: "TP", pool: null, lastTradeSlot: 900 },
@@ -1237,17 +1330,18 @@ test("SQL: holders due, no snapshot first and then the oldest snapshot, ties by 
     assert.deepEqual(await repo.holdersDue(0, []), []);
     // one row per coin, overwritten
     const top = Array.from({ length: 100 }, (_x, i) => ({ wallet: `w${String(i).padStart(3, "0")}`, amount: String(1000 - i) }));
-    await repo.saveHolders({ mint: "d", slot: 701, takenAt: new Date(1_800_000_100_000), supply: 18_446_744_073_709_551_615n, holders: 250, top });
+    await repo.saveHolders({ mint: "d", slot: 701, takenAt: new Date(1_800_000_100_000), supply: 18_446_744_073_709_551_615n, holders: 250, top, labelled: top.slice(0, 2) });
     const row = (await db.query("SELECT slot::text, extract(epoch FROM taken_at)::bigint::text AS at, supply::text, holders, jsonb_array_length(top) AS n, top -> 0 AS first FROM scan_holders WHERE mint = 'd'")).rows;
     assert.deepEqual(row, [{ slot: "701", at: "1800000100", supply: "18446744073709551615", holders: 250, n: 100, first: { wallet: "w000", amount: "1000" } }]);
+    assert.deepEqual((await db.query("SELECT labelled FROM scan_holders WHERE mint = 'd'")).rows[0]!.labelled, top.slice(0, 2), "the labelled holders are overwritten with the rest of the row");
     assert.deepEqual((await repo.holdersDue(10, [])).map((c) => c.mint), ["B", "a"]);
     // a coin that was measured goes behind the ones that were not, however lately it traded; among measured coins the oldest snapshot is first
     await db.query("UPDATE scan_coins SET last_trade_slot = 99999 WHERE mint = 'd'");
     assert.deepEqual((await repo.holdersDue(10, [])).map((c) => c.mint), ["B", "a", "d"]);
     assert.deepEqual((await repo.holdersDue(2, [])).map((c) => c.mint), ["B", "a"], "the coin that trades all the time does not take a place from a coin with no snapshot");
-    await repo.saveHolders({ mint: "a", slot: 600, takenAt: new Date(1_800_000_000_000), supply: 5n, holders: 1, top: [] });
+    await repo.saveHolders({ mint: "a", slot: 600, takenAt: new Date(1_800_000_000_000), supply: 5n, holders: 1, top: [], labelled: [] });
     assert.deepEqual((await repo.holdersDue(10, [])).map((c) => c.mint), ["B", "a", "d"], "600 is older than 701");
-    await repo.saveHolders({ mint: "a", slot: 702, takenAt: new Date(1_800_000_000_000), supply: 5n, holders: 1, top: [] });
+    await repo.saveHolders({ mint: "a", slot: 702, takenAt: new Date(1_800_000_000_000), supply: 5n, holders: 1, top: [], labelled: [] });
     assert.deepEqual((await repo.holdersDue(10, [])).map((c) => c.mint), ["B", "d", "a"]);
     await db.query("DELETE FROM scan_holders WHERE mint = 'a'");
     await db.query("UPDATE scan_coins SET last_trade_slot = 700 WHERE mint = 'd'");
@@ -1273,5 +1367,280 @@ test("SQL: holders due, no snapshot first and then the oldest snapshot, ties by 
     const pruned: ScanSlot = { slot: 1, blockTime: null, transactions: [] };
     assert.deepEqual(await repo.tx((t) => applySlot(t, { ...planSlot("blocks", pruned, [], []), trades: rows })), { applied: false, coins: 0, trades: 0, wallets: 0 });
     assert.deepEqual(await left(), ["d6", "d1"]);
+  });
+});
+
+// ============================================================================================
+// 0007: labelled holders, one network per database, and the identity lookup's SQL
+// ============================================================================================
+const memLabel = (repo: MemScanRepo, address: PublicKey | string, over: Partial<MemLabel> = {}): void => {
+  const a = typeof address === "string" ? address : address.toBase58();
+  const l: MemLabel = { address: a, kind: "kol", displayName: "Test label", sourceUrl: "https://example.test/one", sourceKind: "self", addedBy: "tester", removedAt: null, removedWhy: null, ...over };
+  repo.s.labels.set(`${a} ${l.kind}`, l);
+};
+
+test("a holders snapshot also stores every labelled wallet that holds the coin, at any rank, read in the same slot; the labels are loaded once per pass", async () => {
+  const repo = new MemScanRepo();
+  const [coin, other] = [pk(), pk()];
+  memCoin(repo, coin, 900);
+  memCoin(repo, other, 800);
+  const [kolBig, kolTiny, trader, removed, kolElsewhere, kolEmpty] = [pk(), pk(), pk(), pk(), pk(), pk()];
+  // 120 plain wallets above the tiny labelled one: it is far outside the 100 largest
+  const crowd = Array.from({ length: 120 }, (_x, i) => ({ owner: pk(), amount: BigInt(1_000 + i) }));
+  const accounts = new Map<string, TokenAccount[]>([
+    [coin.toBase58(), [
+      ...crowd,
+      { owner: kolBig, amount: 30_000n },
+      { owner: kolBig, amount: 20_000n }, // two accounts of one wallet are one holder
+      { owner: kolTiny, amount: 3n },
+      { owner: trader, amount: 500n },
+      { owner: removed, amount: 9_999n }, // its label was removed: not a labelled holder
+      { owner: kolEmpty, amount: 0n }, // labelled and holds nothing: not listed
+      { owner: bondingCurvePda(coin), amount: 5_000_000n }, // labelled or not, the curve is no holder
+    ]],
+    [other.toBase58(), [{ owner: pk(), amount: 5n }]],
+  ]);
+  memLabel(repo, kolBig);
+  memLabel(repo, kolTiny, { sourceKind: "provider", addedBy: "helius-identity" });
+  memLabel(repo, trader, { kind: "trader", sourceKind: "list" });
+  memLabel(repo, removed, { removedAt: new Date(0), removedWhy: "asked to be removed" });
+  memLabel(repo, kolElsewhere);
+  memLabel(repo, kolEmpty);
+  memLabel(repo, bondingCurvePda(coin));
+  const node = holdersNode(accounts, new Map([[coin.toBase58(), 10_000_000n]]));
+  node.state.slot = 4_242;
+  const scanner = scannerOn(repo, new FakeChain(), {}, { connection: node.connection, now: () => 1_800_000_000 });
+  assert.deepEqual(await scanner.scanHolders(), { picked: 2, written: 2, failed: 0, outOfBudget: false });
+  assert.equal(repo.labelReads, 1, "one read of the labels for the whole pass");
+  const saved = repo.s.holders.get(coin.toBase58())!;
+  assert.equal(saved.slot, 4_242);
+  assert.equal(saved.top.length, 100);
+  assert.equal(saved.holders, 124, "the crowd, the two labelled wallets, the trader and the wallet whose label was removed");
+  assert.deepEqual(saved.labelled, [
+    { wallet: kolBig.toBase58(), amount: "50000" },
+    { wallet: trader.toBase58(), amount: "500" },
+    { wallet: kolTiny.toBase58(), amount: "3" },
+  ]);
+  assert.equal(saved.top.some((t) => t.wallet === kolTiny.toBase58()), false, "it is not among the 100 largest and is stored all the same");
+  assert.equal(saved.top[0]!.wallet, kolBig.toBase58());
+  assert.deepEqual(repo.s.holders.get(other.toBase58())!.labelled, [], "a coin no labelled wallet holds stores an empty list");
+  // nothing due: the labels are not read either
+  assert.deepEqual(await scanner.scanHolders(), { picked: 0, written: 0, failed: 0, outOfBudget: false });
+  assert.equal(repo.labelReads, 1);
+  // a label added later is in the next snapshot of the coin, not before
+  memLabel(repo, crowd[0]!.owner);
+  assert.equal(repo.s.holders.get(coin.toBase58())!.labelled.length, 3);
+  repo.s.coins.get(coin.toBase58())!.lastTradeSlot = 9_000;
+  node.state.slot = 9_100;
+  await scanner.scanHolders();
+  assert.deepEqual(repo.s.holders.get(coin.toBase58())!.labelled.map((l) => l.wallet), [kolBig.toBase58(), crowd[0]!.owner.toBase58(), trader.toBase58(), kolTiny.toBase58()]);
+});
+
+test("one database, one network: the scanner writes its cluster on its cursor row, and refuses tables that hold another network's rows", async () => {
+  assert.deepEqual(["mainnet-beta", "devnet", "testnet", "local", "localnet", "unknown", ""].map(scanClusterOf), ["mainnet-beta", "devnet", "testnet", "localnet", "localnet", null, null]);
+  assert.equal(clusterRefusal("devnet", { ok: true, others: [], unrecorded: 0 }), null);
+  assert.match(clusterRefusal("devnet", { ok: false, others: ["mainnet-beta"], unrecorded: 0 }) ?? "", /this scanner reads devnet, and scan_cursors holds rows of mainnet-beta: .*mix two networks/);
+  assert.match(clusterRefusal("mainnet-beta", { ok: false, others: [], unrecorded: 2 }) ?? "", /holds 2 row\(s\) written before the cluster was recorded/);
+
+  // the first start writes the cluster with the starting cursor, and every later row carries it
+  const repo = new MemScanRepo();
+  repo.cluster = null; // nothing has claimed these tables yet
+  const chain = new FakeChain().add(100).add(101, [blockTx("s1", [createIx(pk())])]);
+  const main = scannerOn(repo, chain, {}, { cluster: "mainnet-beta" });
+  assert.equal((await main.scan()).started, true);
+  assert.deepEqual([...repo.s.clusters], [["blocks", "mainnet-beta"]]);
+  assert.equal(main.report().cluster, "mainnet-beta");
+  chain.add(102, [blockTx("s2", [createIx(pk())])]);
+  assert.equal((await main.scan()).coins, 1);
+  // a second scanner of the same network is welcome
+  assert.equal((await scannerOn(repo, chain, {}, { cluster: "mainnet-beta" }).scan()).stopped, null);
+
+  // a scanner of another network: every task that reads or writes fails, nothing is asked of the node, nothing changes
+  const before = structuredClone(repo.s);
+  const devChain = new FakeChain().add(500, [blockTx("d1", [createIx(pk())])]);
+  const lines: string[] = [];
+  const node = holdersNode(new Map(), new Map());
+  const dev = scannerOn(repo, devChain, {}, { cluster: "devnet", lines, connection: node.connection });
+  await assert.rejects(dev.scan(), /this scanner reads devnet, and scan_cursors holds rows of mainnet-beta/);
+  await assert.rejects(dev.scanHolders(), /scan_cursors holds rows of mainnet-beta/);
+  await assert.rejects(dev.ensureCluster(), /mix two networks/);
+  for (const task of ["scan", "scanHolders"] as const) assert.equal(await dev.runTask(task), false, `${task} fails without throwing`);
+  assert.deepEqual([devChain.calls.getSlot.length, devChain.calls.getBlock.length, node.calls.programAccounts.length], [0, 0, 0], "the other network's node is never read");
+  assert.deepEqual(repo.s, before, "not a row changed");
+  assert.equal(lines.filter((l) => /ALERT: the scan tables belong to another network/.test(l)).length, 1, "said at once, then not on every pass");
+  assert.ok(lines.some((l) => /"others":\["mainnet-beta"\]/.test(l)));
+  assert.equal(repo.cluster, "mainnet-beta", "a refused claim leaves the repo's own cluster alone");
+
+  // a cursor row written before the cluster was recorded says nothing about its network: refused on every cluster
+  for (const cluster of ["mainnet-beta", "devnet", "localnet"] as const) {
+    const old = new MemScanRepo();
+    old.cluster = null;
+    await old.startCursor("blocks", 50);
+    assert.deepEqual([...old.s.clusters], [["blocks", null]]);
+    const c = new FakeChain().add(60);
+    await assert.rejects(scannerOn(old, c, {}, { cluster }).scan(), /1 row\(s\) written before the cluster was recorded/);
+    assert.equal(c.calls.getSlot.length, 0);
+  }
+  // a database that cannot be written is not asked
+  const dry = new MemScanRepo();
+  dry.writable = false;
+  dry.s.clusters.set("blocks", "devnet");
+  await scannerOn(dry, new FakeChain(), {}, { cluster: "mainnet-beta" }).ensureCluster();
+});
+
+test("SQL: the cluster claim, the starting cursor that will not be written beside another network's row, and the cluster on every cursor row", { skip }, async () => {
+  await withDb(async (db) => {
+    const clusters = async () => (await db.query("SELECT source, cluster FROM scan_cursors ORDER BY source")).rows;
+    // two scanners start at once on empty tables: both claims pass, and only the first starting cursor is written
+    const main = new PgTestRepo(db, null);
+    const dev = new PgTestRepo(db, null);
+    assert.deepEqual(await main.claimCluster("mainnet-beta"), { ok: true, others: [], unrecorded: 0 });
+    assert.deepEqual(await dev.claimCluster("devnet"), { ok: true, others: [], unrecorded: 0 });
+    assert.equal(await main.startCursor("blocks", 500), 500);
+    await assert.rejects(dev.startCursor("blocks-dev", 900), /scan_cursors holds a row of another network than devnet/);
+    await assert.rejects(dev.startCursor("blocks", 900), /another network than devnet for the source "blocks"/, "not even through the row that is there");
+    await assert.rejects(dev.cursor("blocks"), /another network than devnet for the source "blocks"/, "and the row is not read as its own cursor");
+    // so the scanner that lost the start reads nothing, although its claim had passed
+    const lost = new FakeChain().add(900, [blockTx("d1", [createIx(pk())])]);
+    const claimedWhileEmpty: ScanRepo = Object.assign(Object.create(dev) as ScanRepo, { claimCluster: async () => ({ ok: true, others: [], unrecorded: 0 }) });
+    await assert.rejects(scannerOn(claimedWhileEmpty, lost, {}, { cluster: "devnet" }).scan(), /another network than devnet for the source "blocks"/);
+    assert.deepEqual([lost.calls.getSlot.length, lost.calls.getBlock.length, (await db.query("SELECT count(*)::int AS n FROM scan_coins")).rows[0]!.n], [0, 0, 0]);
+    assert.deepEqual(await clusters(), [{ source: "blocks", cluster: "mainnet-beta" }]);
+    // from then on the other network's claim is refused
+    assert.deepEqual(await new PgTestRepo(db, null).claimCluster("devnet"), { ok: false, others: ["mainnet-beta"], unrecorded: 0 });
+    assert.deepEqual(await new PgTestRepo(db, null).claimCluster("mainnet-beta"), { ok: true, others: [], unrecorded: 0 });
+    // a second source of the same network, through either way a cursor row is made
+    assert.equal(await main.startCursor("stream", 600), 600);
+    await main.tx((t) => t.moveCursor("backfill", 40));
+    await main.tx((t) => t.moveCursor("blocks", 501));
+    assert.deepEqual(await clusters(), [{ source: "backfill", cluster: "mainnet-beta" }, { source: "blocks", cluster: "mainnet-beta" }, { source: "stream", cluster: "mainnet-beta" }]);
+    assert.equal(await main.startCursor("blocks", 9_999), 501, "a cursor that is there wins");
+    // what the site reads
+    assert.deepEqual((await db.query("SELECT DISTINCT cluster FROM scan_cursors")).rows, [{ cluster: "mainnet-beta" }]);
+    // a row from before the column: nothing says its network, so no claim passes, and a claimed repo writes nothing beside it
+    await db.query("INSERT INTO scan_cursors (source, slot, start_slot) VALUES ('old', 5, 5)");
+    assert.deepEqual(await new PgTestRepo(db, null).claimCluster("mainnet-beta"), { ok: false, others: [], unrecorded: 1 });
+    assert.deepEqual(await new PgTestRepo(db, null).claimCluster("testnet"), { ok: false, others: ["mainnet-beta"], unrecorded: 1 });
+    await assert.rejects(main.startCursor("another", 700), /another network/);
+  });
+  // a whole scanner against PostgreSQL: the row it starts with carries its cluster
+  await withDb(async (db) => {
+    const repo = new PgTestRepo(db, null);
+    const chain = new FakeChain().add(100);
+    assert.equal((await scannerOn(repo, chain, {}, { cluster: "devnet" }).scan()).started, true);
+    assert.deepEqual((await db.query("SELECT source, slot::text, start_slot::text, cluster FROM scan_cursors")).rows, [{ source: "blocks", slot: "100", start_slot: "100", cluster: "devnet" }]);
+    const other = new FakeChain().add(100);
+    await assert.rejects(scannerOn(new PgTestRepo(db, null), other, {}, { cluster: "mainnet-beta" }).scan(), /this scanner reads mainnet-beta, and scan_cursors holds rows of devnet/);
+    assert.equal(other.calls.getSlot.length, 0);
+  });
+});
+
+test("SQL: which wallets the identity lookup may be asked about, what an answer stores, and that a person's label is never written over", { skip }, async () => {
+  await withDb(async (db) => {
+    const repo = new PgTestRepo(db);
+    const SOURCE = "https://docs.example.test/identity";
+    const at = (day: number) => new Date((1_800_000_000 + day * 86_400) * 1000);
+    const wallet = (mint: string, w: string, bought: number, buys = 1) => db.query("INSERT INTO scan_wallets (mint, wallet, bought, sold, buys, sells, first_buy_slot, first_buy_offset, first_buy_signature) VALUES ($1, $2, $3, 0, $4, 0, $5, $6, $7)", [mint, w, bought, buys, buys > 0 ? 1 : null, buys > 0 ? 0 : null, buys > 0 ? "s" : null]);
+    const holders = (mint: string, slot: number, top: string[]) => repo.saveHolders({ mint, slot, takenAt: at(0), supply: 1_000n, holders: top.length, top: top.map((w, i) => ({ wallet: w, amount: String(100 - i) })), labelled: [] });
+    const due = (over: Partial<ScanIdentityDueQuery> = {}) => repo.identityDue({ limit: 100, coins: 10, before: at(0), skip: [], ...over });
+    const labels = async () => (await db.query(`SELECT address, kind, display_name, source_url, source_kind, added_by, removed_at IS NOT NULL AS removed, removed_why FROM wallet_labels ORDER BY address COLLATE "C", kind`)).rows;
+    const checks = async () => (await db.query(`SELECT address, extract(epoch FROM checked_at)::bigint::text AS at, found FROM scan_identity_checks ORDER BY address COLLATE "C"`)).rows;
+
+    // no snapshot, no candidate: a coin nobody measured is no coin view to label
+    await wallet("lonely", "L1", 5);
+    assert.deepEqual(await due(), []);
+    // coin "new" (slot 900): holders H1, H2 and buyers B1, H1; coin "old" (slot 100): holder O1 and buyer B1
+    await holders("old", 100, ["O1", "H2"]);
+    await holders("new", 900, ["H1", "H2"]);
+    await wallet("new", "B1", 50);
+    await wallet("new", "H1", 40);
+    await wallet("new", "S1", 0, 0); // only sold: not a buyer
+    await wallet("old", "B1", 9);
+    await wallet("old", "B0", 7);
+    // newest snapshot first, ties by address; a wallet in two coins is one candidate
+    assert.deepEqual(await due(), ["B1", "H1", "H2", "B0", "O1"]);
+    assert.deepEqual(await due({ limit: 2 }), ["B1", "H1"]);
+    assert.deepEqual(await due({ coins: 1 }), ["B1", "H1", "H2"], "only the coin with the newest snapshot");
+    assert.deepEqual(await due({ skip: ["B1", "H2"] }), ["H1", "B0", "O1"]);
+    assert.deepEqual([await due({ limit: 0 }), await due({ coins: 0 })], [[], []]);
+    assert.deepEqual([...IDENTITY_RETIRE_REASONS], [IDENTITY_RETIRED_WHY, IDENTITY_UNPRINTABLE_WHY]);
+    // only the 100 largest buyers of a coin
+    for (let i = 0; i < 105; i++) await wallet("wide", `W${String(i).padStart(3, "0")}`, 1_000 - i);
+    await holders("wide", 950, []);
+    const wide = await due({ coins: 1, limit: 500 });
+    assert.deepEqual([wide.length, wide[0], wide.at(-1)], [100, "W000", "W099"]);
+    await db.query("DELETE FROM scan_holders WHERE mint = 'wide'");
+
+    // an answer with a label: the check row and a provider label, in one transaction
+    assert.deepEqual(await repo.saveIdentity({ address: "H1", checkedAt: at(0), found: true, label: { displayName: "Test name one", sourceUrl: SOURCE } }), { labelWritten: true, labelRetired: false });
+    assert.deepEqual(await repo.saveIdentity({ address: "B1", checkedAt: at(0), found: false, label: null }), { labelWritten: false, labelRetired: false });
+    assert.deepEqual(await checks(), [{ address: "B1", at: "1800000000", found: false }, { address: "H1", at: "1800000000", found: true }]);
+    assert.deepEqual(await labels(), [{ address: "H1", kind: "kol", display_name: "Test name one", source_url: SOURCE, source_kind: "provider", added_by: "helius-identity", removed: false, removed_why: null }]);
+    assert.deepEqual(await repo.liveLabelAddresses(), ["H1"]);
+    // checked wallets are not due until the recheck time has passed them
+    assert.deepEqual(await due(), ["H2", "B0", "O1"]);
+    assert.deepEqual(await due({ before: at(1) }), ["H1", "B1", "H2", "B0", "O1"], "the lookup's own live label comes first");
+    // the provider renames it: the lookup's own live row follows
+    assert.deepEqual(await repo.saveIdentity({ address: "H1", checkedAt: at(30), found: true, label: { displayName: "Test name two", sourceUrl: SOURCE } }), { labelWritten: true, labelRetired: false });
+    assert.equal((await labels())[0]!.display_name, "Test name two");
+    // a recheck that changes nothing writes no label: the check moves, the count of labels does not
+    assert.deepEqual(await repo.saveIdentity({ address: "H1", checkedAt: at(31), found: true, label: { displayName: "Test name two", sourceUrl: SOURCE } }), { labelWritten: false, labelRetired: false }, "the same name and source again");
+    assert.equal((await checks()).find((c) => c.address === "H1")!.at, String(1_800_000_000 + 31 * 86_400));
+    // A LIVE PROVIDER LABEL IS CHECKED AGAIN WHEREVER ITS WALLET RANKS: Z9 is in no snapshot and bought nothing
+    await db.query("INSERT INTO wallet_labels (address, kind, display_name, source_url, source_kind, added_by) VALUES ('Z9', 'kol', 'Gone from every list', $1, 'provider', 'helius-identity')", [SOURCE]);
+    await db.query("INSERT INTO scan_identity_checks (address, checked_at, found) VALUES ('Z9', $1, true)", [at(-5)]);
+    assert.deepEqual(await due(), ["Z9", "H2", "B0", "O1"], "its check is older than the period: it comes before every new candidate");
+    assert.deepEqual(await due({ before: at(40) }), ["Z9", "H1", "B1", "H2", "B0", "O1"], "the lookup's own labels first, oldest check first, then the candidates");
+    assert.deepEqual(await due({ before: at(40), limit: 2 }), ["Z9", "H1"]);
+    assert.deepEqual(await due({ before: at(40), coins: 0 }), ["Z9", "H1"], "with no coin looked through they are still due");
+    assert.deepEqual(await due({ before: at(40), skip: ["Z9"] }), ["H1", "B1", "H2", "B0", "O1"]);
+    assert.deepEqual(await due({ before: at(-6) }), ["H2", "B0", "O1"], "checked inside the period: not due");
+    assert.deepEqual(await repo.saveIdentity({ address: "Z9", checkedAt: at(32), found: false, label: null }), { labelWritten: false, labelRetired: true }, "the provider dropped it: retired, though the wallet is in no list");
+    assert.deepEqual(await due({ before: at(40) }), ["H1", "B1", "H2", "B0", "O1"], "a retired label is no longer asked about for its own sake");
+    await db.query("DELETE FROM wallet_labels WHERE address = 'Z9'");
+    await db.query("DELETE FROM scan_identity_checks WHERE address = 'Z9'");
+    // the provider still lists it, under a name that may not be printed: found stays true, the label is retired with its own reason and comes back
+    assert.deepEqual(await repo.saveIdentity({ address: "H1", checkedAt: at(33), found: true, label: null }), { labelWritten: false, labelRetired: true });
+    assert.deepEqual((await labels()).map((l) => [l.removed, l.removed_why]), [[true, IDENTITY_UNPRINTABLE_WHY]]);
+    assert.equal((await checks()).find((c) => c.address === "H1")!.found, true, "found says what the provider answered, not whether a label was made");
+    assert.deepEqual(await repo.saveIdentity({ address: "H1", checkedAt: at(34), found: true, label: { displayName: "Test name two", sourceUrl: SOURCE } }), { labelWritten: true, labelRetired: false });
+    // the provider stops listing it: the label is retired with the fixed reason, and comes back when it is listed again
+    assert.deepEqual(await repo.saveIdentity({ address: "H1", checkedAt: at(60), found: false, label: null }), { labelWritten: false, labelRetired: true });
+    assert.deepEqual((await labels()).map((l) => [l.removed, l.removed_why]), [[true, IDENTITY_RETIRED_WHY]]);
+    assert.deepEqual(await repo.liveLabelAddresses(), []);
+    assert.deepEqual(await repo.saveIdentity({ address: "H1", checkedAt: at(61), found: false, label: null }), { labelWritten: false, labelRetired: false }, "retired once");
+    assert.deepEqual(await repo.saveIdentity({ address: "H1", checkedAt: at(90), found: true, label: { displayName: "Test name two", sourceUrl: SOURCE } }), { labelWritten: true, labelRetired: false });
+    assert.deepEqual((await labels()).map((l) => [l.removed, l.removed_why]), [[false, null]]);
+    assert.deepEqual(await checks(), [{ address: "B1", at: "1800000000", found: false }, { address: "H1", at: String(1_800_000_000 + 90 * 86_400), found: true }]);
+
+    // A REMOVAL A PERSON MADE STANDS: the provider listing the wallet again does not bring the label back
+    await db.query("UPDATE wallet_labels SET removed_at = now(), removed_why = 'its owner asked' WHERE address = 'H1'");
+    assert.deepEqual(await repo.saveIdentity({ address: "H1", checkedAt: at(120), found: true, label: { displayName: "Test name three", sourceUrl: SOURCE } }), { labelWritten: false, labelRetired: false });
+    assert.deepEqual((await labels()).map((l) => [l.display_name, l.removed, l.removed_why]), [["Test name two", true, "its owner asked"]]);
+    assert.equal((await checks()).find((c) => c.address === "H1")!.found, true, "the check still says what the provider answered");
+    assert.deepEqual(await due({ before: at(365) }), ["B1", "H2", "B0", "O1"], "and the wallet is not asked about again: the answer could never be written");
+
+    // A PERSON'S ROW IS NEVER WRITTEN OVER, live or removed, and such a wallet is not asked about at all
+    await db.query("INSERT INTO wallet_labels (address, kind, display_name, source_url, source_kind, added_by) VALUES ('H2', 'kol', 'The owner''s name', 'https://example.test/own', 'self', 'tester')");
+    await db.query("INSERT INTO wallet_labels (address, kind, display_name, source_url, source_kind, added_by, removed_at, removed_why) VALUES ('O1', 'kol', 'Old name', 'https://example.test/old', 'list', 'tester', now(), 'asked to be removed')");
+    await db.query("INSERT INTO wallet_labels (address, kind, display_name, source_url, source_kind, added_by) VALUES ('B0', 'trader', 'A trader label', 'https://example.test/t', 'list', 'tester')");
+    assert.deepEqual(await due({ before: at(365) }), ["B1", "B0"], "a trader label is another kind: the wallet may still be asked about (H1's lookup label was removed by a person: not asked)");
+    for (const address of ["H2", "O1"]) {
+      assert.deepEqual(await repo.saveIdentity({ address, checkedAt: at(121), found: true, label: { displayName: "Provider name", sourceUrl: SOURCE } }), { labelWritten: false, labelRetired: false });
+      assert.deepEqual(await repo.saveIdentity({ address, checkedAt: at(122), found: false, label: null }), { labelWritten: false, labelRetired: false });
+    }
+    const after = await labels();
+    assert.deepEqual(after.find((l) => l.address === "H2"), { address: "H2", kind: "kol", display_name: "The owner's name", source_url: "https://example.test/own", source_kind: "self", added_by: "tester", removed: false, removed_why: null });
+    assert.deepEqual(after.find((l) => l.address === "O1"), { address: "O1", kind: "kol", display_name: "Old name", source_url: "https://example.test/old", source_kind: "list", added_by: "tester", removed: true, removed_why: "asked to be removed" });
+    assert.deepEqual((await repo.liveLabelAddresses()).sort(), ["B0", "H2"]);
+
+    // a label the database refuses rolls the check back with it: nothing half stored
+    const had = await checks();
+    await assert.rejects(repo.saveIdentity({ address: "NEW", checkedAt: at(130), found: true, label: { displayName: "Name", sourceUrl: "http://not-https.example.test" } }), /wallet_labels_source_url_check/);
+    await assert.rejects(repo.saveIdentity({ address: "NEW", checkedAt: at(130), found: true, label: { displayName: "  ", sourceUrl: SOURCE } }), /wallet_labels_display_name_check/);
+    assert.deepEqual(await checks(), had);
+    // no column anywhere could hold a key: the two tables the lookup writes have these columns and no other
+    const cols = (await db.query("SELECT table_name || '.' || column_name AS c FROM information_schema.columns WHERE table_name IN ('scan_identity_checks', 'wallet_labels') ORDER BY 1")).rows.map((r) => r.c);
+    assert.deepEqual(cols, ["scan_identity_checks.address", "scan_identity_checks.checked_at", "scan_identity_checks.found", "wallet_labels.added_at", "wallet_labels.added_by", "wallet_labels.address", "wallet_labels.display_name", "wallet_labels.kind", "wallet_labels.removed_at", "wallet_labels.removed_why", "wallet_labels.source_kind", "wallet_labels.source_url"]);
   });
 });
