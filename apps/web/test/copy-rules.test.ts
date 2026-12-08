@@ -119,15 +119,29 @@ test("every file in lib/copy exports ALL, and ALL covers every string and every 
   }
 });
 
+/** The one shape of a US dollar figure (lib/copy/score.ts, MCAP.usd): a whole line, and the same inside a line. */
+const USD_SHAPE = /^\$\d{1,3}(\.\d{1,2})?[KMB]?$/;
+const USD_FIGURE = /(?<![\w$])\$\d{1,3}(?:\.\d{1,2})?[KMB]?(?![\w.])/g;
+
 test("copy files: no dash, no banned word, no price talk, no advice, and holders never earn", async () => {
   for (const file of copyFiles) {
-    const deck = (await import(`../${COPY_DIR}/${file}`)) as { ALL: string[]; WHALE_PHRASE?: string };
+    const deck = (await import(`../${COPY_DIR}/${file}`)) as { ALL: string[]; WHALE_PHRASE?: string; MCAP?: { usd: (figure: string) => string } };
     // One exception, in one file. The scanner's whale rule is the owner's and is in US dollars (docs/SCANNER.md
     // section 8), so the scanner's deck may name that currency inside the one phrase that states the rule, and
     // nowhere else: the phrase is taken out of each line before the line is held, and what is left passes every rule.
     const phrase = file === "scan.ts" ? deck.WHALE_PHRASE : undefined;
     if (file === "scan.ts") assert.match(phrase ?? "", /^valued by the provider at more than [\d,]+ US dollars$/, "the scanner's one phrase that names a currency");
-    hold(phrase ? deck.ALL.map((line) => line.replaceAll(phrase, "at the rule's line")) : deck.ALL, `${COPY_DIR}/${file}`);
+    // A second exception, in one other file, by the owner's decision of 2026-12-09 (spec S3.5): the list on home shows
+    // a coin's market cap in US dollars at Pyth's SOL price. A "$" may stand in lib/copy/score.ts only as the one figure
+    // shape MCAP.usd prints ("$12.4K", "$980", "$1.23M"). The figure is taken out of each line before the line is held,
+    // as the whale phrase is, and what is left passes every rule; a "$" anywhere else, or in any other deck, still fails.
+    const figure = file === "score.ts" ? USD_FIGURE : undefined;
+    if (file === "score.ts") {
+      for (const sample of ["12.4K", "980", "1.23M", "123B"]) assert.match(deck.MCAP?.usd(sample) ?? "", USD_SHAPE, "the market cap deck's one figure in US dollars");
+      for (const line of deck.ALL) if (line.includes("$")) assert.match(line, USD_SHAPE, `a "$" outside the market cap figure: ${line}`);
+    }
+    const lines = phrase ? deck.ALL.map((line) => line.replaceAll(phrase, "at the rule's line")) : figure ? deck.ALL.map((line) => line.replace(figure, "the figure")) : deck.ALL;
+    hold(lines, `${COPY_DIR}/${file}`);
   }
 });
 
@@ -239,8 +253,11 @@ const NEW_COMPONENTS = [
   "components/coin-dialog/FinePrint.tsx", "components/coin-dialog/CheckChain.tsx", "components/coin-dialog/Poke.tsx", "components/coin-dialog/Holders.tsx",
   "components/coin-dialog/TrialActions.tsx", "components/coin-dialog/HeldShareClaim.tsx", "components/coin-dialog/DevRelease.tsx", "components/coin-dialog/TabJump.tsx",
   "components/panels/home/FeatureDemo.tsx",
-  "components/scan/ScanList.tsx", "components/scan/ScanCoin.tsx", "components/scan/ScanParts.tsx", "components/scan/ScanLinks.tsx", "components/scan/ScanPulse.tsx",
+  "components/scan/ScanCoin.tsx", "components/scan/ScanParts.tsx", "components/scan/ScanLinks.tsx", "components/scan/ScanPulse.tsx",
   "app/(site)/scan/page.tsx", "app/(site)/scan/[mint]/page.tsx",
+  // the list on home and the how panel's two views (the owner's decision of 2026-12-09); the dialog's list (ScanList.tsx) is gone
+  "components/scan/HomeList.tsx", "components/scan/HomeListView.tsx", "components/scan/ScanPicture.tsx", "components/scan/CopyAddress.tsx", "components/scan/ScanAge.tsx",
+  "app/(site)/@list/page.tsx", "app/(site)/@list/default.tsx", "components/panels/how/HowViews.tsx", "components/panels/home/HomePanel.tsx",
 ];
 /** Attributes whose text a visitor reads or hears. */
 const SPOKEN = new Set(["aria-label", "aria-description", "title", "alt", "placeholder", "label", "lede", "hint", "summary"]);

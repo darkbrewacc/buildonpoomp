@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useEffect, useRef, type MouseEvent, type ReactNode } from "react";
 import { rememberOrigin } from "@/components/ui/dialog-origin";
 
@@ -20,25 +21,27 @@ export function OpenLink({ href, className, children }: { href: string; classNam
 }
 
 /**
- * Closing a coin's view shows the list again, mounted fresh, and the dialog puts focus on its title: the row that
- * was opened is a new element and would never get focus back, so a keyboard user would walk the filters and the
- * pager again for every coin. This gives focus to that coin's link once, after the dialog has opened, when the coin
- * is still on the page. It renders only a hidden mark to find the list by.
+ * Closing a coin's view shows the list again. The list on home stays mounted under the coin's view (a parallel
+ * route), and the dialog's close gives focus to the panel's title when it fell to the body, so a keyboard user would
+ * walk the filters and the pager again for every coin. This gives focus to that coin's link once, each time the
+ * address comes back from the coin's view, when the coin is still on the page; while the coin's own address is
+ * showing it leaves the note alone. It renders only a hidden mark to find the list by.
  */
 export function ReturnFocus() {
   const mark = useRef<HTMLSpanElement>(null);
+  const pathname = usePathname();
   useEffect(() => {
     let href: string | null = null;
-    try {
-      href = window.sessionStorage.getItem(OPENED);
-      window.sessionStorage.removeItem(OPENED);
-    } catch { href = null; }
+    try { href = window.sessionStorage.getItem(OPENED); } catch { href = null; }
+    // still on the coin's own view (or nothing was opened): nothing to give back yet
+    if (!href || window.location.pathname === href) return;
+    try { window.sessionStorage.removeItem(OPENED); } catch { /* storage is off */ }
     const list = mark.current?.closest("[data-scan='list']");
-    if (!href || !list) return;
+    if (!list) return;
     const link = Array.from(list.querySelectorAll<HTMLAnchorElement>("a[data-open]")).find((a) => a.getAttribute("href") === href);
-    // After this commit's effects, the dialog's own among them (it opens and focuses its title in one).
-    if (link) window.setTimeout(() => { if (link.isConnected) link.focus(); }, 0);
-  }, []);
+    // After this commit's effects and the dialog's own close (which may give the panel's title focus first).
+    if (link) window.setTimeout(() => { if (link.isConnected && !link.closest("[hidden]")) link.focus(); }, 0);
+  }, [pathname]);
   return <span ref={mark} hidden />;
 }
 

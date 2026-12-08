@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { SCAN } from "@/lib/copy/scan";
 import { NETWORK } from "@/lib/network";
-import { FIRST_ROWS, scanAddressUrl, scanStatus, scanTxUrl, shortKey, type ScanLinks, type ScanNetwork, type SectionHead } from "@/lib/scan";
+import { FIRST_ROWS, scanAddressUrl, scanStatus, scanStatusParts, scanTxUrl, shortKey, type ScanLinks, type ScanNetwork, type SectionHead } from "@/lib/scan";
 import { ScrollBox } from "./ScrollBox";
 import c from "./scan.module.css";
 
@@ -122,7 +122,12 @@ export function PageLink({ text, url, host }: { text: string; url: string; host:
  * (lib/scan.ts, scanStatus). `scan` null: nothing was read, and the line is the site's own.
  */
 export function Status({ scan, view }: { scan: ScanNetwork | null; view: "list" | "coin" }) {
-  return <strong className={c.status} data-status="" data-reads={scan ?? undefined}>{scanStatus(NETWORK, scan, view)}</strong>;
+  const parts = view === "list" ? scanStatusParts(NETWORK, scan) : null;
+  return (
+    <strong className={c.status} data-status="" data-reads={scan ?? undefined}>
+      {parts ? <>{parts[0]} <span className={c.statusTail}>{parts[1]}</span></> : scanStatus(NETWORK, scan, view)}
+    </strong>
+  );
 }
 
 /** A dialog's lede with the status line after it: the part that never scrolls away. The status is the lede's child (<Status>). */

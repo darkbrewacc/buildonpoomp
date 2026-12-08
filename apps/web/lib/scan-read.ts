@@ -1,7 +1,9 @@
 // The coin scanner's reads (docs/SCANNER.md section 3): the list of coins and one coin's facts, from the keeper's
-// PostgreSQL (packages/db migrations 0006 to 0008). Server only. Only the scan_* tables and wallet_labels are read, never the
-// vault keeper's own tables and never scan_trades, and a page view makes no chain read and asks no provider anything:
-// everything here is a row the scanner stored (the two provider records, scan_funders and scan_wallet_values, among them).
+// PostgreSQL (packages/db migrations 0006 to 0009). Server only. Only the scan_* tables and wallet_labels are read, never the
+// vault keeper's own tables, and a page view makes no chain read and asks no provider anything: everything here is a
+// row the scanner stored (the two provider records, scan_funders and scan_wallet_values, among them, and Pyth's SOL
+// price as the scanner read it, scan_quote_prices). By the owner's decision of 2026-12-09 the list also prints each
+// coin's market cap (the newest trade's, which for a completed coin is one row of scan_trades) and its safety score.
 // Cached like lib/coin-holders.ts ("use cache"), under the tag "scan" so the open views can ask for a true read
 // (components/scan/actions.ts). A read that fails answers "down" and the page prints no figure: never a guess.
 import "server-only";
@@ -10,10 +12,15 @@ import path from "node:path";
 import { cacheLife, cacheTag } from "next/cache";
 import { isAddress } from "./base58";
 import {
-  EARLY_CAP, GROUP_CAP, LABELLED_CAP, LIST_CAP, PAGE_SIZE, SNIPER_FIRST_OFFSET, SNIPER_LAST_OFFSET, pageOf, parseHouseWords, scanNetworkOf, shownLabel, shownName, shownSymbol, standOf,
-  type HouseWords, type ReadAt, type ScanCoinRead, type ScanFunder, type ScanGroup, type ScanLabel, type ScanList, type ScanListCoin, type ScanNetwork, type ScanPage, type ScanValue, type ScanWallet,
+  EARLY_CAP, GROUP_CAP, HOME_BATCH, LABELLED_CAP, LIST_CAP, PAGE_SIZE, PRICE_MAX_AGE_SECS, QUOTE_WSOL, SNIPER_FIRST_OFFSET, SNIPER_LAST_OFFSET, clockText, factsParams, homeTile, mcOf, pageOf,
+  parseHouseWords, scanNetworkOf, scanPicturePath, scoreRead, shownLabel, shownName, shownSymbol, standOf,
+  type HomeCoin, type HouseWords, type ReadAt, type ScanCoinRead, type ScanFunder, type ScanGroup, type ScanLabel, type ScanListCoin, type ScanListRead, type ScanNetwork, type ScanPage,
+  type ScanScoreFacts, type ScanValue, type ScanWallet, type UsdRate,
 } from "./scan";
+import { SCORING } from "./scan-score";
 import { databaseConfigured, transaction, type Tx } from "./server/db";
+import { cidOfUri } from "./server/ipfs-cid";
+import { pictureShown } from "./server/ipfs-read";
 
 /** The tag every scanner read carries. */
 export const SCAN_TAG = "scan";
@@ -64,12 +71,102 @@ async function readStand(q: Tx): Promise<{ readAt: ReadAt | null; network: ScanN
   return { readAt: standOf(rows.map((r) => ({ slot: String(r.slot), startSlot: String(r.start_slot), at: r.updated_at.toISOString() }))), network: rows.length === 0 ? null : scanNetworkOf(rows.map((r) => r.cluster)) };
 }
 
+// ---- the market cap, the SOL price and the safety score's facts (owner's decision of 2026-12-09, spec S2.3, S3.4) -------
+// A coin's market cap in base units of its quote (lib/scan.ts, mcOf, says what it is printed in). On the curve: the
+// curve's reserves as its newest curve event left them, times the 1,000,000,000 coins (the newest curve trade's own
+// market cap, without reading the trades). Completed: the newest trade the scanner kept (scan_trades keeps 7 days),
+// asked of the trades only for a completed coin; none kept is not measured. NULL: not measured. The newest is by slot,
+// then the transaction's place in its block (tx_index), then the event's place in its transaction (event_index).
+const CAP_SQL = `CASE WHEN c.complete_slot IS NULL AND c.pool IS NULL
+           THEN CASE WHEN c.virtual_token_reserves > 0 AND c.virtual_quote_reserves >= 0 THEN div(c.virtual_quote_reserves * 1000000000000000, c.virtual_token_reserves)::text END
+           ELSE m.cap END`;
+const CAP_JOIN = `LEFT JOIN LATERAL (
+      SELECT s.market_cap_after::text AS cap FROM scan_trades s
+       WHERE s.mint = c.mint AND (c.complete_slot IS NOT NULL OR c.pool IS NOT NULL) ORDER BY s.slot DESC, s.tx_index DESC NULLS LAST, s.event_index DESC LIMIT 1) m ON TRUE`;
+// The database's own time of the read, which a coin's age is counted to, and Pyth's SOL price when the scanner read
+// one on mainnet published at most PRICE_MAX_AGE_SECS before that time. Inside the snapshot now() is when it began.
+type AtRow = { listed_at: Date; price: string | null; expo: number | null; read_at: Date | null };
+const PRICE_SQL = `SELECT now() AS listed_at, p.price::text AS price, p.expo, p.read_at
+    FROM (SELECT 1) one LEFT JOIN scan_quote_prices p
+      ON p.quote_mint = $1 AND p.cluster = 'mainnet-beta' AND p.source = 'pyth' AND p.publish_time >= now() - $2::int * interval '1 second'`;
+/** The price a SOL coin's market cap is turned into US dollars at: only when the scanner reads mainnet and the price is fresh. */
+const usdOf = (at: AtRow | undefined, network: ScanNetwork | null): UsdRate | null =>
+  network === "mainnet-beta" && at && at.price !== null && at.expo !== null ? { price: at.price, expo: Number(at.expo) } : null;
+
+// An entry of a snapshot's list (top, early) that reads: an address (32 to 44 base58 letters) and a whole amount above
+// 0. Any other entry is counted, and a coin with one is not scored (lib/scan.ts, safetyFactsOf), as the coin view uses
+// no such snapshot. Written with lengths and a class of letters that may not appear, which costs the database less
+// than one pattern with a count in it, over the up to 600 entries of a coin's two lists.
+const ENTRY_OK = `(jsonb_typeof(a.v -> 'wallet') = 'string' AND length(a.v ->> 'wallet') BETWEEN 32 AND 44 AND (a.v ->> 'wallet') !~ '[^1-9A-HJ-NP-Za-km-z]'
+       AND jsonb_typeof(a.v -> 'amount') = 'string' AND length(a.v ->> 'amount') BETWEEN 1 AND 30 AND (a.v ->> 'amount') !~ '[^0-9]' AND ltrim(a.v ->> 'amount', '0') <> '')`;
+// The entries of a list, each with whether it reads, its amount as a number when it does, and whether it is the
+// first entry of its address (the score takes the first, as the SDK does). An entry with no wallet or no amount at
+// all makes the test NULL, which counts as not reading.
+const ENTRIES = (list: string) => `SELECT y.wallet, y.amount, y.ok, CASE WHEN y.ok THEN y.amount::numeric END AS held, y.n = min(y.n) OVER (PARTITION BY y.wallet) AS first
+      FROM (SELECT a.v ->> 'wallet' AS wallet, a.v ->> 'amount' AS amount, a.n, COALESCE(${ENTRY_OK}, false) AS ok FROM jsonb_array_elements(${list}) WITH ORDINALITY AS a(v, n)) y`;
+const EARLY_LIST = "CASE WHEN jsonb_typeof(h.early) = 'array' THEN h.early ELSE '[]'::jsonb END";
+const TOP_LIST = "CASE WHEN jsonb_typeof(h.top) = 'array' THEN h.top ELSE '[]'::jsonb END";
+/**
+ * The facts of the safety score (packages/sdk/src/safety.ts, SafetyFacts) for up to HOME_BATCH coins in one statement,
+ * in the snapshot of the view that asks (spec S3.4). Per coin: its holders snapshot (slot, supply, whether the early
+ * wallets were looked for and whether that list was cut, entries that do not read); what the creator and the wallet
+ * that sent the creation held (from the early list, else the 100 largest, else 0); what the other early wallets held,
+ * the Mayhem agent left out; every holder of the 100 largest whose entry reads (the SDK leaves out the creator
+ * wallets, the Mayhem agent and the early wallets itself, and counts the largest of the rest); every first buy in the
+ * first slots with what its wallet held (creator wallets left out); and the other coins whose creation the same
+ * wallet sent, by the creator when no sender is stored, counted up to the check's cap. $1 mints, $2 the Mayhem agent,
+ * $3 that cap, $4 the first slots (lib/scan.ts, factsParams, from the SDK's constants).
+ */
+const FACTS_SQL = `
+  SELECT c.mint, c.creator, c.creator_sender, c.created_signature, c.created_tx_index,
+         h.mint IS NOT NULL AS snapshot, h.early IS NULL AS early_null, COALESCE(h.early_capped, false) AS early_capped,
+         h.slot::text AS snapshot_slot, h.supply::text AS supply, e.bad + t.bad AS bad,
+         COALESCE(e.held ->> c.creator, t.held ->> c.creator, '0') AS creator_held,
+         CASE WHEN c.creator_sender IS NULL THEN '0' ELSE COALESCE(e.held ->> c.creator_sender, t.held ->> c.creator_sender, '0') END AS sender_held,
+         COALESCE(e.others, '0') AS early_others_held, COALESCE(t.top, '[]'::jsonb) AS other_top, COALESCE(b.buys, '[]'::jsonb) AS early_buys,
+         CASE WHEN c.creator_sender IS NOT NULL THEN ks.coins ELSE kc.coins END AS other_coins
+    FROM scan_coins c
+    LEFT JOIN scan_holders h ON h.mint = c.mint
+    CROSS JOIN LATERAL (
+      SELECT count(*) FILTER (WHERE NOT x.ok)::int AS bad, jsonb_object_agg(x.wallet, x.amount) FILTER (WHERE x.ok AND x.first) AS held,
+             (sum(x.held) FILTER (WHERE x.ok AND x.first AND x.wallet <> c.creator AND x.wallet <> COALESCE(c.creator_sender, '') AND x.wallet <> $2))::text AS others
+        FROM (${ENTRIES(EARLY_LIST)}) x) e
+    CROSS JOIN LATERAL (
+      SELECT count(*) FILTER (WHERE NOT x.ok)::int AS bad, jsonb_object_agg(x.wallet, x.amount) FILTER (WHERE x.ok AND x.first) AS held,
+             jsonb_agg(jsonb_build_array(x.wallet, x.amount)) FILTER (WHERE x.ok AND x.first) AS top
+        FROM (${ENTRIES(TOP_LIST)}) x) t
+    LEFT JOIN LATERAL (
+      SELECT jsonb_agg(jsonb_build_array(w.wallet, w.first_buy_offset, w.first_buy_signature, w.first_buy_tx_index, w.first_buy_fee_payer, w.first_buy_amount::text,
+               COALESCE(e.held ->> w.wallet, t.held ->> w.wallet, '0')) ORDER BY w.first_buy_offset, w.wallet) AS buys
+        FROM scan_wallets w
+       WHERE w.mint = c.mint AND w.first_buy_offset >= 0 AND w.first_buy_offset < $4 AND w.wallet <> c.creator AND w.wallet <> COALESCE(c.creator_sender, '')) b ON TRUE
+    LEFT JOIN LATERAL (
+      SELECT count(*)::int AS coins FROM (SELECT 1 FROM scan_coins s WHERE s.creator_sender = c.creator_sender AND s.mint <> c.mint AND c.creator_sender IS NOT NULL LIMIT $3) n) ks ON TRUE
+    LEFT JOIN LATERAL (
+      SELECT count(*)::int AS coins FROM (SELECT 1 FROM scan_coins s WHERE s.creator = c.creator AND s.mint <> c.mint AND c.creator_sender IS NULL LIMIT $3) n) kc ON TRUE
+   WHERE c.mint = ANY($1::text[])`;
+type FactsRow = {
+  mint: string; creator: string; creator_sender: string | null; created_signature: string; created_tx_index: number | null; snapshot: boolean; early_null: boolean; early_capped: boolean;
+  snapshot_slot: string | null; supply: string | null; bad: number; creator_held: string; sender_held: string; early_others_held: string; other_top: unknown; early_buys: unknown; other_coins: number | null;
+};
+const factsOf = (r: FactsRow): ScanScoreFacts => ({
+  mint: r.mint, creator: r.creator, sender: r.creator_sender, createdSignature: r.created_signature, createdTxIndex: r.created_tx_index === null ? null : Number(r.created_tx_index),
+  snapshot: r.snapshot === true, earlyNull: r.early_null === true, earlyCapped: r.early_capped === true, bad: Number(r.bad), snapshotSlot: r.snapshot_slot, supply: r.supply,
+  creatorHeld: r.creator_held, senderHeld: r.sender_held, earlyOthersHeld: r.early_others_held, otherTop: r.other_top, earlyBuys: r.early_buys, otherCoins: r.other_coins === null ? null : Number(r.other_coins),
+});
+/** Whether a coin's tile offers a picture: its uri names one in an accepted form, and its pictures are shown at all. No fetch here. */
+const pictured = (mint: string, uri: unknown): boolean => cidOfUri(uri) !== null && pictureShown(mint);
+
 // ---- the list -------------------------------------------------------------------------------------------------------
-type ListRow = { mint: string; name: string; symbol: string; created_slot: string; created_at: Date; complete_slot: string | null; pool: string | null; holders: number | null; holders_slot: string | null; buyers: number };
+type ListRow = {
+  mint: string; name: string; symbol: string; uri: string; quote_mint: string; created_slot: string; created_at: Date; complete_slot: string | null; pool: string | null;
+  holders: number | null; holders_slot: string | null; cap: string | null;
+};
 const LIST_SELECT = `
-  SELECT c.mint, c.name, c.symbol, c.created_slot::text AS created_slot, c.created_at, c.complete_slot::text AS complete_slot, c.pool,
-         h.holders, h.slot::text AS holders_slot, (SELECT count(*) FROM scan_wallets w WHERE w.mint = c.mint AND w.buys > 0)::int AS buyers
-    FROM scan_coins c LEFT JOIN scan_holders h ON h.mint = c.mint`;
+  SELECT c.mint, c.name, c.symbol, c.uri, c.quote_mint, c.created_slot::text AS created_slot, c.created_at, c.complete_slot::text AS complete_slot, c.pool,
+         h.holders, h.slot::text AS holders_slot, ${CAP_SQL} AS cap
+    FROM scan_coins c LEFT JOIN scan_holders h ON h.mint = c.mint
+    ${CAP_JOIN}`;
 // Fixed text chosen by name: no SQL here is built from a value.
 const FILTER_SQL = { all: "TRUE", curve: "(c.complete_slot IS NULL AND c.pool IS NULL)", completed: "(c.complete_slot IS NOT NULL OR c.pool IS NOT NULL)" } as const;
 const NEWEST_FIRST = "ORDER BY c.created_slot DESC, c.mint ASC";
@@ -86,18 +183,23 @@ const FROM_KEY = "c.created_slot <= $2::bigint AND (c.created_slot < $2::bigint 
 // them one rule means declaring the address columns COLLATE "C" in a migration (packages/db), so the indexes follow:
 // a COLLATE in these queries alone would stop the indexes serving the ORDER BY. Not done here; the page claims no tie rule.
 
-/** One page of the list, newest coins first, paged by (creation slot, mint). No sort by any figure of a trade. */
-export async function readScanList(page: ScanPage): Promise<ScanList> {
+/**
+ * One page of the list, newest coins first, paged by (creation slot, mint). No sort by any figure of a trade. Up to
+ * HOME_BATCH coins for the list on home, each a tile with its market cap and safety score, out of one snapshot with
+ * the flags of what lies past either end; and the dialog's six rows out of the same coins, until the dialog goes.
+ */
+export async function readScanList(page: ScanPage): Promise<ScanListRead> {
   "use cache";
   cacheTag(SCAN_TAG);
+  const none = (state: "off" | "down"): ScanListRead => ({ state, tiles: [], page, newerExists: false, olderExists: false, readAt: null, network: null, priceAt: null, listedAt: null, rows: [], newer: null, older: null });
   if (!databaseConfigured()) {
     cacheLife(RETRY);
-    return { state: "off", rows: [], newer: null, older: null, readAt: null, network: null };
+    return none("off");
   }
   try {
     const where = FILTER_SQL[page.filter];
-    const limit = PAGE_SIZE + 1;
-    const { fetched, hasNewer, stand } = await snapshot(async (q) => {
+    const limit = HOME_BATCH + 1;
+    const { fetched, hasNewer, stand, at, facts } = await snapshot(async (q) => {
       const fetched = page.dir === "first" ? await q<ListRow>(`${LIST_SELECT} WHERE ${where} ${NEWEST_FIRST} LIMIT $1`, [limit])
         : page.dir === "after" ? await q<ListRow>(`${LIST_SELECT} WHERE ${where} AND ${OLDER_THAN} ${NEWEST_FIRST} LIMIT $1`, [limit, page.cursor.slot, page.cursor.mint])
         : page.dir === "from" ? await q<ListRow>(`${LIST_SELECT} WHERE ${where} AND ${FROM_KEY} ${NEWEST_FIRST} LIMIT $1`, [limit, page.cursor.slot, page.cursor.mint])
@@ -106,24 +208,41 @@ export async function readScanList(page: ScanPage): Promise<ScanList> {
       const [above] = page.dir === "from" && fetched.length > 0
         ? await q<{ newer: boolean }>(`SELECT EXISTS (SELECT 1 FROM scan_coins c WHERE ${where} AND ${ABOVE_KEY}) AS newer`, [fetched[0].created_slot, fetched[0].mint])
         : [{ newer: false }];
-      return { fetched, hasNewer: above?.newer === true, stand: await readStand(q) };
+      const [at] = await q<AtRow>(PRICE_SQL, [QUOTE_WSOL, PRICE_MAX_AGE_SECS]);
+      // the score's facts of the coins the list shows (the extra row only says whether there is more), in the same snapshot
+      const shown = fetched.slice(0, HOME_BATCH).map((r) => r.mint);
+      const facts = shown.length === 0 ? [] : await q<FactsRow>(FACTS_SQL, factsParams(shown, SCORING));
+      return { fetched, hasNewer: above?.newer === true, stand: await readStand(q), at, facts };
     });
     const list = houseWords();
-    const coins: ScanListCoin[] = fetched.map((r) => ({
+    const coins = fetched.map((r) => ({
       mint: r.mint, name: shownName(r.name, list), symbol: shownSymbol(r.symbol, list), createdSlot: String(r.created_slot), createdAt: r.created_at.toISOString(),
-      completeSlot: r.complete_slot === null ? null : String(r.complete_slot), pool: r.pool, holders: r.holders === null ? null : Number(r.holders), holdersSlot: r.holders_slot === null ? null : String(r.holders_slot), buyers: Number(r.buyers),
+      completeSlot: r.complete_slot === null ? null : String(r.complete_slot), pool: r.pool, holders: r.holders === null ? null : Number(r.holders), holdersSlot: r.holders_slot === null ? null : String(r.holders_slot),
+      picture: pictured(r.mint, r.uri), quoteMint: r.quote_mint, cap: r.cap === null ? null : String(r.cap),
     }));
+    const dialog = pageOf(coins.map((c): ScanListCoin => ({ mint: c.mint, name: c.name, symbol: c.symbol, createdSlot: c.createdSlot, createdAt: c.createdAt, completeSlot: c.completeSlot, pool: c.pool, holders: c.holders, holdersSlot: c.holdersSlot, buyers: null })), page.dir, PAGE_SIZE, hasNewer);
+    const home = pageOf(coins.map((c): HomeCoin => ({ mint: c.mint, name: c.name, symbol: c.symbol, createdSlot: c.createdSlot, createdAt: c.createdAt, picture: c.picture, quoteMint: c.quoteMint, cap: c.cap })), page.dir, HOME_BATCH, hasNewer);
+    const usd = usdOf(at, stand.network);
+    const byMint = new Map(facts.map((r) => [r.mint, factsOf(r)]));
+    const nowMs = at ? at.listed_at.getTime() : Number.NaN;
     cacheLife(FRESH);
-    return { state: "ok", ...pageOf(coins, page.dir, PAGE_SIZE, hasNewer), readAt: stand.readAt, network: stand.network };
+    return {
+      state: "ok", tiles: home.rows.map((c) => homeTile(c, { nowMs, usd }, scoreRead(byMint.get(c.mint), SCORING))), page, newerExists: home.newer !== null, olderExists: home.older !== null,
+      readAt: stand.readAt, network: stand.network, priceAt: usd && at?.read_at ? clockText(at.read_at.toISOString()) : null, listedAt: at ? at.listed_at.toISOString() : null,
+      rows: dialog.rows, newer: dialog.newer, older: dialog.older,
+    };
   } catch (error) {
     console.error("scan list read failed:", error instanceof Error ? error.message : error);
     cacheLife(RETRY);
-    return { state: "down", rows: [], newer: null, older: null, readAt: null, network: null };
+    return none("down");
   }
 }
 
 // ---- one coin -------------------------------------------------------------------------------------------------------
-type CoinRow = { mint: string; name: string; symbol: string; creator: string; created_slot: string; created_at: Date; created_signature: string; complete_slot: string | null; pool: string | null; last_trade_slot: string | null; creator_sender: string | null; created_tx_index: number | null };
+type CoinRow = {
+  mint: string; name: string; symbol: string; creator: string; created_slot: string; created_at: Date; created_signature: string; complete_slot: string | null; pool: string | null; last_trade_slot: string | null;
+  creator_sender: string | null; created_tx_index: number | null; uri: string; quote_mint: string; cap: string | null;
+};
 type HoldersRow = { slot: string; taken_at: Date; supply: string; holders: number; top: unknown; labelled: unknown; early: unknown; early_capped: boolean };
 type WalletRow = {
   wallet: string; bought: string; sold: string; buys: number; sells: number; first_buy_offset: string | null; first_buy_signature: string | null;
@@ -186,10 +305,13 @@ export async function readScanCoin(mint: string): Promise<ScanCoinRead> {
     // One snapshot for the whole view: the counts, the lists they count and the read point agree with each other.
     const read = await snapshot(async (q) => {
       const [row] = await q<CoinRow>(
-        `SELECT mint, name, symbol, creator, created_slot::text AS created_slot, created_at, created_signature, complete_slot::text AS complete_slot, pool, last_trade_slot::text AS last_trade_slot,
-                creator_sender, created_tx_index
-           FROM scan_coins WHERE mint = $1`, [mint]);
+        `SELECT c.mint, c.name, c.symbol, c.creator, c.created_slot::text AS created_slot, c.created_at, c.created_signature, c.complete_slot::text AS complete_slot, c.pool,
+                c.last_trade_slot::text AS last_trade_slot, c.creator_sender, c.created_tx_index, c.uri, c.quote_mint, ${CAP_SQL} AS cap
+           FROM scan_coins c ${CAP_JOIN} WHERE c.mint = $1`, [mint]);
       if (!row) return null;
+      // the coin's safety score and the price its market cap is at, by the statements the list uses
+      const [at] = await q<AtRow>(PRICE_SQL, [QUOTE_WSOL, PRICE_MAX_AGE_SECS]);
+      const [scoreFacts] = await q<FactsRow>(FACTS_SQL, factsParams([mint], SCORING));
       const [holders] = await q<HoldersRow>("SELECT slot::text AS slot, taken_at, supply::text AS supply, holders, top, labelled, early, early_capped FROM scan_holders WHERE mint = $1", [mint]);
       const [counts] = await q<CountsRow>(
         `SELECT (count(*) FILTER (WHERE buys > 0))::int AS buyers, (count(*) FILTER (WHERE first_buy_offset = 0))::int AS launch,
@@ -251,14 +373,15 @@ export async function readScanCoin(mint: string): Promise<ScanCoinRead> {
       // What the provider values the whole holdings of the snapshot's wallets at (scan_wallet_values), for the whale rule.
       const values = named.length === 0 ? [] : await q<ValueRow>(
         "SELECT v.address, v.checked_at, v.found, v.total_usd::text AS total_usd, v.complete FROM scan_wallet_values v WHERE v.address = ANY($1::text[])", [named]);
-      return { row, holders, counts, top, launch, groups, snipers, onFile, labels, held, others, known, after, funders, funderCounts, values, stand: await readStand(q) };
+      return { row, at, scoreFacts, holders, counts, top, launch, groups, snipers, onFile, labels, held, others, known, after, funders, funderCounts, values, stand: await readStand(q) };
     });
     if (!read) {
       cacheLife(RETRY);
       return { state: "missing" };
     }
-    const { row, holders, counts, top, launch, groups, snipers, onFile, labels, held, others, known, after, funders, funderCounts, values, stand } = read;
+    const { row, at, scoreFacts, holders, counts, top, launch, groups, snipers, onFile, labels, held, others, known, after, funders, funderCounts, values, stand } = read;
     const list = houseWords();
+    const usd = usdOf(at, stand.network);
     cacheLife(FRESH);
     return {
       state: "ok",
@@ -281,6 +404,8 @@ export async function readScanCoin(mint: string): Promise<ScanCoinRead> {
         },
         others: { total: Number(others?.n ?? Number.NaN), completed: Number(others?.completed ?? Number.NaN) },
         known: known.map(toWallet), funders: funders.map((f) => toFunder(f, list)), funderCounts: funderCounts.map((f) => ({ funder: f.funder, wallets: Number(f.wallets) })), values: values.map(toValue),
+        picture: pictured(row.mint, row.uri) ? scanPicturePath(row.mint) : null, mc: mcOf(row.cap === null ? null : String(row.cap), row.quote_mint, usd),
+        priceAt: usd && at?.read_at ? clockText(at.read_at.toISOString()) : null, score: scoreRead(scoreFacts ? factsOf(scoreFacts) : null, SCORING),
         readAt: stand.readAt, network: stand.network,
       },
     };

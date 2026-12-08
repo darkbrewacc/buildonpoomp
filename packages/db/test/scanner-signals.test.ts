@@ -14,6 +14,9 @@ const skip = url ? false : "TEST_DATABASE_URL not set";
 const all = loadMigrations(path.resolve(here, ".."));
 const SIGNALS = "0008_scanner_signals";
 const file = all.find((m) => m.version === SIGNALS)!;
+/** The file after it (test/scanner-prices.test.ts): its index is over scan_coins.creator_sender. The tests of 0008 on its own stop before it. */
+const PRICES = "0009_scanner_prices";
+const upTo8 = all.filter((m) => m.version !== PRICES);
 const U64 = "18446744073709551615";
 
 /** A fresh database for one test, dropped afterwards. */
@@ -54,8 +57,8 @@ async function columns(c: pg.Client, table: string): Promise<Record<string, Col>
 }
 const col = (type: string, nullable = false, def: string | null = null): Col => ({ type, nullable, def });
 
-test("0008 is the last migration file", () => {
-  assert.equal(all.at(-1)!.version, SIGNALS);
+test("0008 is followed by 0009 and nothing else", () => {
+  assert.deepEqual(all.slice(-2).map((m) => m.version), [SIGNALS, PRICES], "0009_scanner_prices (the owner's decision of 2026-12-09) is the one file after 0008");
 });
 
 test("0008 text: additive, inserts no row, references no other table, drops nothing, and names nothing that was ruled out", () => {
@@ -100,7 +103,7 @@ test("0008 text: additive, inserts no row, references no other table, drops noth
 test("0008 applies after 0007, twice in a row, can be piped in again by hand, and every row that was there reads as not measured", { skip }, async () => {
   await withDb(async (c) => {
     // a database that stopped at 0007, with a row in each of the four tables 0008 changes
-    await migrate(c, all.filter((m) => m.version !== SIGNALS));
+    await migrate(c, upTo8.filter((m) => m.version !== SIGNALS));
     await c.query(COIN, ["old", 100, "C"]);
     await c.query(TRADE, ["old", "s1", 100, "W"]);
     await c.query(WALLET, ["old", "W", 10, 4, 1, 2, 100, 0, "s1"]);
@@ -109,8 +112,8 @@ test("0008 applies after 0007, twice in a row, can be piped in again by hand, an
     const had = await others();
     const rowsBefore = (await c.query("SELECT to_jsonb(w) AS w FROM scan_wallets w")).rows[0]!.w;
 
-    const r = await migrate(c, all);
-    assert.deepEqual(r.applied, [SIGNALS]);
+    const r = await migrate(c, upTo8);
+    assert.deepEqual(r.applied, [SIGNALS], "0008 alone: 0009 (the owner's decision of 2026-12-09) has its own test of being applied after 0008");
     assert.deepEqual(await others(), had, "no other table gained or lost a column");
     // NULL = not measured, never zero
     assert.deepEqual((await c.query("SELECT tx_index, fee_payer FROM scan_trades")).rows, [{ tx_index: null, fee_payer: null }]);
@@ -123,7 +126,7 @@ test("0008 applies after 0007, twice in a row, can be piped in again by hand, an
     for (const [k, v] of Object.entries(rowsBefore)) assert.deepEqual(after[k], v, `scan_wallets.${k} is what it was`);
     for (const t of ["scan_funders", "scan_wallet_values"]) assert.equal((await c.query(`SELECT count(*)::int AS n FROM ${t}`)).rows[0]!.n, 0, `${t} ships empty`);
 
-    assert.deepEqual((await migrate(c, all)).applied, []);
+    assert.deepEqual((await migrate(c, upTo8)).applied, [], "0008 is applied once; 0009 stays out of this test");
     const before = await snapshot(c);
     await c.query(file.sql);
     await c.query(file.sql);

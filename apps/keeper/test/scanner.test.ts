@@ -18,11 +18,11 @@ import pg from "pg";
 import { Keypair, PublicKey, type Connection } from "@solana/web3.js";
 import { BorshCoder } from "@coral-xyz/anchor";
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { BURN_ADDRESSES, JITO_TIP_ACCOUNTS, MAX_SUPPORTED_TRANSACTION_VERSION, PUMP_AMM_PROGRAM_ID, PUMP_PROGRAM_ID, WSOL_MINT, blockRuns, bondingCurvePda, canonicalPoolPda, launchFigures, pumpPoolAuthorityPda, sharedFeePayers, topBuyers } from "@bop/sdk";
+import { BURN_ADDRESSES, JITO_TIP_ACCOUNTS, MAX_SUPPORTED_TRANSACTION_VERSION, PUMP_AMM_PROGRAM_ID, PUMP_PROGRAM_ID, PYTH_SOL_USD_ACCOUNTS, PYTH_SOL_USD_FEED_ID, WSOL_MINT, blockRuns, bondingCurvePda, canonicalPoolPda, launchFigures, pumpPoolAuthorityPda, sharedFeePayers, topBuyers } from "@bop/sdk";
 import { loadScannerConfig, type ScannerConfig } from "../src/config.js";
 import { createLogger } from "../src/log.js";
 import type { PoolLike } from "../src/repo.js";
-import { IDENTITY_RETIRED_WHY, IDENTITY_RETIRE_REASONS, IDENTITY_UNPRINTABLE_WHY, PgScanRepo, tradeKey, type ScanCluster, type ScanClusterClaim, type ScanCoinInsert, type ScanCoinRef, type ScanCoinTouch, type ScanFunderAnswer, type ScanFundersDueQuery, type ScanHoldersDue, type ScanHoldersRow, type ScanIdentityAnswer, type ScanIdentityDueQuery, type ScanRepo, type ScanTradeRow, type ScanTx, type ScanValuesDueQuery, type ScanWalletDelta, type ScanWalletValueAnswer } from "../src/repo-scan.js";
+import { IDENTITY_RETIRED_WHY, IDENTITY_RETIRE_REASONS, IDENTITY_UNPRINTABLE_WHY, PgScanRepo, SCAN_CLUSTERS, tradeKey, type ScanCluster, type ScanClusterClaim, type ScanCoinInsert, type ScanCoinRef, type ScanCoinTouch, type ScanFunderAnswer, type ScanFundersDueQuery, type ScanHoldersDue, type ScanHoldersRow, type ScanIdentityAnswer, type ScanIdentityDueQuery, type ScanQuotePriceRow, type ScanRepo, type ScanTradeRow, type ScanTx, type ScanValuesDueQuery, type ScanWalletDelta, type ScanWalletValueAnswer } from "../src/repo-scan.js";
 import { clusterRefusal, scanClusterOf } from "../src/scanner/guards.js";
 import { SCAN_EARLY_MAX, SCAN_EARLY_SLOTS, SCAN_HOLDERS_FAILED_PAUSE_SECS, scanHolders } from "../src/scanner/holders.js";
 import { applySlot, parseSlot, planSlot, slotRefs, walletDeltas } from "../src/scanner/ingest.js";
@@ -187,6 +187,8 @@ interface MemState {
   /** scan_funders and scan_wallet_values, by address. */
   funders: Map<string, ScanFunderAnswer>;
   values: Map<string, ScanWalletValueAnswer>;
+  /** scan_quote_prices, by quote mint. */
+  prices: Map<string, ScanQuotePriceRow>;
 }
 interface MemLabel {
   address: string;
@@ -205,7 +207,9 @@ interface Dump {
   wallets: Record<string, string | null>[];
   cursors: Record<string, string>;
 }
-type TestRepo = ScanRepo & { dump(): Promise<Dump>; forceCursor(source: string, slot: number): Promise<void>; txs: number; lookupRows(): Promise<LookupRows> };
+type TestRepo = ScanRepo & { dump(): Promise<Dump>; forceCursor(source: string, slot: number): Promise<void>; txs: number; lookupRows(): Promise<LookupRows>; priceRows(): Promise<PriceRow[]> };
+/** Every column of `scan_quote_prices`, as text (the two times in unix seconds), by quote mint. */
+type PriceRow = Record<"quote_mint" | "price" | "conf" | "expo" | "publish_time" | "posted_slot" | "read_slot" | "read_at" | "account" | "feed_id" | "cluster" | "source", string | null>;
 /** Every column of the two tables the funding and the wallet value lookups write, as text, by address. */
 interface LookupRows {
   funders: Record<string, string | boolean | null>[];
@@ -224,7 +228,7 @@ const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 class MemScanRepo implements TestRepo {
   writable = true;
-  s: MemState = { coins: new Map(), trades: new Map(), wallets: new Map(), holders: new Map(), cursors: new Map(), starts: new Map(), clusters: new Map(), labels: new Map(), checks: new Map(), funders: new Map(), values: new Map() };
+  s: MemState = { coins: new Map(), trades: new Map(), wallets: new Map(), holders: new Map(), cursors: new Map(), starts: new Map(), clusters: new Map(), labels: new Map(), checks: new Map(), funders: new Map(), values: new Map(), prices: new Map() };
   /** As PgScanRepo's: what a cursor row written here says. The scenarios run as a scanner on a local validator that has claimed the tables. */
   cluster: ScanCluster | null = "localnet";
   txs = 0;
@@ -509,6 +513,21 @@ class MemScanRepo implements TestRepo {
     })),
     values: [...this.s.values.values()].sort((a, b) => byText(a.address, b.address)).map((v) => ({ address: v.address, at: String(Math.floor(v.checkedAt.getTime() / 1000)), found: true, total_usd: v.totalUsd, complete: v.complete })),
   });
+  savePrice = async (row: ScanQuotePriceRow): Promise<boolean> => {
+    // the checks of scan_quote_prices: a price above 0, a confidence and slots of 0 or more, one of the four networks
+    assert.ok(row.price > 0n && row.conf >= 0n && row.readSlot >= 0 && (row.postedSlot === null || row.postedSlot >= 0n), "scan_quote_prices refuses a price of 0 or less, a negative confidence and a negative slot");
+    assert.ok(SCAN_CLUSTERS.includes(row.cluster), "scan_quote_prices_cluster_check");
+    // as the SQL: a row is replaced only by a read with a later publish time
+    const had = this.s.prices.get(row.quoteMint);
+    if (had && had.publishTime >= row.publishTime) return false;
+    this.s.prices.set(row.quoteMint, { ...row });
+    return true;
+  };
+  priceRows = async (): Promise<PriceRow[]> =>
+    [...this.s.prices.values()].sort((a, b) => byText(a.quoteMint, b.quoteMint)).map((p) => ({
+      quote_mint: p.quoteMint, price: str(p.price), conf: str(p.conf), expo: str(p.expo), publish_time: str(p.publishTime), posted_slot: str(p.postedSlot), read_slot: str(p.readSlot),
+      read_at: String(Math.floor(p.readAt.getTime() / 1000)), account: p.account, feed_id: p.feedId, cluster: p.cluster, source: "pyth",
+    }));
   pruneTrades = async (before: Date, limit: number) => {
     this.pruned.push({ before, limit });
     const old = [...this.s.trades.entries()].filter(([, r]) => r.blockTime < before).sort((a, b) => a[1].blockTime.getTime() - b[1].blockTime.getTime()).slice(0, limit);
@@ -1334,6 +1353,14 @@ class PgTestRepo extends PgScanRepo implements TestRepo {
     funders: (await this.db.query(`SELECT address, extract(epoch FROM checked_at)::bigint::text AS at, found, funder, funder_name, funder_type, funded_slot::text, funded_signature, funder_words_held FROM scan_funders ORDER BY address COLLATE "C"`)).rows,
     values: (await this.db.query(`SELECT address, extract(epoch FROM checked_at)::bigint::text AS at, found, total_usd::text, complete FROM scan_wallet_values ORDER BY address COLLATE "C"`)).rows,
   });
+  priceRows = async (): Promise<PriceRow[]> =>
+    (
+      await this.db.query(
+        `SELECT quote_mint, price::text, conf::text, expo::text, extract(epoch FROM publish_time)::bigint::text AS publish_time, posted_slot::text, read_slot::text,
+                extract(epoch FROM read_at)::bigint::text AS read_at, account, feed_id, cluster, source
+         FROM scan_quote_prices ORDER BY quote_mint COLLATE "C"`,
+      )
+    ).rows;
   async dump(): Promise<Dump> {
     const iso = (col: string) => `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS ${col}`;
     const coins = await this.db.query(
@@ -2293,5 +2320,132 @@ test("SQL: the funding and the wallet value queues and rows are the same in Post
     // the early wallets are found through the index made for them
     const plan = (await db.query("EXPLAIN SELECT w.wallet FROM scan_wallets w WHERE w.mint = 'new' AND w.first_buy_offset < 10")).rows.map((r) => r["QUERY PLAN"]).join("\n");
     assert.match(plan, /scan_wallets_first_buy_idx|scan_wallets_pkey/);
+  });
+});
+
+// ============================================================================================
+// the SOL/USD price (price.ts, migration 0009): two real reads of Pyth's two price feed accounts
+// ============================================================================================
+interface PythFixtureAccount {
+  address: string;
+  owner: string;
+  lamports: number;
+  space: number;
+  executable: boolean;
+  data: string;
+}
+/**
+ * packages/sdk/test/fixtures/pyth-sol-usd.json: two real reads of Pyth's two sponsored SOL/USD accounts on
+ * mainnet-beta (public chain data). Read 0 holds the receiver's account alone, read 1 both accounts in one answer.
+ */
+const pythReads = (JSON.parse(fs.readFileSync(path.resolve(here, "../../../packages/sdk/test/fixtures/pyth-sol-usd.json"), "utf8")) as { reads: { method: string; contextSlot: number; accounts: PythFixtureAccount[] }[] }).reads;
+const [PYTH_PRIMARY, PYTH_COMPAT] = PYTH_SOL_USD_ACCOUNTS;
+/** A node that answers getMultipleAccountsInfoAndContext with the accounts it serves, in the order asked for; any other address is missing. */
+class PriceNode {
+  calls: { keys: string[]; commitment: unknown }[] = [];
+  private slot = 0;
+  private accounts = new Map<string, PythFixtureAccount>();
+  /** Serves read `i` of the fixture, its slot and its accounts, each account through `edit`. */
+  serve(i: number, edit: (a: PythFixtureAccount) => PythFixtureAccount = (a) => a): void {
+    this.slot = pythReads[i].contextSlot;
+    this.accounts = new Map(pythReads[i].accounts.map((a) => [a.address, edit(a)]));
+  }
+  readonly connection = {
+    getMultipleAccountsInfoAndContext: async (keys: PublicKey[], commitment: unknown) => {
+      this.calls.push({ keys: keys.map((k) => k.toBase58()), commitment });
+      return {
+        context: { slot: this.slot },
+        value: keys.map((k) => {
+          const a = this.accounts.get(k.toBase58());
+          return a ? { data: Buffer.from(a.data, "base64"), owner: new PublicKey(a.owner), lamports: a.lamports, executable: a.executable, rentEpoch: 0 } : null;
+        }),
+      };
+    },
+  };
+}
+
+/**
+ * Five passes of the price task over the two real reads: the older read alone (the other account missing), both
+ * accounts together, the same answer again, the older read again, and both accounts refused. Then the same rule
+ * straight on the repo.
+ */
+async function priceScenario(repo: TestRepo): Promise<void> {
+  const W = WSOL_MINT.toBase58();
+  const node = new PriceNode();
+  let now = 1_796_749_362 + 20;
+  const scanner = scannerOn(repo, new FakeChain(), { price: { enabled: true } }, { connection: node.connection, now: () => now, cluster: "mainnet-beta" });
+  assert.equal(scanner.priceOn, true);
+
+  // 1. the older read: the receiver's account alone, the other one missing. There is no row yet: it is written
+  node.serve(0);
+  assert.deepEqual(await scanner.scanPrice(), { reads: 1, refused: [{ account: PYTH_COMPAT.account, why: "missing" }], kept: { account: PYTH_PRIMARY.account, publishTime: 1_796_749_362 }, saved: true, fresh: true });
+  assert.deepEqual(await repo.priceRows(), [{
+    quote_mint: W, price: "5900000100", conf: "1770800", expo: "-8", publish_time: "1796749362", posted_slot: "479068872", read_slot: "479069004", read_at: String(now),
+    account: PYTH_PRIMARY.account, feed_id: PYTH_SOL_USD_FEED_ID, cluster: "mainnet-beta", source: "pyth",
+  }]);
+
+  // 2. both accounts in one answer: of two valid reads the newer is kept (the Core Compatible account's, 13 seconds
+  // newer than the other), and it replaces every column of the row
+  now = 1_796_749_405 + 5;
+  node.serve(1);
+  assert.deepEqual(await scanner.scanPrice(), { reads: 1, refused: [], kept: { account: PYTH_COMPAT.account, publishTime: 1_796_749_405 }, saved: true, fresh: true });
+  const newest: PriceRow = {
+    quote_mint: W, price: "5893878076", conf: "1891024", expo: "-8", publish_time: "1796749405", posted_slot: "479069067", read_slot: "479069087", read_at: String(now),
+    account: PYTH_COMPAT.account, feed_id: PYTH_SOL_USD_FEED_ID, cluster: "mainnet-beta", source: "pyth",
+  };
+  assert.deepEqual(await repo.priceRows(), [newest]);
+
+  // 3. the same answer a minute later: a publish time only as new as the row's writes nothing, not even the read slot or time
+  now += 60;
+  assert.deepEqual(await scanner.scanPrice(), { reads: 1, refused: [], kept: { account: PYTH_COMPAT.account, publishTime: 1_796_749_405 }, saved: false, fresh: true });
+  assert.deepEqual(await repo.priceRows(), [newest]);
+
+  // 4. the older read again (a node that lags): an older publish time never overwrites a newer row
+  node.serve(0);
+  assert.deepEqual(await scanner.scanPrice(), { reads: 1, refused: [{ account: PYTH_COMPAT.account, why: "missing" }], kept: { account: PYTH_PRIMARY.account, publishTime: 1_796_749_362 }, saved: false, fresh: true });
+  assert.deepEqual(await repo.priceRows(), [newest]);
+
+  // 5. both refused: the receiver's account owned by the other receiver, the other account one byte short. Nothing is written
+  node.serve(1, (a) => (a.address === PYTH_PRIMARY.account ? { ...a, owner: PYTH_COMPAT.owner } : { ...a, data: Buffer.from(a.data, "base64").subarray(0, 133).toString("base64") }));
+  assert.deepEqual(await scanner.scanPrice(), { reads: 1, refused: [{ account: PYTH_PRIMARY.account, why: "wrong-owner" }, { account: PYTH_COMPAT.account, why: "wrong-length" }], kept: null, saved: false, fresh: false });
+  assert.deepEqual(await repo.priceRows(), [newest]);
+
+  // one call a pass, for both accounts in the order of PYTH_SOL_USD_ACCOUNTS, at confirmed
+  assert.deepEqual(node.calls, Array.from({ length: 5 }, () => ({ keys: [PYTH_PRIMARY.account, PYTH_COMPAT.account], commitment: "confirmed" })));
+  const report = scanner.report();
+  assert.deepEqual([report.totals.priceReads, report.totals.priceSaved, report.totals.priceRefused], [5, 2, 4], "five calls, two rows written, four accounts refused");
+  assert.deepEqual(report.price, { on: true, publishedAt: new Date(1_796_749_405 * 1000).toISOString(), missedPasses: 1, refused: ["wrong-owner", "wrong-length"] });
+
+  // the same rule straight on the repo, with the row of pass 2
+  const row: ScanQuotePriceRow = { quoteMint: W, price: 5_893_878_076n, conf: 1_891_024n, expo: -8, publishTime: 1_796_749_405n, postedSlot: 479_069_067n, readSlot: 479_069_087, readAt: new Date(now * 1000), account: PYTH_COMPAT.account, feedId: PYTH_SOL_USD_FEED_ID, cluster: "mainnet-beta" };
+  assert.equal(await repo.savePrice({ ...row, readSlot: row.readSlot + 1 }), false, "an equal publish time is not newer");
+  assert.equal(await repo.savePrice({ ...row, publishTime: row.publishTime - 1n }), false, "an older publish time never overwrites");
+  assert.deepEqual(await repo.priceRows(), [newest]);
+  // a test row one second newer (not a price anyone read) writes every column, a posted slot the read did not give included
+  assert.equal(await repo.savePrice({ ...row, publishTime: row.publishTime + 1n, postedSlot: null, readSlot: row.readSlot + 2 }), true);
+  assert.deepEqual(await repo.priceRows(), [{ ...newest, publish_time: "1796749406", posted_slot: null, read_slot: "479069089", read_at: String(now) }]);
+}
+
+test("the SOL/USD price: one call for both accounts a pass, the newer of two valid reads kept, a missing or refused account writing nothing, and an older or equal publish time never overwriting the row", async () => {
+  await priceScenario(new MemScanRepo());
+});
+
+test("SQL: the SOL/USD price row is the same in PostgreSQL (0009): an older publish time never overwrites a newer row, the checks refuse a bad row, and savePrice writes every column of the table", { skip }, async () => {
+  await withDb(async (db) => {
+    const repo = new PgTestRepo(db);
+    await priceScenario(repo);
+    // the 0009 table has exactly the columns savePrice writes (read_at's default is never used)
+    const cols = (await db.query("SELECT column_name FROM information_schema.columns WHERE table_name = 'scan_quote_prices' ORDER BY ordinal_position")).rows.map((r) => r.column_name);
+    assert.deepEqual(cols, ["quote_mint", "price", "conf", "expo", "publish_time", "posted_slot", "read_slot", "read_at", "account", "feed_id", "cluster", "source"]);
+    // the checks refuse a bad row, even one with a later publish time, and the stored row stays as it was
+    const before = await repo.priceRows();
+    const later: ScanQuotePriceRow = { quoteMint: WSOL_MINT.toBase58(), price: 1n, conf: 0n, expo: -8, publishTime: 1_900_000_000n, postedSlot: 0n, readSlot: 0, readAt: new Date(1_900_000_000 * 1000), account: PYTH_PRIMARY.account, feedId: PYTH_SOL_USD_FEED_ID, cluster: "mainnet-beta" };
+    const bad: [Partial<Record<keyof ScanQuotePriceRow, unknown>>, string][] = [[{ price: 0n }, "price"], [{ price: -1n }, "price"], [{ conf: -1n }, "conf"], [{ postedSlot: -1n }, "posted_slot"], [{ readSlot: -1 }, "read_slot"], [{ cluster: "mainnet" }, "cluster"]];
+    for (const [change, check] of bad) await assert.rejects(repo.savePrice({ ...later, ...change } as ScanQuotePriceRow), new RegExp(`scan_quote_prices_${check}_check`), `${check} is checked`);
+    assert.deepEqual(await repo.priceRows(), before, "a refused row writes nothing");
+    // the widest figures Pyth stores fit NUMERIC(20,0) exactly: an i64 price and a u64 confidence
+    assert.equal(await repo.savePrice({ ...later, price: 2n ** 63n - 1n, conf: 2n ** 64n - 1n }), true);
+    const [widest] = await repo.priceRows();
+    assert.deepEqual([widest.price, widest.conf, widest.publish_time, widest.posted_slot, widest.read_slot], ["9223372036854775807", "18446744073709551615", "1900000000", "0", "0"]);
   });
 });

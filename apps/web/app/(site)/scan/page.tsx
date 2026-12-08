@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
-import { ScanListBody, ScanListDialog, ScanListWaiting } from "@/components/scan/ScanList";
+import { ToHome } from "@/components/scan/HomeList";
 import { CONFIG } from "@/lib/config";
 import { SCAN } from "@/lib/copy/scan";
 import { NETWORK } from "@/lib/network";
@@ -21,13 +21,10 @@ export async function generateMetadata(): Promise<Metadata> {
 
 // The coin scanner's list (docs/SCANNER.md). It exists only while NEXT_PUBLIC_SCANNER_ENABLED is exactly "true":
 // with the switch off this address is the not-found page, and nothing on the site links to it.
-// The one page (the layout above) stays on screen; this route adds the list's dialog on top of it. The address's
-// query (the filter, the page key) is read inside <Suspense>, so the frame never waits for it or for the database.
+// With the switch on the list is home itself (the owner's decision of 2026-12-09): this address sends a visitor to
+// the same page of the list there (lib/scan.ts listPath), so an old link keeps its filter and its page. The query is
+// read inside <Suspense>, so the redirect is streamed (a refresh line in the page) and works without scripts.
 export default function ScanPage({ searchParams }: Props) {
   if (!CONFIG.scanner) notFound();
-  return (
-    <ScanListDialog query={searchParams}>
-      <Suspense fallback={<ScanListWaiting />}><ScanListBody query={searchParams} /></Suspense>
-    </ScanListDialog>
-  );
+  return <Suspense fallback={null}><ToHome query={searchParams} /></Suspense>;
 }

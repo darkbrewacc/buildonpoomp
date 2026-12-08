@@ -3,7 +3,8 @@
 //
 // The same tasks the keeper runs when SCANNER_ENABLED=true, without the
 // keeper: it reads RPC_URL (or SCANNER_RPC_URL when that is set), DATABASE_URL,
-// the SCANNER_* settings and, for the provider lookups alone, IDENTITY_RECHECK_DAYS,
+// the SCANNER_* settings (SCANNER_PRICE_ENABLED among them: the SOL/USD price
+// needs no key) and, for the provider lookups alone, IDENTITY_RECHECK_DAYS,
 // FUNDER_RECHECK_DAYS, VALUE_RECHECK_HOURS and HELIUS_API_KEY, and nothing else. On a public cluster this is
 // the way to run it: a process and an RPC key of its own, so that nothing it
 // reads is taken from what the keeper's cranks need. It loads no keypair and asks for none (KEEPER_KEYPAIR and
@@ -67,11 +68,14 @@ async function main(): Promise<void> {
   }
 
   const scanner = new Scanner({ cfg: cfg.scanner, source: new BlockFollower(connection, { commitment: cfg.scanner.commitment, concurrency: cfg.scanner.blockConcurrency }), repo, log, connection, cluster, identity });
+  // The SOL/USD price: with its switch, and on mainnet-beta only. One read of two accounts a pass, on this node.
+  if (cfg.scanner.price.enabled && !scanner.priceOn) log.warn("SCANNER_PRICE_ENABLED is set, and the SOL/USD price is read on mainnet-beta only: none is read on this cluster", { cluster });
+  else if (scanner.priceOn) log.info("SOL/USD price reads on", { intervalSecs: cfg.scanner.intervals.scanPrice });
   const startedAt = new Date().toISOString();
   // A lookup task's interval counts only where that task runs: with the lookup off it is a setting of nothing, and
-  // it must not stretch the time after which a silent loop is called stalled.
-  const { scanIdentity: identityInterval, scanFunders: fundersInterval, scanValues: valuesInterval, ...otherIntervals } = cfg.scanner.intervals;
-  const longest = Math.max(...Object.values(otherIntervals), scanner.identityOn ? identityInterval : 0, scanner.fundersOn ? fundersInterval : 0, scanner.valuesOn ? valuesInterval : 0, cfg.scanner.budgetSecs) * 1000;
+  // it must not stretch the time after which a silent loop is called stalled. The same holds for the price task.
+  const { scanIdentity: identityInterval, scanFunders: fundersInterval, scanValues: valuesInterval, scanPrice: priceInterval, ...otherIntervals } = cfg.scanner.intervals;
+  const longest = Math.max(...Object.values(otherIntervals), scanner.identityOn ? identityInterval : 0, scanner.fundersOn ? fundersInterval : 0, scanner.valuesOn ? valuesInterval : 0, scanner.priceOn ? priceInterval : 0, cfg.scanner.budgetSecs) * 1000;
   const server = await startHealthServer(cfg.port, () => {
     // liveness only, as the keeper's: the loop is running and not stopping
     const staleMs = Date.now() - scanner.lastLoopAt;

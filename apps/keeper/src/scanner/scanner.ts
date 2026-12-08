@@ -3,7 +3,7 @@
 // whether or not it was launched here, and writes the `scan_*` tables the
 // site reads.
 //
-// Six tasks, each on its own interval, never two at once:
+// Seven tasks, each on its own interval, never two at once:
 //   scan         asks the source for the slots after the cursor and stores
 //                each one in its own database transaction (ingest.ts)
 //   scanHolders  holders snapshots for a few coins that traded (holders.ts)
@@ -19,6 +19,11 @@
 //                values a few holders' holdings at (values.ts). Off unless
 //                SCANNER_VALUES_ENABLED=true, a key is set and the scanner
 //                reads mainnet-beta
+//   scanPrice    reads Pyth's SOL/USD price from its two price feed accounts
+//                in one call through the scanner's own node, and stores the
+//                newest valid read when it is newer than the stored one
+//                (price.ts). Off unless SCANNER_PRICE_ENABLED=true and the
+//                scanner reads mainnet-beta. No key
 //   scanPrune    deletes `scan_trades` rows older than SCANNER_TRADE_DAYS, a
 //                bounded batch per pass; `scan_wallets` is never touched
 //
@@ -41,7 +46,7 @@
 // only identity.ts ever reads). It signs nothing and sends nothing. It runs in a loop of its own, so a failure
 // here, or a long pass, never holds up or stops a keeper task.
 import type { Connection } from "@solana/web3.js";
-import { MAX_SUPPORTED_TRANSACTION_VERSION } from "@bop/sdk";
+import { MAX_SUPPORTED_TRANSACTION_VERSION, PYTH_PRICE_MAX_AGE_SECS } from "@bop/sdk";
 import type { ScannerConfig } from "../config.js";
 import type { TaskReport } from "../health.js";
 import { errorMessage, type Logger } from "../log.js";
@@ -51,11 +56,12 @@ import { scanFunders, type ScanFundersResult } from "./funders.js";
 import { scanHolders, type ScanHoldersResult } from "./holders.js";
 import { newIdentityState, scanIdentity, type IdentityFetch, type IdentityKey, type IdentityPauseReason, type IdentityState, type ScanIdentityResult } from "./identity.js";
 import { addSkips, applySlot, noSkips, parseSlot, planSlot, slotRefs, type SlotSkips, type SlotUndecoded } from "./ingest.js";
+import { scanPrice, type ScanPriceRefusal, type ScanPriceResult } from "./price.js";
 import type { ScanPumpResult, ScanSlot, ScanSource, ScanStop } from "./source.js";
 import { scanValues, type ScanValuesResult } from "./values.js";
 
 /** In the order one pass runs them. */
-export const SCANNER_TASKS = ["scan", "scanHolders", "scanIdentity", "scanFunders", "scanValues", "scanPrune"] as const;
+export const SCANNER_TASKS = ["scan", "scanHolders", "scanIdentity", "scanFunders", "scanValues", "scanPrice", "scanPrune"] as const;
 export type ScannerTask = (typeof SCANNER_TASKS)[number];
 
 /** Coins and pools the scanner remembers between slots. Past this many it forgets them all and asks the database again. */
@@ -80,7 +86,10 @@ export interface ScannerDeps {
   source: ScanSource;
   repo: ScanRepo;
   log: Logger;
-  /** Only the holders snapshots use it, for three read-only calls. No key comes with it. */
+  /**
+   * Read-only calls only: the holders snapshots (up to three per coin) and the SOL/USD price (one call for its two
+   * accounts a pass, only while `priceOn`). No key comes with it.
+   */
   connection: Connection;
   /** The cluster the node really is, from the genesis hash the guard checked (`scanClusterOf`). Written on the cursor row. */
   cluster: ScanCluster;
@@ -115,6 +124,13 @@ export interface ScannerReport {
   /** The funding lookups and the wallet value lookups, said the same way. */
   funders: { on: boolean; paused: IdentityPauseReason | null };
   values: { on: boolean; paused: IdentityPauseReason | null };
+  /**
+   * The SOL/USD price: whether it is read at all (`priceOn`), the publish time of the newest price this scanner read
+   * (ISO; null before the first), passes in a row that ended with no price the site can print (none taken, or the
+   * newest older than 300 seconds), and the fixed word of each account the last pass refused. No address. A pass whose
+   * node read or database write throws is not counted here: it shows as `tasks.scanPrice` failing, like every scanner task.
+   */
+  price: { on: boolean; publishedAt: string | null; missedPasses: number; refused: ScanPriceRefusal[] };
   /** The last slot fully read; null before the first pass. */
   cursorSlot: number | null;
   /** The source's newest slot at the last pass. */
@@ -127,7 +143,8 @@ export interface ScannerReport {
   stalledPasses: number;
   /** The slot the scanner is held at by an event it does not decode (it needs an SDK update); null when there is none. */
   undecodedSlot: number | null;
-  totals: { slots: number; transactions: number; events: number; coins: number; trades: number; holdersSnapshots: number; identityRequests: number; identityLabels: number; fundersRequests: number; fundersStored: number; valuesRequests: number; valuesStored: number; prunedTrades: number } & SlotSkips;
+  /** `priceReads`: price calls in passes that completed (one a pass); `priceSaved`: rows written; `priceRefused`: accounts that gave no price. */
+  totals: { slots: number; transactions: number; events: number; coins: number; trades: number; holdersSnapshots: number; identityRequests: number; identityLabels: number; fundersRequests: number; fundersStored: number; valuesRequests: number; valuesStored: number; priceReads: number; priceSaved: number; priceRefused: number; prunedTrades: number } & SlotSkips;
   tasks: Record<ScannerTask, TaskReport>;
 }
 
@@ -144,6 +161,10 @@ export class Scanner {
   private readonly identityState = newIdentityState();
   private readonly fundersState = newIdentityState();
   private readonly valuesState = newIdentityState();
+  /** The SOL/USD price: the newest publish time read (unix seconds), passes in a row with no price the site can print, and the last pass's refusals. */
+  private pricePublishedAt: number | null = null;
+  private priceMissed = 0;
+  private priceRefused: ScanPriceRefusal[] = [];
   /** True once `scan_cursors` was found to be of this scanner's cluster and nothing else. */
   private clusterClaimed = false;
   private clusterRefusals = 0;
@@ -152,7 +173,7 @@ export class Scanner {
   private lastStop: ScanStop = null;
   private stall: { slot: number; passes: number } | null = null;
   private undecodedSlot: number | null = null;
-  private readonly totals = { slots: 0, transactions: 0, events: 0, coins: 0, trades: 0, holdersSnapshots: 0, identityRequests: 0, identityLabels: 0, fundersRequests: 0, fundersStored: 0, valuesRequests: 0, valuesStored: 0, prunedTrades: 0, ...noSkips() };
+  private readonly totals = { slots: 0, transactions: 0, events: 0, coins: 0, trades: 0, holdersSnapshots: 0, identityRequests: 0, identityLabels: 0, fundersRequests: 0, fundersStored: 0, valuesRequests: 0, valuesStored: 0, priceReads: 0, priceSaved: 0, priceRefused: 0, prunedTrades: 0, ...noSkips() };
   private stopping = false;
   private wake: (() => void) | null = null;
   private loop: Promise<void> | null = null;
@@ -198,6 +219,13 @@ export class Scanner {
   /** The same three conditions for the wallet value lookups, with their own switch. */
   get valuesOn(): boolean {
     return this.deps.cfg.values.enabled && !!this.deps.identity && this.deps.cluster === "mainnet-beta";
+  }
+  /**
+   * True when the SOL/USD price is read at all: switched on, and on mainnet-beta. SOL on another network has no US
+   * dollar price, and Pyth's accounts there promise no fresh one. No key is needed.
+   */
+  get priceOn(): boolean {
+    return this.deps.cfg.price.enabled && this.deps.cluster === "mainnet-beta";
   }
 
   // ---- scan --------------------------------------------------------------------------------------
@@ -410,6 +438,38 @@ export class Scanner {
     return r;
   }
 
+  /**
+   * The SOL/USD price: one read of Pyth's two price feed accounts, and the wrapped SOL row of `scan_quote_prices`
+   * when the newest valid read is newer than it. Null, and no read, unless it is on (`priceOn`). A pass that ends
+   * with no price the site can print is said at once, and as an ALERT every SCAN_STALL_ALERT_AFTER passes in a row:
+   * until a price comes, the site prints market caps in SOL.
+   */
+  async scanPrice(): Promise<ScanPriceResult | null> {
+    const { repo, log, connection, cluster } = this.deps;
+    if (!this.priceOn) return null;
+    await this.ensureCluster();
+    const r = await scanPrice({ connection, repo, cluster, now: this.now });
+    this.totals.priceReads += r.reads;
+    this.totals.priceRefused += r.refused.length;
+    if (r.saved) this.totals.priceSaved += 1;
+    // nowhere to write: nothing was read, so nothing is said either
+    if (r.reads === 0) return r;
+    this.priceRefused = r.refused.map((x) => x.why);
+    if (r.kept && (this.pricePublishedAt === null || r.kept.publishTime > this.pricePublishedAt)) this.pricePublishedAt = r.kept.publishTime;
+    const fields = { account: r.kept?.account ?? null, publishTime: r.kept ? new Date(r.kept.publishTime * 1000).toISOString() : null, saved: r.saved, refused: r.refused };
+    if (r.fresh) {
+      if (this.priceMissed > 0) log.info("the SOL/USD price is back", { ...fields, missedPasses: this.priceMissed });
+      else log.debug(r.saved ? "SOL/USD price stored" : "SOL/USD price read; the stored one is as new", fields);
+      this.priceMissed = 0;
+      return r;
+    }
+    this.priceMissed += 1;
+    const said = { ...fields, missedPasses: this.priceMissed, maxAgeSecs: PYTH_PRICE_MAX_AGE_SECS };
+    if (this.priceMissed % SCAN_STALL_ALERT_AFTER === 0) log.error("ALERT: no SOL/USD price the site can print, pass after pass; it prints market caps in SOL until one comes. Look at Pyth's two price accounts and the scanner's node", said);
+    else log.warn("no SOL/USD price the site can print in this pass: none was taken, or the newest is older than the site prints; the stored one ages out", said);
+    return r;
+  }
+
   /** Deletes one bounded batch of `scan_trades` rows past the retention period. Returns how many went. */
   async scanPrune(): Promise<number> {
     const { cfg, repo, log } = this.deps;
@@ -493,6 +553,7 @@ export class Scanner {
       identity: { on: this.identityOn, paused: pausedWord(this.identityState, this.now()) },
       funders: { on: this.fundersOn, paused: pausedWord(this.fundersState, this.now()) },
       values: { on: this.valuesOn, paused: pausedWord(this.valuesState, this.now()) },
+      price: { on: this.priceOn, publishedAt: this.pricePublishedAt === null ? null : new Date(this.pricePublishedAt * 1000).toISOString(), missedPasses: this.priceMissed, refused: [...this.priceRefused] },
       cursorSlot: this.cursorSlot,
       tipSlot: this.tipSlot,
       behindSlots: this.cursorSlot !== null && this.tipSlot !== null ? Math.max(0, this.tipSlot - this.cursorSlot) : null,

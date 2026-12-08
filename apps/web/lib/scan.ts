@@ -16,9 +16,10 @@
 //    meant, or that two wallets have one owner.
 //  - the scanner may read another network than the one this site launches on (docs/SCANNER.md section 8). What these
 //    views say of the network, and where their links lead, follows the scanner's own record (scanStatus, scanLinks).
-import type { FunderGroup, FunderRow, LabelLinkWallet, WhaleReading } from "@bop/sdk";
+import type { FunderGroup, FunderRow, LabelLinkWallet, SafetyCheck, SafetyCheckId, SafetyEarlyBuy, SafetyFacts, SafetyHolding, SafetyResult, WhaleReading } from "@bop/sdk";
 import { isAddress } from "./base58";
 import { FILTERS, SCAN, SECTIONS, WALLETS_LINE } from "./copy/scan";
+import { AGE, CHECK_NAMES, MCAP, REASONS, RULES, SCORE, type AgeUnit } from "./copy/score";
 import { share } from "./holders";
 import { META, textProblem } from "./metadata-rules";
 import { NOT_AFFILIATED, explorerNameOf, explorerQueryOf, previewLabel, statusSentence, type Network } from "./network";
@@ -279,8 +280,19 @@ export const scanNetworkWords = (network: ScanCluster): string => (network === "
 export function scanStatus(site: Network, scan: ScanNetwork | null, view: "list" | "coin"): string {
   if (scan === null || (scan === site && previewLabel(site) !== null)) return statusSentence(site);
   const reads = scan === "unrecorded" ? SCAN.networkUnrecorded : view === "list" ? SCAN.readsList(scanNetworkWords(scan)) : SCAN.readsCoin(scanNetworkWords(scan));
+  return [reads, scanStatusTail(site)].join(" ");
+}
+/** The part of a list's status line after what the scanner read: this site's own network and the not-affiliated line.
+ *  On a phone home folds it away, since the shell's status line under the panel says both (scanStatus's caller). */
+export function scanStatusTail(site: Network): string {
   const preview = previewLabel(site);
-  return [reads, preview ? SCAN.launchingStill(preview) : null, NOT_AFFILIATED].filter(Boolean).join(" ");
+  return [preview ? SCAN.launchingStill(preview) : null, NOT_AFFILIATED].filter(Boolean).join(" ");
+}
+/** scanStatus split in two where a list's status line may fold: [what the scanner read, the rest]; null when it is one sentence. */
+export function scanStatusParts(site: Network, scan: ScanNetwork | null): [string, string] | null {
+  if (scan === null || (scan === site && previewLabel(site) !== null)) return null;
+  const reads = scan === "unrecorded" ? SCAN.networkUnrecorded : SCAN.readsList(scanNetworkWords(scan));
+  return [reads, scanStatusTail(site)];
 }
 
 /**
@@ -341,12 +353,17 @@ export function parsePage(query: Query): ScanPage {
 }
 export { SCAN_PATH };
 export const scanCoinPath = (mint: string) => `${SCAN_PATH}/${mint}`;
+/**
+ * The address of a page of the list. By the owner's decision of 2026-12-09 the list is home's own panel, so its pages
+ * are addresses of home ("/", "/?show=curve", "/?after=..."), and the scanner's old list address sends its keys here.
+ */
+export const HOME_LIST_PATH = "/";
 export function listPath(page: ScanPage): string {
   const q = new URLSearchParams();
   if (page.filter !== "all") q.set("show", page.filter);
   if (page.dir !== "first") q.set(page.dir, cursorText(page.cursor));
   const text = q.toString();
-  return text ? `${SCAN_PATH}?${text}` : SCAN_PATH;
+  return text ? `${HOME_LIST_PATH}?${text}` : HOME_LIST_PATH;
 }
 /**
  * One page out of the rows a keyset query returned. The query asks for one row more than a page holds, in the
@@ -374,8 +391,11 @@ export type ScanListCoin = {
   holders: number | null;
   /** The slot of that snapshot. The figure is printed only with it. */
   holdersSlot: string | null;
-  /** Wallets with at least one buy since creation. */
-  buyers: number;
+  /**
+   * Wallets with at least one buy since creation. Null: not counted. The list read of 2026-12-09 reads 80 coins at a
+   * time for home and no longer counts each one's buyers (a count over every wallet of 80 coins), so it is null there.
+   */
+  buyers: number | null;
 };
 /** `network`: the scanner's own, out of its cursor rows. Null when the records were not read (off, down). */
 export type ScanList = { state: "ok" | "off" | "down"; rows: ScanListCoin[]; newer: ScanCursor | null; older: ScanCursor | null; readAt: ReadAt | null; network: ScanNetwork | null };
@@ -392,7 +412,7 @@ export function listRowView(coin: ScanListCoin): ListRowView {
     mint: coin.mint, href: scanCoinPath(coin.mint), label: coinLabel(coin), symbol: coin.symbol,
     created: created ?? SCAN.notMeasured, createdIso: created ? new Date(coin.createdAt).toISOString() : null,
     holders: held ? group(coin.holders as number) : SCAN.notMeasured, holdersAt: held ? SCAN.holdersAt(snapshot as string) : null,
-    buyers: Number.isSafeInteger(coin.buyers) && coin.buyers >= 0 ? group(coin.buyers) : SCAN.notMeasured,
+    buyers: coin.buyers !== null && Number.isSafeInteger(coin.buyers) && coin.buyers >= 0 ? group(coin.buyers) : SCAN.notMeasured,
     state: stateWord(coin),
   };
 }
@@ -495,6 +515,16 @@ export type ScanCoinFacts = {
   /** Wallets on file with each funder named in `funders`, over every coin. */
   funderCounts?: { funder: string; wallets: number }[];
   values?: ScanValue[];
+  /**
+   * By the owner's decision of 2026-12-09 (the list on home and its tiles, below), each absent when it was not read.
+   * `picture`: the path of the coin's picture when its uri names one (scanPicturePath), else null. `mc`: its market
+   * cap as the list prints it, and `priceAt` the time of the SOL price a figure in US dollars is at. `score`: its
+   * safety score, or why there is none (scoreRead).
+   */
+  picture?: string | null;
+  mc?: McView;
+  priceAt?: string | null;
+  score?: ScoreRead;
   readAt: ReadAt | null;
   /** The network the scanner's records were read from. Null: no source has stored a cursor at all. */
   network: ScanNetwork | null;
@@ -1097,3 +1127,399 @@ export function linksSection(f: ScanCoinFacts, x: Signals): LinksSection {
 
 /** "Not measured here": what this view cannot say, each with its one plain reason. */
 export const notMeasuredHere = (): { what: string; why: string }[] => SCAN.notMeasuredList.map((item) => ({ ...item }));
+
+// ---- the list on home: tiles, the paging window, market cap, age and the safety score ---------------------------------
+// By the owner's decision of 2026-12-09 the list is home's own panel (spec S1): each coin a small tile with its picture,
+// its market cap, its age and its safety score. What follows is plain functions too, safe in a browser: no database,
+// no chain and no SDK value. The score's own function and table are handed in (`Scoring`, lib/scan-score.ts), as the
+// signals are (`Signals`, lib/scan-signals.ts).
+
+/**
+ * Coins one read of the list on home takes at most (spec S1.3). The browser shows as many whole rows of them as fit
+ * and hides the rest, and the pager's keys come from the coins shown (visibleWindow, homeLinks). Without scripts
+ * every coin of the read shows and the panel scrolls inside its card.
+ */
+export const HOME_BATCH = 80;
+
+// ---- a coin's age ---------------------------------------------------------------------------------------------------
+export type AgeParts = { count: number; unit: AgeUnit };
+/**
+ * How long ago a coin was created, as of `nowMs`: whole seconds under a minute, whole minutes under an hour, whole
+ * hours under a day, else whole days, always rounded down. A creation time ahead of `nowMs` (two clocks that differ)
+ * is 0 seconds. Null when either time does not read.
+ */
+export function ageParts(createdIso: unknown, nowMs: number): AgeParts | null {
+  const at = typeof createdIso === "string" ? Date.parse(createdIso) : Number.NaN;
+  if (!Number.isFinite(at) || !Number.isFinite(nowMs)) return null;
+  const seconds = Math.max(0, Math.floor((nowMs - at) / 1000));
+  if (seconds < 60) return { count: seconds, unit: "s" };
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return { count: minutes, unit: "m" };
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return { count: hours, unit: "h" };
+  return { count: Math.floor(hours / 24), unit: "d" };
+}
+/** "12s", "5m", "3h", "2d". Null when the time does not read. */
+export const ageShort = (createdIso: unknown, nowMs: number): string | null => {
+  const p = ageParts(createdIso, nowMs);
+  return p ? AGE.short(group(p.count), p.unit) : null;
+};
+/** "created 5 minutes ago", for a screen reader beside the short form. */
+export const ageSpoken = (createdIso: unknown, nowMs: number): string | null => {
+  const p = ageParts(createdIso, nowMs);
+  return p ? AGE.spoken(p.count, p.unit) : null;
+};
+
+// ---- the market cap -------------------------------------------------------------------------------------------------
+/** Wrapped SOL, the quote of nearly every pump.fun coin. pump.fun's rows may also name the zero key for SOL. */
+export const QUOTE_WSOL = "So11111111111111111111111111111111111111112";
+const QUOTE_ZERO_KEY = "11111111111111111111111111111111";
+/** USDC: a coin quoted in it prints its market cap in USDC, never turned into another currency. */
+export const QUOTE_USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+const QUOTE_DECIMALS: Record<string, number> = { [QUOTE_WSOL]: 9, [QUOTE_USDC]: 6 };
+const TEN = BigInt(10);
+const TWO = BigInt(2);
+const amountText = (text: unknown): bigint | null => (typeof text === "string" && /^\d{1,40}$/.test(text) ? BigInt(text) : null);
+/** Each step: the power of a thousand, the decimals shown, and the figure it serves up to (not included). */
+const FIGURE_STEPS: readonly (readonly [tier: number, decimals: number, below: number])[] = [
+  [0, 2, 10], [0, 1, 100], [0, 0, 1000], [1, 1, 100], [1, 0, 1000], [2, 2, 10], [2, 1, 100], [2, 0, 1000], [3, 2, 10], [3, 1, 100], [3, 0, 1000],
+];
+const TIER_MARK = ["", "K", "M", "B"] as const;
+/**
+ * A figure in a few characters (spec S2.3): "9.87", "31.2", "980", "12.4K", "123K", "1.23M", "12.3M", "123M", "1.23B".
+ * `units` are base units of a quote with `decimals` decimals. Rounded half up, and a figure that rounds up to the next
+ * step is printed there ("999.96" is "1.0K"). Null when it is not an amount, or reaches a thousand billion: no figure
+ * that large is shown, rather than one in a unit the copy deck does not print.
+ */
+export function compactFigure(units: bigint, decimals: number): string | null {
+  if (typeof units !== "bigint" || units < ZERO || !Number.isSafeInteger(decimals) || decimals < 0 || decimals > 40) return null;
+  for (const [tier, shown, below] of FIGURE_STEPS) {
+    const den = TEN ** BigInt(decimals + tier * 3);
+    const scale = TEN ** BigInt(shown);
+    const q = (units * scale * TWO + den) / (den * TWO);
+    if (q >= BigInt(below) * scale) continue;
+    const whole = String(q / scale);
+    return shown === 0 ? `${whole}${TIER_MARK[tier]}` : `${whole}.${String(q % scale).padStart(shown, "0")}${TIER_MARK[tier]}`;
+  }
+  return null;
+}
+/**
+ * How old Pyth's SOL price may be, from its publish time to the read, for a market cap to be printed in US dollars
+ * (the SDK's PYTH_PRICE_MAX_AGE_SECS; test/scan-score.test.ts holds the two together). Older: the figure is in SOL.
+ */
+export const PRICE_MAX_AGE_SECS = 300;
+/** Pyth's SOL price as the scanner stored it (scan_quote_prices): an integer and its power of ten. */
+export type UsdRate = { price: string; expo: number };
+/**
+ * A market cap in lamports, in millionths of a US dollar at `rate`, exact and rounded down:
+ * cap * price * 10^6 / 10^(9 - expo). Null when the rate does not read.
+ */
+export function usdMicro(lamports: bigint, rate: UsdRate): bigint | null {
+  const price = amountText(rate.price);
+  if (price === null || price === ZERO || !Number.isSafeInteger(rate.expo) || rate.expo < -30 || rate.expo > 30) return null;
+  const shift = rate.expo - 3;
+  return shift >= 0 ? lamports * price * TEN ** BigInt(shift) : (lamports * price) / TEN ** BigInt(-shift);
+}
+/** The market cap as a tile prints it. `kind` "none": not measured, and `text` says so. */
+export type McView = { kind: "usd" | "sol" | "usdc" | "none"; text: string };
+const MC_NONE: McView = { kind: "none", text: MCAP.notMeasured };
+/**
+ * A coin's market cap (spec S2.3) from `cap`, base units of its quote mint as lib/scan-read.ts reads them (null: none
+ * stored). A SOL coin prints in US dollars when `usd` is given (lib/scan-read.ts gives it only when the scanner reads
+ * mainnet and Pyth's price was published at most 300 seconds before the read), else in SOL. USDC prints in USDC.
+ * Any other quote, or a figure that does not read, is not measured.
+ */
+export function mcOf(cap: unknown, quoteMint: string, usd: UsdRate | null): McView {
+  const units = amountText(cap);
+  const quote = quoteMint === QUOTE_ZERO_KEY ? QUOTE_WSOL : quoteMint;
+  const decimals = QUOTE_DECIMALS[quote];
+  if (units === null || decimals === undefined) return MC_NONE;
+  if (quote === QUOTE_WSOL && usd) {
+    const micro = usdMicro(units, usd);
+    const figure = micro === null ? null : compactFigure(micro, 6);
+    return figure ? { kind: "usd", text: MCAP.usd(figure) } : MC_NONE;
+  }
+  const figure = compactFigure(units, decimals);
+  if (!figure) return MC_NONE;
+  return quote === QUOTE_WSOL ? { kind: "sol", text: MCAP.sol(figure) } : { kind: "usdc", text: MCAP.usdc(figure) };
+}
+/** "14:02": the UTC time of a stored price, for MCAP.ruleUsd. Null when it does not read. */
+export function clockText(iso: unknown): string | null {
+  const d = new Date(typeof iso === "string" ? iso : Number.NaN);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(11, 16);
+}
+/** The line under the list that says what the figures are. */
+export const mcRuleLine = (priceAt: string | null): string => (priceAt ? MCAP.ruleUsd(priceAt) : MCAP.ruleSol);
+
+// ---- the safety score -----------------------------------------------------------------------------------------------
+/**
+ * The SDK's score (packages/sdk/src/safety.ts) and what it is read with, handed in as `Signals` is: lib/scan-score.ts
+ * for the server, and the same package loaded with import() in the tests. `launchedHere`: whether a coin's creator
+ * is this platform's vault inbox for it (its balance is then the locked dev buy, which no check counts).
+ */
+export type Scoring = {
+  safetyScore: (facts: SafetyFacts) => SafetyResult;
+  checks: (typeof import("@bop/sdk"))["SAFETY_CHECKS"];
+  earlySlots: number;
+  mayhemAgent: string;
+  launchedHere: (creator: string, mint: string) => boolean;
+};
+/**
+ * One coin's facts for its score, as lib/scan-read.ts reads them in one statement for a whole read (FACTS_SQL, spec
+ * S3.4). Amounts are decimal text. `otherTop`: the snapshot's largest holders, [wallet, amount] each, of which the SDK
+ * counts the largest that are not creator, program or early wallets. `earlyBuys`: the
+ * first buys in the coin's first slots, creator wallets left out, each [wallet, offset, signature, place in the block,
+ * fee payer, coins, coins held at the snapshot]. `bad`: entries of the snapshot's lists that did not read.
+ */
+export type ScanScoreFacts = {
+  mint: string; creator: string; sender: string | null; createdSignature: string; createdTxIndex: number | null;
+  snapshot: boolean; earlyNull: boolean; earlyCapped: boolean; bad: number; snapshotSlot: string | null; supply: string | null;
+  creatorHeld: string; senderHeld: string; earlyOthersHeld: string; otherTop: unknown; earlyBuys: unknown; otherCoins: number | null;
+};
+/**
+ * A coin's score, or why it has none (spec S3.3). "snapshot": no holders snapshot was taken after the coin's first
+ * slots were read. "partial": a fact the score is built from was not stored (a row from before migration 0008, an
+ * early list that was cut, a list that does not read), and a score is never built from part of its facts.
+ */
+export type ScoreRead = { state: "scored"; result: SafetyResult } | { state: "unscored"; why: "snapshot" | "partial" };
+
+const isWallet = (v: unknown): v is string => typeof v === "string" && isAddress(v);
+const isCount = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+const isAmount = (v: unknown): v is string => typeof v === "string" && /^\d{1,40}$/.test(v);
+function holdingsOf(list: unknown): SafetyHolding[] | null {
+  if (!Array.isArray(list)) return null;
+  const out: SafetyHolding[] = [];
+  for (const e of list as unknown[]) {
+    if (!Array.isArray(e) || e.length !== 2 || !isWallet(e[0]) || !isAmount(e[1])) return null;
+    out.push({ wallet: e[0], amount: e[1] });
+  }
+  return out;
+}
+function earlyBuysOf(list: unknown): SafetyEarlyBuy[] | null {
+  if (!Array.isArray(list)) return null;
+  const out: SafetyEarlyBuy[] = [];
+  for (const e of list as unknown[]) {
+    if (!Array.isArray(e) || e.length !== 7) return null;
+    const [wallet, offset, signature, txIndex, feePayer, amount, held] = e as unknown[];
+    if (!isWallet(wallet) || !isCount(offset) || !(signature === null || typeof signature === "string") || !(txIndex === null || isCount(txIndex))
+      || !(feePayer === null || typeof feePayer === "string") || !(amount === null || isAmount(amount)) || !isAmount(held)) return null;
+    out.push({ wallet, offset, signature, txIndex, feePayer, firstBuyAmount: amount, held });
+  }
+  return out;
+}
+/**
+ * The SDK's facts out of one row of FACTS_SQL, or why there are none. A coin is scored only when it has a holders
+ * snapshot whose early list was looked for and not cut, its creation's place in its block is stored (migration 0008),
+ * the snapshot's supply is above 0 and every list reads.
+ */
+export function safetyFactsOf(f: ScanScoreFacts, launchedHere: boolean): SafetyFacts | "snapshot" | "partial" {
+  if (!f.snapshot || f.earlyNull) return "snapshot";
+  if (f.earlyCapped || f.bad !== 0 || f.createdTxIndex === null || !isCount(f.createdTxIndex) || !isCount(f.otherCoins)) return "partial";
+  const supply = amountText(f.supply);
+  const otherTop = holdingsOf(f.otherTop);
+  const earlyBuys = earlyBuysOf(f.earlyBuys);
+  if (supply === null || supply === ZERO || !isAmount(f.snapshotSlot) || !otherTop || !earlyBuys) return "partial";
+  if (!isAmount(f.creatorHeld) || !isAmount(f.senderHeld) || !isAmount(f.earlyOthersHeld)) return "partial";
+  return {
+    supply: f.supply as string, snapshotSlot: f.snapshotSlot, creator: f.creator, sender: f.sender, creatorIsProgram: launchedHere,
+    creatorHeld: f.creatorHeld, senderHeld: f.senderHeld, earlyOthersHeld: f.earlyOthersHeld, otherTop, earlyBuys,
+    createdSignature: f.createdSignature, createdTxIndex: f.createdTxIndex, otherCoins: f.otherCoins,
+  };
+}
+/** A coin's score from its facts row. No row, or facts the SDK refuses (it throws on any it cannot score), is no score. */
+export function scoreRead(f: ScanScoreFacts | null | undefined, scoring: Scoring): ScoreRead {
+  if (!f) return { state: "unscored", why: "snapshot" };
+  const facts = safetyFactsOf(f, scoring.launchedHere(f.creator, f.mint));
+  if (typeof facts === "string") return { state: "unscored", why: facts };
+  try {
+    return { state: "scored", result: scoring.safetyScore(facts) };
+  } catch {
+    return { state: "unscored", why: "partial" };
+  }
+}
+/** The parameters of FACTS_SQL for a list of mints, from the SDK's own constants (lib/scan-read.ts). */
+export const factsParams = (mints: readonly string[], scoring: Scoring): unknown[] =>
+  [[...mints], scoring.mayhemAgent, scoring.checks.otherCoins.countedUpTo, scoring.earlySlots];
+
+/** A share of supply in basis points, to one decimal and cut, never rounded up: "12.4%" (as lib/holders.ts prints shares). */
+const bpsShare = (bps: number) => `${(Math.floor(bps / 10) / 10).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`;
+/** A rule's threshold in basis points: "5%", "12.5%". */
+const bpsStep = (bps: number) => `${(bps / 100).toLocaleString("en-US", { maximumFractionDigits: 2 })}%`;
+/** Why a check took points, from the figure it took them for (spec S3.5). */
+export function reasonOf(check: SafetyCheck): string {
+  switch (check.id) {
+    case "creatorHolds": return REASONS.creatorHolds(bpsShare(check.figure.shareBps));
+    case "earlyHold": return REASONS.earlyHold(bpsShare(check.figure.shareBps));
+    case "otherHolders": return check.figure.by === "largest" ? REASONS.otherLargest(bpsShare(check.figure.largestBps)) : REASONS.otherHolders(check.figure.wallets, bpsShare(check.figure.shareBps));
+    case "creatorTx": return check.figure.inCreation >= check.figure.creatorPaid ? REASONS.inCreation(check.figure.inCreation) : REASONS.creatorPaid(check.figure.creatorPaid);
+    case "rightBehind": return REASONS.rightBehind(check.figure.wallets);
+    case "sharedTx": return check.figure.groups === 1 ? REASONS.sharedOne(check.figure.wallets) : REASONS.sharedMany(check.figure.wallets);
+    case "onePayer": return REASONS.onePayer(check.figure.wallets);
+    case "otherCoins": return check.figure.capped ? REASONS.otherCoinsOver(group(check.figure.coins - 1)) : REASONS.otherCoins(check.figure.coins);
+  }
+}
+/** Each check's rule line, built from the SDK's table, so the words cannot drift from the numbers the score uses. */
+export function ruleLines(checks: Scoring["checks"], earlySlots: number): Record<SafetyCheckId, string> {
+  const over = (steps: readonly { bps: number; points: number }[]) => steps.map((s) => RULES.over(bpsStep(s.bps), group(s.points))).join("; ");
+  const atLeast = (steps: readonly { bps: number; points: number }[]) => steps.map((s) => RULES.atLeast(bpsStep(s.bps), group(s.points))).join("; ");
+  const { creatorHolds, earlyHold, otherHolders, creatorTx, rightBehind, sharedTx, onePayer, otherCoins } = checks;
+  return {
+    creatorHolds: RULES.creatorHolds(over(creatorHolds.heldOver)),
+    earlyHold: RULES.earlyHold(group(earlySlots), over(earlyHold.heldOver)),
+    otherHolders: RULES.otherHolders(group(otherHolders.wallets), over(otherHolders.sumOver), over(otherHolders.largestOver)),
+    creatorTx: RULES.creatorTx(group(creatorTx.anyWallet), atLeast(creatorTx.boughtFrom), bpsStep(creatorTx.stillHeldFromBps)),
+    rightBehind: RULES.rightBehind(group(rightBehind.places), group(rightBehind.anyWallet), atLeast(rightBehind.boughtFrom), bpsStep(rightBehind.stillHeldFromBps)),
+    sharedTx: RULES.sharedTx(group(sharedTx.minWallets), group(sharedTx.anyWallet), atLeast(sharedTx.boughtFrom), bpsStep(sharedTx.stillHeldFromBps)),
+    onePayer: RULES.onePayer(group(onePayer.minWallets), group(onePayer.anyGroup), atLeast(onePayer.boughtFrom)),
+    otherCoins: RULES.otherCoins(otherCoins.countFrom.map((s) => RULES.countFrom(group(s.count), group(s.points))).join("; "), group(otherCoins.countedUpTo - 1)),
+  };
+}
+
+/** A tile's score: the number, whether it is low, and for a low one its top reason and how many other checks took points. */
+export type TileScore = { kind: "scored"; value: number; low: boolean; reason: string | null; more: number } | { kind: "unscored" };
+export function tileScore(score: ScoreRead): TileScore {
+  if (score.state !== "scored") return { kind: "unscored" };
+  const { score: value, low, checks, top } = score.result;
+  if (!low || !top) return { kind: "scored", value, low, reason: null, more: 0 };
+  return { kind: "scored", value, low, reason: reasonOf(top), more: checks.filter((c) => c.points > 0).length - 1 };
+}
+
+/** One check in the coin's view: its name, its rule, its points, and why it took them (null: it took none). */
+export type ScoreCheckLine = { id: SafetyCheckId; name: string; rule: string; points: number; pointsText: string; reason: string | null };
+export type CoinScoreView = { title: string; disclaimer: string } & (
+  | { state: "unscored"; line: string }
+  | { state: "scored"; value: number; low: boolean; badge: string; rule: string; checks: ScoreCheckLine[]; none: string | null }
+);
+/** The coin view's score section: every check in the SDK's order, 0 points included, each with its rule. */
+export function coinScoreView(score: ScoreRead | undefined, scoring: Pick<Scoring, "checks" | "earlySlots">): CoinScoreView {
+  const head = { title: SCORE.title, disclaimer: SCORE.disclaimer };
+  if (!score || score.state !== "scored") return { ...head, state: "unscored", line: score?.state === "unscored" && score.why === "partial" ? SCORE.unscoredPartial : SCORE.unscored };
+  const { score: value, low, checks, snapshotSlot } = score.result;
+  const rules = ruleLines(scoring.checks, scoring.earlySlots);
+  return {
+    ...head, state: "scored", value, low, badge: low ? SCORE.badgeLow(String(value)) : SCORE.badge(String(value)),
+    rule: SCORE.rule(slotText(snapshotSlot) ?? snapshotSlot),
+    checks: checks.map((c) => ({ id: c.id, name: CHECK_NAMES[c.id], rule: rules[c.id], points: c.points, pointsText: SCORE.points(c.points), reason: c.points > 0 ? reasonOf(c) : null })),
+    none: checks.every((c) => c.points === 0) ? SCORE.none : null,
+  };
+}
+
+// ---- one tile -------------------------------------------------------------------------------------------------------
+/** The tones a coin with no picture is drawn on, as the platform's own coin board has them (components/coin-showcase/CoinPicture.tsx). */
+export const TONES = ["green", "butter", "peach", "blush", "mint"] as const;
+export type Tone = (typeof TONES)[number];
+/** The same coin always gets the same tone: the board's own rule (CoinPicture.tsx, toneOf). */
+export function toneOf(mint: string): Tone {
+  let sum = 0;
+  for (let i = 0; i < mint.length; i++) sum = (sum + mint.charCodeAt(i) * (i + 1)) % 9973;
+  return TONES[sum % TONES.length];
+}
+/** The path of a coin's picture: the site's own route, which fetches it from one gateway and serves a small copy (spec S2.4). */
+export const scanPicturePath = (mint: string) => `/api/scan/image/${mint}`;
+/** One coin of the list on home, as lib/scan-read.ts reads it. `picture`: its uri names a picture the route can fetch. `cap`: base units of its quote. */
+export type HomeCoin = { mint: string; name: string | null; symbol: string | null; createdSlot: string; createdAt: string; picture: boolean; quoteMint: string; cap: string | null };
+/** What one read of the list shares among its tiles: the database's time of the read, and the SOL price when US dollars apply. */
+export type HomeContext = { nowMs: number; usd: UsdRate | null };
+/**
+ * One coin's tile (spec S1.2, S2.5). `key`: its paging key as text. `name`: what the site calls it (coinLabel).
+ * `letters` and `tone`: the badge under its picture, which also stands alone when there is no picture. `age` is the
+ * server's text at the read's time; the browser keeps it current from `createdAt`.
+ */
+export type HomeTile = {
+  key: string; mint: string; createdSlot: string; href: string; name: string; ticker: string | null; letters: string; tone: Tone;
+  picture: string | null; shortMint: string; createdAt: string; createdStamp: string | null; age: string | null; ageSpoken: string | null;
+  mc: McView; score: TileScore;
+};
+export function homeTile(coin: HomeCoin, ctx: HomeContext, score: ScoreRead): HomeTile {
+  return {
+    key: cursorText({ slot: coin.createdSlot, mint: coin.mint }), mint: coin.mint, createdSlot: coin.createdSlot, href: scanCoinPath(coin.mint),
+    name: coinLabel(coin), ticker: coin.symbol, letters: Array.from(coin.symbol ?? coin.mint).slice(0, 2).join(""), tone: toneOf(coin.mint),
+    picture: coin.picture ? scanPicturePath(coin.mint) : null, shortMint: shortKey(coin.mint),
+    createdAt: coin.createdAt, createdStamp: stampText(coin.createdAt), age: ageShort(coin.createdAt, ctx.nowMs), ageSpoken: ageSpoken(coin.createdAt, ctx.nowMs),
+    mc: mcOf(coin.cap, coin.quoteMint, ctx.usd), score: tileScore(score),
+  };
+}
+
+// ---- the list and its pages -----------------------------------------------------------------------------------------
+/**
+ * One read of the list on home. `tiles`: up to HOME_BATCH coins, newest first. `newerExists` and `olderExists`: coins
+ * past either end of the read. `priceAt`: the UTC time ("14:02") of the SOL price the US dollar figures are at, null
+ * when the figures are in SOL. `listedAt`: the database's time of the read, which the ages were counted to.
+ */
+export type HomeList = {
+  state: "ok" | "off" | "down"; tiles: HomeTile[]; page: ScanPage; newerExists: boolean; olderExists: boolean;
+  readAt: ReadAt | null; network: ScanNetwork | null; priceAt: string | null; listedAt: string | null;
+};
+/**
+ * What lib/scan-read.ts gives for one page: the list on home, and the six rows the scanner's list dialog showed
+ * (`rows`, `newer`, `older`), out of the same snapshot. The dialog goes when the list on home replaces it; then these
+ * three go too.
+ */
+export type ScanListRead = HomeList & { rows: ScanListCoin[]; newer: ScanCursor | null; older: ScanCursor | null };
+
+/** A tile's paging key. */
+export const rowKey = (tile: { createdSlot: string; mint: string }): ScanCursor => ({ slot: tile.createdSlot, mint: tile.mint });
+/** The tiles shown out of a read: from `start` up to (not including) `end`. */
+export type TileWindow = { start: number; end: number };
+/**
+ * Which tiles of a read show when `fit` fit (spec S1.3): the first ones, or on a page turned towards newer coins the
+ * last ones, next to the coins the visitor came from. At least one shows whenever there is one; `fit` that does not
+ * read (no measure yet, no scripts) shows them all.
+ */
+export function visibleWindow(dir: ScanPage["dir"], batchLength: number, fit: number): TileWindow {
+  const n = Number.isSafeInteger(batchLength) && batchLength > 0 ? batchLength : 0;
+  const k = Number.isFinite(fit) ? Math.min(n, Math.max(n > 0 ? 1 : 0, Math.floor(fit))) : n;
+  return dir === "before" ? { start: n - k, end: n } : { start: 0, end: k };
+}
+export type HomeLink = { href: string; off: boolean };
+/**
+ * The pager's three links from the tiles shown: newer coins (before the first shown), older coins (after the last
+ * shown), and back to the newest. A link with nowhere to go is `off` and points at the page itself.
+ */
+export function homeLinks(list: HomeList, win: TileWindow): { newer: HomeLink; older: HomeLink; newest: HomeLink } {
+  const { page, tiles } = list;
+  const here = listPath(page);
+  const shown = list.state === "ok" && win.end > win.start && win.end <= tiles.length;
+  const newer = shown && (win.start > 0 || list.newerExists);
+  const older = shown && (win.end < tiles.length || list.olderExists);
+  const atNewest = page.dir === "first" || ((page.dir === "before" || page.dir === "from") && !list.newerExists && win.start === 0);
+  return {
+    newer: newer ? { href: listPath({ filter: page.filter, dir: "before", cursor: rowKey(tiles[win.start]) }), off: false } : { href: here, off: true },
+    older: older ? { href: listPath({ filter: page.filter, dir: "after", cursor: rowKey(tiles[win.end - 1]) }), off: false } : { href: here, off: true },
+    newest: atNewest ? { href: here, off: true } : { href: listPath({ filter: page.filter, dir: "first" }), off: false },
+  };
+}
+/**
+ * The page an open list on home is pinned to (as pinOf for the dialog): a page that starts at the newest coin is
+ * pinned to its first tile shown, so a refresh never moves the tiles under the visitor's pointer. Null: none needed.
+ */
+export function homePin(list: HomeList, win: TileWindow): ScanPage | null {
+  if (list.state !== "ok" || win.end <= win.start || win.end > list.tiles.length || win.start > 0 || list.newerExists) return null;
+  if (list.page.dir !== "first" && list.page.dir !== "before") return null;
+  return { filter: list.page.filter, dir: "from", cursor: rowKey(list.tiles[0]) };
+}
+/**
+ * A page turned towards the newest coins that holds fewer than `fit` tiles and nothing newer: shown as its pinned page
+ * from its first tile at once, so the list fills (as shortTop for the dialog). Null: the page is full, or not at the newest end.
+ */
+export function homeShortTop(list: HomeList, fit: number): ScanPage | null {
+  if (list.page.dir !== "before" || list.state !== "ok" || list.tiles.length === 0 || list.newerExists || !(list.tiles.length < fit)) return null;
+  return { filter: list.page.filter, dir: "from", cursor: rowKey(list.tiles[0]) };
+}
+/** The one line the list on home says instead of tiles, or null when it has tiles (as listMessage). */
+export function homeMessage(list: HomeList): string | null {
+  if (list.state === "off") return SCAN.off;
+  if (list.state === "down") return SCAN.down;
+  if (list.tiles.length > 0) return null;
+  if (list.page.dir !== "first") return SCAN.pastEnd;
+  return list.page.filter === "all" ? SCAN.empty : SCAN.emptyFilter;
+}
+/** A key past either end of the list (a hand-made address): the view shows the newest page instead (as pastEnd). */
+export const homePastEnd = (list: HomeList): boolean => list.state === "ok" && list.tiles.length === 0 && list.page.dir !== "first";
+/** What a page turn says to a screen reader: the creation times of the first and last tile shown. Null with none shown. */
+export function homePageStatus(list: HomeList, win: TileWindow): string | null {
+  if (list.state !== "ok" || win.end <= win.start || win.end > list.tiles.length) return null;
+  const newest = stampText(list.tiles[win.start].createdAt);
+  const oldest = stampText(list.tiles[win.end - 1].createdAt);
+  return newest && oldest ? SCAN.pageStatus(newest, oldest) : null;
+}

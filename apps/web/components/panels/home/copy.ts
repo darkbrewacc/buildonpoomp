@@ -11,6 +11,18 @@ export const ACTION = "launch a coin";
 /** The phone toggle between the two sub-views of home. */
 export const VIEWS = { pitch: "wat is this", coins: "the coins" } as const;
 
+// With the coin scanner switched on (NEXT_PUBLIC_SCANNER_ENABLED, by the owner's decision of 2026-12-09), home is a
+// slim strip over the scanner's list, and the pitch above moves, unchanged, into the how panel.
+
+/** Poomp's one line in home's strip, beside the title and the launch button. His voice: lowercase, misspelled. */
+export const STRIP_LINE = "hi. am poomp. i red pump.fun's manual and bilt this on top.";
+
+/** The how panel's two views: the story of the fees, and the pitch that home had. */
+export const HOW_VIEWS = { story: "the story", pitch: "wat is this" } as const;
+
+/** The phone toggle inside the how panel's pitch view (the pitch and the platform's own coins). */
+export const PITCH_VIEWS = { pitch: "the pitch", coins: "the coins" } as const;
+
 /** Poomp's handwritten line above the badges. */
 export const POKE = "poke these";
 

@@ -111,7 +111,7 @@
    button fills its cell and is the hit area; the art is only a picture in it (tilted, nudged, never part of the hit
    area). Cells are 44px or more each way and never touch. The coin never draws under 44px on a short or zoomed
    screen (those scroll the panel anyway, so a smaller coin saves nothing). */
-.badges { --loop: calc(var(--t-draw) * 3); --coin: clamp(var(--target), 8vh, 4rem); display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: var(--space-2) var(--space-1); margin: 0; }
+.badges { --loop: calc(var(--t-draw) * 3); --coin: clamp(var(--target), var(--coin-vh, 8vh), 4rem); display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: var(--space-2) var(--space-1); margin: 0; }
 .badgeItem { display: grid; grid-column: auto / span 2; min-width: 0; }
 .badgeItem:nth-child(8n + 5) { grid-column: 2 / span 2; }
 .badge { position: relative; display: grid; justify-items: center; align-content: start; gap: var(--space-1); min-width: 0; min-height: var(--target); padding: 0; border-radius: var(--radius-tile); color: var(--ink); -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
@@ -524,4 +524,25 @@
    52 to 55rem tall screen 30vh left no room under him (home ran over by 4px at 1784x850): there he is 28.5vh. */
 @media (min-width: 64rem) and (min-height: 52rem) and (max-height: 54.999rem) {
   @container (38rem <= width <= 39.5rem) { .act { --poomp-w: clamp(5.5rem, 28.5vh, 17rem); } }
+}
+
+/* ---- Home with the coin scanner's list (the owner's decision of 2026-12-09): a slim strip over the list. ---- */
+/* The card's padding is smaller here, so the list keeps its rows. Phone: the title across, then poomp's line beside
+   the button. Tablet: a small poomp, the title over his line, the button. Wide: one row. */
+.listBody { grid-template-rows: auto minmax(0, 1fr); align-content: start; gap: var(--space-2); padding: min(var(--panel-pad), var(--space-4)); }
+:global(html.js) .listBody { height: 100%; }
+.strip { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title title" "line go"; align-items: center; gap: var(--space-1) var(--space-3); min-width: 0; padding-inline: var(--space-2); }
+.stripMark { display: none; }
+.stripWords { display: contents; }
+.strip .stripTitle { grid-area: title; margin: 0; font-size: var(--step-lead); line-height: 1.1; text-wrap: balance; }
+.stripLine { grid-area: line; margin: 0; max-width: none; font-size: var(--step-small); line-height: 1.25; text-wrap: pretty; }
+.stripGo { grid-area: go; flex: none; }
+@media (min-width: 48rem) {
+  .strip { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "mark title go" "mark line go"; column-gap: var(--space-4); }
+  .stripMark { grid-area: mark; display: block; width: 4.5rem; height: auto; rotate: -4deg; }
+  .stripLine { font-size: var(--step-body); }
+}
+@media (min-width: 64rem) {
+  .strip { grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-areas: "mark title line go"; }
+  .stripLine { align-self: center; }
 }

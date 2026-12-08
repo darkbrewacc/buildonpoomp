@@ -6,11 +6,14 @@ import { ExternalIcon } from "@/components/ui/icons";
 import { CONFIG } from "@/lib/config";
 import { SCAN, WALLETS_LINE } from "@/lib/copy/scan";
 import { NETWORK } from "@/lib/network";
-import { SCAN_PATH, bundledSection, buyersSection, coinFactRows, coinHeading, holderShares, holdersSection, kolSection, linksSection, noPumpLine, notMeasuredHere, scanAddressUrl, scanLinks, snipersSection, type FunderLine, type ScanCoinFacts, type ScanLinks } from "@/lib/scan";
+import { HOME_LIST_PATH, bundledSection, buyersSection, coinFactRows, coinHeading, holderShares, holdersSection, kolSection, linksSection, noPumpLine, notMeasuredHere, scanAddressUrl, scanLinks, snipersSection, type FunderLine, type ScanCoinFacts, type ScanLinks } from "@/lib/scan";
 import { readScanCoin } from "@/lib/scan-read";
+import { SCORING } from "@/lib/scan-score";
 import { SIGNALS } from "@/lib/scan-signals";
 import { Fold, Head, KeyLink, LedeWithStatus, PageLink, Status, Table, TxLink, ViewFoot, type Cell } from "./ScanParts";
+import { ScanPicture } from "./ScanPicture";
 import { ScanPulse } from "./ScanPulse";
+import { coinMark, scoreSection } from "./score-view";
 import d from "@/components/coin-dialog/dialog.module.css";
 import c from "./scan.module.css";
 
@@ -19,11 +22,11 @@ const Back = () => <form method="dialog"><Button type="submit" tone="soft" size=
 
 /**
  * What /scan/[mint] puts on top of the one page: one pump.fun coin as the scanner stored it, in a dialog that is a
- * route. Closing it leads to the list. An address the scanner holds no creation row for, and records that did not
+ * route. Closing it leads to the list on home (the owner's decision of 2026-12-09), back to the page it was opened from. An address the scanner holds no creation row for, and records that did not
  * answer, each get their own small dialog and no figure. Rendered here, not thrown with notFound(): this part streams
  * in after the page, as the coin dialog's does.
- * Nothing here is fetched from the coin's own uri and no picture of it is shown: its name and ticker are text, and
- * they are never this view's heading or first sentence. The heading is the site's own words and the shortened mint;
+ * Nothing here is fetched from the coin's own uri: its picture is the site's own small copy (ScanPicture, from the
+ * site's route), and its name and ticker are text, never this view's heading or first sentence. The heading is the site's own words and the shortened mint;
  * the two texts are rows of the facts, under labels that say the creator wrote them (lib/scan.ts, coinFactRows).
  * Every state of the view keeps asking (ScanPulse): a read that failed once heals on its own within seconds.
  * The status line and every link out follow the network the scanner read (facts.network), which may not be the one
@@ -36,7 +39,7 @@ export async function ScanCoinDialog({ mint }: { mint: string }) {
     const missing = read.state === "missing";
     return (
       <FreshOnShow>
-        <RouteDialog size="s" closeHref={SCAN_PATH} title={missing ? SCAN.missingTitle : SCAN.downTitle} footer={<Back />}>
+        <RouteDialog size="s" closeHref={HOME_LIST_PATH} title={missing ? SCAN.missingTitle : SCAN.downTitle} footer={<Back />}>
           <div className={c.view} data-scan="coin" data-state={read.state}>
             <p>{missing ? SCAN.missing : SCAN.downBody}</p>
             <ViewFoot />
@@ -54,7 +57,7 @@ export async function ScanCoinDialog({ mint }: { mint: string }) {
       <RouteDialog
         size="l"
         screen
-        closeHref={SCAN_PATH}
+        closeHref={HOME_LIST_PATH}
         title={coinHeading(coin.mint)}
         lede={<LedeWithStatus lede={SCAN.coinLede}><Status scan={read.facts.network} view="coin" /></LedeWithStatus>}
         footer={
@@ -107,8 +110,21 @@ function ScanCoinView({ facts, links }: { facts: ScanCoinFacts; links: ScanLinks
   const snipers = snipersSection(facts, SIGNALS);
   const kols = kolSection(facts, SIGNALS);
   const noPump = noPumpLine(links);
+  const mark = coinMark(facts);
+  const score = scoreSection(facts, SCORING);
   return (
     <div className={c.view} data-scan="coin" data-state="ok">
+      {/* the coin's picture (the site's own copy, or its letters) and its market cap, as the list on home shows them */}
+      <div className={c.coinHead} data-coin-head="">
+        <ScanPicture mint={mark.mint} picture={mark.picture} letters={mark.letters} tone={mark.tone} size={56} />
+        {mark.mc ? (
+          <div className={c.coinMc}>
+            <p className={`${c.fact} nums`}><span aria-hidden="true">{mark.mcLabel} </span><span className="sr-only">{mark.mcSpoken} </span>{mark.mc.text}</p>
+            {mark.mcRule ? <p className={c.rule}>{mark.mcRule}</p> : null}
+          </div>
+        ) : null}
+      </div>
+
       <section className={c.section} aria-labelledby={id("facts")}>
         <h3 id={id("facts")} className={c.heading}>{SCAN.factsTitle}</h3>
         <dl className={`${d.kv} ${c.facts}`}>
@@ -125,6 +141,26 @@ function ScanCoinView({ facts, links }: { facts: ScanCoinFacts; links: ScanLinks
         {links.pump ? (
           <p><a className={c.textLink} href={pumpCoinUrl(coin.mint)} target="_blank" rel="noopener noreferrer" data-pump="">{SCAN.pumpLink}<span className="sr-only">{SCAN.newTab}</span></a></p>
         ) : noPump ? <p className={c.faint}>{noPump}</p> : null}
+      </section>
+
+      {/* the safety score (the owner's decision of 2026-12-09): every check with its rule, what it found and its points */}
+      <section className={c.section} aria-labelledby={id("score")} data-section="score" data-measured={score.view.state}>
+        <h3 id={id("score")} className={c.heading}>{score.view.title}</h3>
+        <p className={c.rule}>{score.view.state === "scored" ? score.view.rule : score.view.line}</p>
+        <p className={c.faint}>{score.view.disclaimer}</p>
+        {score.view.state === "scored" ? (
+          <p className={`${c.fact} nums`} data-low={score.view.low ? "" : undefined}>{score.view.badge}</p>
+        ) : null}
+        <ul className={c.checks}>
+          {score.checks.map((check) => (
+            <li key={check.id} className={c.check} data-check={check.id} data-points={check.points ?? undefined}>
+              <p className={c.fact}>{check.name}</p>
+              <p className={c.rule}>{check.rule}</p>
+              {check.points ? <p className={`${c.fact} nums`}>{check.points}{check.reason ? <>: {check.reason}</> : null}</p> : <p className={c.faint}>{check.reason}</p>}
+            </li>
+          ))}
+        </ul>
+        {score.view.state === "scored" && score.view.none ? <p className={c.faint}>{score.view.none}</p> : null}
       </section>
 
       <section className={c.section} aria-labelledby={id("holders")} data-section="holders" data-measured={holders.state}>

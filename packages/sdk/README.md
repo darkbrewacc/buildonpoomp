@@ -37,7 +37,7 @@ In the consumer (`apps/web`, `apps/keeper`): depend on `"@bop/sdk": "file:../../
 |---|---|
 | `npm run build` | regenerate `src/generated` from `idl/`, compile to `dist/` |
 | `npm run typecheck` | `tsc --noEmit` over `src` and `test` |
-| `npm test` | build, then the unit tests (112) |
+| `npm test` | build, then the unit tests |
 
 The typed client is generated from `idl/bop_vault.json` and `idl/bop_vault.ts`, which `scripts/test-vault.sh` copies from `target/` after `anchor build` (51 instructions, 5 account types, 45 events, 124 errors). Version 3 appends: the 42 version 2 instructions keep their discriminators and account lists, and error codes 6000 to 6102 never move.
 
@@ -555,6 +555,43 @@ Pure helpers for the scanner's labelled wallets (`docs/SCANNER.md`). No network,
 
 - Funding: the answer is the sender of the wallet's *first incoming SOL transfer*, the direct sender only. A wallet created without a SOL transfer has no record, and the pages say records exist only "for wallets created after this feature was deployed", with no date. So the lookup's 404 is stored as "the provider has no funding record" and never printed as "never funded". The pages spell the SOL mint two ways and name the funder's category two ways (`exchange` in one place, `Centralized Exchange` in another), so nothing is built on either: the category is kept as the provider's text, and the only question asked of it is whether it is there.
 - Balances: **the answer holds no whole-wallet total.** Its `totalUsdValue` is documented as the "Total USD value of balances on this page (not total portfolio value)", and the pages say to get the whole figure by reading every page and adding up each entry's `usdValue`. That is what `walletValue` does: SOL is an entry and is in the sum; a holding the provider does not value (it values "the top 10,000 tokens by market cap", from hourly estimates) adds nothing. The pages also say valued entries come first, so the sum is known to be whole (`complete`) as soon as a page says there is no further page or ends in an entry with no value. Otherwise it is a floor: the wallet holds more than 100 valued tokens. Not said on the pages, so nothing is built on it: whether SOL is listed again on a page after the first (a caller that reads page 1 only stays clear of that), and what the answer for an address holding nothing looks like (no 404 is documented, so no "not found" answer exists for this lookup).
+
+## The safety score (`safety.ts`)
+
+For the scanner's coin list and coin view (the owner's decision of 2026-12-09). Pure: no import, no network, no clock, no database. It counts on-chain facts; it is not advice, and the site prints that beside it. The caller reads one coin's facts and decides "not scored yet" before calling: a score needs a holders snapshot with an early list, the creation's place in its block (`scan_coins.created_tx_index`) and a supply above 0. Points only subtract, so a check left out would raise the number: a partial score is never made.
+
+| Export | What it is |
+|---|---|
+| `safetyScore(facts)` | `SafetyResult` `{ score, low, checks, top, snapshotSlot }` from `SafetyFacts`: 100 minus the points of every check that fires, never under 0, and `low` under `SAFETY_LOW_BELOW`. `checks` holds every `SafetyCheck` `{ id, points, figure }` in `SAFETY_CHECK_IDS` order, 0 points included; `top` is the one with the most points, the first in that order on a tie, and null when none took points; `snapshotSlot` is the snapshot's slot as decimal text. Throws a RangeError on facts no snapshot can give (a supply of 0, a negative or broken amount or count): the caller prints "not scored yet" then, never a number |
+| `SAFETY_CHECKS`, `SAFETY_CHECK_IDS`, `SafetyCheckId` | the one table of every check's thresholds and points (frozen all the way down), which the site's rule lines are written from. A `heldOver`, `sumOver` or `largestOver` step takes a share strictly above its `bps`; `boughtFrom` and `stillHeldFromBps` take a share of `bps` or more; `countFrom` a count of `count` or more |
+| `SAFETY_MAX`, `SAFETY_LOW_BELOW`, `SAFETY_EARLY_SLOTS` | `100`; `50`; `10`, the window of the early buys (first buy offsets 0 to 9, the same window as `SNIPER_DISPLAY_SLOTS` and `scan_holders.early`) |
+| `MAYHEM_AGENT` | pump.fun's Mayhem Mode agent wallet. What it holds is no one's holding, and none of its buys counts in a check. A coin launched here has a second program wallet, its vault inbox, which is the coin's creator: the caller says so with `creatorIsProgram` |
+| `SafetyFacts`, `SafetyEarlyBuy`, `SafetyHolding`, `SafetyAmount` | the inputs. Amounts are coin base units, given as a bigint, the decimal text a `NUMERIC` column gives back, or a safe whole number. `otherTop` may be the whole `top` list: the creator, program and early wallets are left out inside |
+| `SafetyFigures`, `SafetyCheck`, `SafetyResult` | the outputs: each check's figure carries what its reason prints, shares in basis points of the supply (rounded down) and counts of wallets, groups and coins |
+
+The checks, as `SAFETY_CHECKS` holds them. Every share is of S, the snapshot's supply, compared as exact integers; the ladder is 5, 15, 30, and 55 for a severe step.
+
+- `creatorHolds`: what the creator wallets hold (pump.fun's creator, and the wallet that sent the creation when it is another one). Above 5%: 5, above 10%: 15, above 20%: 30, above 35%: 55. A creator that is this platform's vault inbox holds the locked dev buy, which never counts; the sender still does.
+- `earlyHold`: what the early wallets hold, less the creator and program wallets. Above 15%: 5, above 25%: 15, above 40%: 30. Never a severe step.
+- `otherHolders`: the 10 largest of the other holders. By their sum, above 25%: 5, above 40%: 15, above 60%: 30; by the largest one, above 15%: 15, above 30%: 30, above 40%: 55; the higher of the two.
+- `creatorTx`, `rightBehind`, `sharedTx`: early wallets whose first buy was inside the creation transaction or had its fee paid by a creator wallet; whose first buy was in the creation slot at one of the 4 places right after the creation; or two or more of the rest whose first buys are one transaction. One wallet or more: 15; their first buys took 5% or more: 30; 25% or more: 55; then one step up the same ladder when they still hold 10% or more.
+- `onePayer`: an address that is no early wallet and no creator wallet paid the fees of the first buys of 3 or more of the rest: 5, or 15 when those buys took 5% or more.
+- `otherCoins`: the other coins of the same creation sender (of the creator when no sender is stored), counted up to 21, which reads "more than 20". 5 or more: 5; 20 or more: 15.
+
+Each early wallet counts in the first of `creatorTx`, `rightBehind`, `sharedTx` and `onePayer` it matches, in that order. A first buy whose amount was not measured counts as 0 of a share and still as one wallet; a place in the block that was not measured never puts a wallet right behind the creation. The points are starting values and have not been checked against a week of real coins yet.
+
+## Pyth's SOL/USD price (`pyth.ts`)
+
+What lets the scanner print a market cap in US dollars. Pure: the keeper reads the two accounts with one `getMultipleAccounts` call through the scanner's own node and hands the bytes here. Nothing here makes a request, and Pyth's HTTP service is never used. Every figure stays the integer Pyth stores (price and conf in units of 10^expo US dollars), never a float.
+
+| Export | What it is |
+|---|---|
+| `PYTH_SOL_USD_FEED_ID` | Pyth's SOL/USD feed id as 64 lower case hex digits (its exponent is -8) |
+| `PYTH_SOL_USD_ACCOUNTS`, `PythPriceAccount` | the two sponsored SOL/USD accounts (shard 0), each `{ account, owner }` with the receiver program that must own it: `7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE` (owner `rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ`), then the "Core Compatible" `7AviUf9nL62mcxNbQGKm4nKDQnPjswo6c5MX4D57HmyE` (owner `rec2HHDDnjLfj4kE7VyEtFA1HPGQLK33259532cRyHp`). Never the legacy price account Pyth stopped updating in November 2024: its owner is neither receiver |
+| `decodePriceUpdate(data, owner, expected)` | `PythPrice` `{ price, conf, expo, publishTime, postedSlot }` from one account's bytes and the owner the node gave, or a `PythRefusal` `{ refused }`. Taken only when the owner is `expected.owner`, the data is `PRICE_UPDATE_V2_SIZE` (134) bytes, it starts with `PRICE_UPDATE_V2_DISCRIMINATOR`, it is Full (byte 40 is 1; a Partial update moves every later field by one and is refused), it carries `expected.feedId`, the price is above 0 and conf is at most `PYTH_MAX_CONF_BPS` (200, so 2%) of the price. Throws a TypeError when `expected.feedId` is not 64 hex digits: that is the caller's mistake, not a read to refuse. Age is not judged here |
+| `PYTH_REFUSALS`, `PythRefusalReason`, `isPythRefusal(r)` | the reasons a read is not taken, in the order the checks run: `wrong-owner`, `wrong-length`, `wrong-discriminator`, `not-full`, `wrong-feed`, `price-not-above-zero`, `conf-too-wide`. A refusal never carries a figure of the read |
+| `pickNewest(reads)` | of several reads, the taken one with the newest `publishTime`, the first given on a tie; refusals, null and undefined are left out, and null comes back when none was taken (then nothing new is stored). A read may carry more than a `PythPrice`, the account it came from for one, and comes back as it was given |
+| `PYTH_PRICE_MAX_AGE_SECS` | `300`: the site prints a US dollar figure only from a price published at most this many seconds before its own read; older, the figure is printed in SOL |
 
 ## pump.fun compatibility (P0)
 

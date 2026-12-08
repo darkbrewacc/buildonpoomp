@@ -49,9 +49,9 @@ test("migrate: applies the real schema once, is idempotent, rolls back a broken 
     assert.deepEqual(tables, [
       "candles_1m", "coin_metadata", "coins", "early_buyers", "early_files", "epoch_files", "held_shares", "holder_stats", "keeper_heartbeat", "keeper_runs",
       "metadata_upload_attempts", "milestones", "platform_key_changes", "platform_state", "reward_accruals", "reward_claims", "reward_epochs", "sample_periods",
-      "samples", "scan_coins", "scan_cursors", "scan_funders", "scan_holders", "scan_identity_checks", "scan_trades", "scan_wallet_values", "scan_wallets", "schema_migrations", "team_members", "trade_cursors", "trades",
+      "samples", "scan_coins", "scan_cursors", "scan_funders", "scan_holders", "scan_identity_checks", "scan_quote_prices", "scan_trades", "scan_wallet_values", "scan_wallets", "schema_migrations", "team_members", "trade_cursors", "trades",
       "upstream_programs", "vault_events", "wallet_labels",
-    ]);
+    ], "every public table, scan_quote_prices of 0009 (the owner's decision of 2026-12-09) among them; nothing else may appear");
 
     // schema.sql can also be piped in by hand a second time
     await client.query(real[0]!.sql);

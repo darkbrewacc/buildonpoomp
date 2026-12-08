@@ -1,6 +1,7 @@
 "use client";
 import { useRouter } from "next/navigation";
 import { startTransition, useEffect, useRef } from "react";
+import { usePanel } from "@/components/shell/PanelSwitcher";
 import { freshenScan } from "./actions";
 
 const SETTLE_MS = 1500;   // after the view has opened, ask once
@@ -14,25 +15,38 @@ const EVERY_MS = 20_000;  // while the view is open
  * while the tab is hidden. No socket, and no chain read: the server only asks its database again.
  * It renders nothing. Mounted inside the view, so it stops when the view closes.
  *
- * `pin` (the list only, lib/scan.ts pinOf): the address that holds the open page to the coins it was opened with.
+ * `home` (the list on home, by the owner's decision of 2026-12-09): the list is home's own panel, which stays mounted
+ * while another panel shows and while a coin's view is open over it. It runs only while the address is home's own
+ * ("/", with or without a page's query) and the home panel is the one on screen, so it never changes another
+ * route's address and never re-reads a panel nobody is looking at. It starts again each time home shows.
+ *
+ * `pin` (the list only, lib/scan.ts homePin): the address that holds the open page to the coins it was opened with.
  * While one is given, the first thing this does is go there, and it asks for nothing before that: a fresh read of
- * the newest page would put every coin created since on top and move the rows under the visitor's pointer. The
- * pinned page is a read of its own, so it is fresh, and from then on the page is refreshed in place.
+ * the newest page would put every coin created since on top and move the tiles under the visitor's pointer. The
+ * pinned page is a read of its own, so it is fresh, and from then on the page is refreshed in place. On home the
+ * address keeps its hash (the panel it names), so pinning never switches the panel.
  */
-export function ScanPulse({ pin }: { pin?: string }) {
+export function ScanPulse({ pin, home = false }: { pin?: string; home?: boolean }) {
   const router = useRouter();
+  const { current } = usePanel();
   const lastAt = useRef(0);
+  const shown = !home || current === "top";
 
   useEffect(() => {
+    if (!shown) return;
     let live = true;
     let again = 0;
     let pinned = false;
+    // On home: only at home's own address. A coin's view opened over the list is another address (the list stays
+    // under it), and there the coin's view keeps itself true.
+    const here = () => !home || window.location.pathname === "/";
     const ask = (retry = false) => {
-      if (!live || document.hidden) return;
+      if (!live || document.hidden || !here()) return;
       if (pin) {
         if (!pinned) {
           pinned = true;
-          startTransition(() => router.replace(pin, { scroll: false }));
+          const to = home ? `${pin}${window.location.hash}` : pin;
+          startTransition(() => router.replace(to, { scroll: false }));
         }
         return;
       }
@@ -57,6 +71,6 @@ export function ScanPulse({ pin }: { pin?: string }) {
       window.clearInterval(every);
       document.removeEventListener("visibilitychange", onShow);
     };
-  }, [router, pin]);
+  }, [router, pin, home, shown]);
   return null;
 }

@@ -160,7 +160,7 @@ export interface ScannerConfig {
   /** `SCANNER_COMMITMENT`: the level blocks are read at. `confirmed` as the keeper's other readers, or `finalized`. */
   commitment: "confirmed" | "finalized";
   /** Seconds between two passes of each scanner task. */
-  intervals: { scan: number; scanHolders: number; scanIdentity: number; scanFunders: number; scanValues: number; scanPrune: number };
+  intervals: { scan: number; scanHolders: number; scanIdentity: number; scanFunders: number; scanValues: number; scanPrice: number; scanPrune: number };
   /** `SCANNER_MAX_BLOCKS_PER_TICK`: most blocks one `scan` pass reads; the rest waits for the next pass. */
   maxBlocksPerTick: number;
   /** `SCANNER_BLOCK_CONCURRENCY`: blocks asked for at once. They are still stored one by one, in chain order. */
@@ -179,6 +179,8 @@ export interface ScannerConfig {
   funders: ScannerFundersConfig;
   /** The wallet value lookups (docs/SCANNER.md section 9). No key in here either. */
   values: ScannerValuesConfig;
+  /** The SOL/USD price (migration 0009). It needs no key. */
+  price: ScannerPriceConfig;
 }
 
 /**
@@ -232,6 +234,18 @@ export interface ScannerValuesConfig {
   maxRequestsPerTick: number;
   /** `SCANNER_VALUES_MAX_COINS_PER_TICK`: the coins, newest holders snapshot first, whose holders one pass looks through. */
   maxCoinsPerTick: number;
+}
+
+/**
+ * The scanner's SOL/USD price: Pyth's price, read from the raw bytes of its two
+ * sponsored SOL/USD price feed accounts through the scanner's own node, and
+ * stored in `scan_quote_prices`, so the site can print a SOL coin's market cap
+ * in US dollars. Off unless `SCANNER_PRICE_ENABLED=true`, and only on
+ * mainnet-beta. No key and no request to anything but the node.
+ */
+export interface ScannerPriceConfig {
+  /** `SCANNER_PRICE_ENABLED`. False by default: the price accounts are never read. */
+  enabled: boolean;
 }
 
 /** True when one of the scanner's provider lookups is switched on: the only case in which `HELIUS_API_KEY` is read. */
@@ -388,6 +402,8 @@ export function loadScannerConfig(env: Env = process.env): ScannerConfig {
       scanIdentity: int(env, "SCANNER_IDENTITY_INTERVAL_SECS", 300, 1, 86_400),
       scanFunders: int(env, "SCANNER_FUNDERS_INTERVAL_SECS", 300, 1, 86_400),
       scanValues: int(env, "SCANNER_VALUES_INTERVAL_SECS", 300, 1, 86_400),
+      // one read of two accounts a pass: 1,440 a day at 60 s, 8,640 at the floor of 10 s
+      scanPrice: int(env, "SCANNER_PRICE_INTERVAL_SECS", 60, 10, 3600),
       scanPrune: int(env, "SCANNER_PRUNE_INTERVAL_SECS", 60, 1, 86_400),
     },
     maxBlocksPerTick: int(env, "SCANNER_MAX_BLOCKS_PER_TICK", 60, 1, 10_000),
@@ -413,6 +429,9 @@ export function loadScannerConfig(env: Env = process.env): ScannerConfig {
       recheckHours: int(env, "VALUE_RECHECK_HOURS", 24, 1, 87_600),
       maxRequestsPerTick: int(env, "SCANNER_VALUES_MAX_REQUESTS_PER_TICK", 10, 1, 1000),
       maxCoinsPerTick: int(env, "SCANNER_VALUES_MAX_COINS_PER_TICK", 20, 1, 1000),
+    },
+    price: {
+      enabled: bool(env, "SCANNER_PRICE_ENABLED", false),
     },
   };
 }

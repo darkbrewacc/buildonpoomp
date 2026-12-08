@@ -3,6 +3,7 @@ import { useRouter } from "next/navigation";
 import { startTransition, useEffect, useRef } from "react";
 import { usePanel } from "@/components/shell/PanelSwitcher";
 import { freshenBoard } from "./actions";
+import { useBoardShown } from "./board-shown";
 
 const SETTLE_MS = 1500;   // after the page has started, ask once
 const QUIET_MS = 8000;    // never ask twice within this
@@ -21,7 +22,10 @@ export function useBoardPulse(enabled: boolean, repeat = true) {
   const router = useRouter();
   const { current } = usePanel();
   const lastAt = useRef(0);
-  const home = current === "top";
+  // On screen: home is shown, or, where the board sits in another place (the how panel's pitch view while the coin
+  // scanner is on), that place says it is shown (BoardShown).
+  const placed = useBoardShown();
+  const home = placed ?? current === "top";
 
   useEffect(() => {
     if (!enabled || !home) return;

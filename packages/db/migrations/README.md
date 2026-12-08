@@ -9,9 +9,9 @@ that has been applied anywhere: the runner compares checksums and refuses.
 | `0004_trades.sql` | `trades` (one row per pump.fun trade event of a platform coin), `trade_cursors`, and the `candles_1m` view |
 | `0005_growth_v3.sql` | version 3 of the vault (growth build), one file for every feature. P0: `coins.pending_creator_fee`, `trades.fee_block0` and `trades.fee_buyback`, `upstream_programs`. Public cranks and the fine print: `vault_events.fee_payer`, `keeper_heartbeat`, `platform_state`, `platform_key_changes`, `reward_epochs.reset_signature`. Rules on `coins`: stall (`rewards_stall_secs`, `rewards_due_since`, `stall_anchor`), early window (`created_slot`, `created_slot_source`, `sniper_window_slots`, `early_collected_at`), fee hold (`trial_secs`, `trial_state`, `trial_end`, `trial_escrow_lamports`), `dev_vest_start`, `held_expired`. Tables `early_buyers`, `early_files`, `holder_stats`, `held_shares`. Five more `vault_events.kind` values: `stalled_release`, `dev_stall_burn`, `dev_release`, `trial`, `held_share`. |
 | `0006_scanner.sql` | the coin scanner (`docs/SCANNER.md`): `scan_coins` (one row per pump.fun coin the scanner saw created), `scan_trades` (the columns of `trades` without `is_vault`), `scan_wallets` (one running total per coin and wallet, with the wallet's first buy), `scan_holders` (one holders picture per coin, the 100 largest in `top`), `scan_cursors` (the last slot each data source fully read, and the slot it started after), `wallet_labels` (a name for an address with its public source; ships empty). |
-
 | `0007_scanner_labels.sql` | the scanner's labelled wallets and its network (`docs/SCANNER.md` section 8): `scan_holders.labelled` (the labelled wallets that held the coin in the same read, at most 500), `scan_cursors.cluster` (the network a source reads), `'provider'` as a third `wallet_labels.source_kind`, and `scan_identity_checks` (which addresses the identity lookup was asked about, when, and yes or no). |
 | `0008_scanner_signals.sql` | the scanner's facts about how a coin was bought (`docs/SCANNER.md`): `scan_trades.tx_index` and `fee_payer` (where the transaction sat in its block, who paid its fee), `scan_coins.creator_sender` and `created_tx_index` with an index on `creator`, six columns on `scan_wallets` (the first buy's position, fee payer, amount and tip, and the slots of the first and the newest sale), `scan_holders.early` and `early_capped` (what the coin's early wallets held in the same read, at most 500), and two tables of what a provider's documented wallet lookups answered: `scan_funders` (the first funder of a wallet) and `scan_wallet_values` (what the provider values a wallet's holdings at, in US dollars). |
+| `0009_scanner_prices.sql` | the price of the scanner's quote token in US dollars, and one index (the owner's decision of 2026-12-09 on market caps and the safety score): `scan_quote_prices` (one row per quote mint, the newest Pyth SOL/USD read the keeper took, as the integers Pyth stores, with the account, feed, network and slots it was read at) and `scan_coins_sender_idx` on `scan_coins (creator_sender, created_slot DESC, mint)` (the other coins one wallet sent the creation of). |
 
 Notes on `0005_growth_v3.sql`:
 
@@ -53,6 +53,17 @@ Notes on `0008_scanner_signals.sql`:
 - `scan_wallet_values`: `total_usd` is the sum of the values the provider puts on the wallet's holdings (SOL and tokens; a holding it does not value adds nothing). The provider's answer holds **no whole-wallet total** (its own total is per page), so the sum is built from the entries, and `complete` says whether every valued holding is in it. `complete = false` means the wallet has more valued holdings than were read and `total_usd` is a floor. This column is not in the first sketch of the table; without it a floor would be printed as the wallet's figure. `found = false` is for an answer the provider's pages name as "no data for this address"; the pages name none today, so every row the scanner writes has `found = true`.
 - "Whale" is still not stored. It is a rule on a `scan_wallet_values` row: holdings valued at more than `WHALE_MIN_USD` US dollars (`isWhale` and `whaleReading` in the SDK), printed with the time of that reading. A wallet with no row, or with a floor at or under the line, is not measured, and is never printed as "not a whale".
 - Neither new table holds anything else of a provider's answer, and no column anywhere holds a key.
+
+Notes on `0009_scanner_prices.sql`:
+
+- It needs `0006` (its index is on `scan_coins`) and `0008` (the index is over `scan_coins.creator_sender`). It makes one table and one index, both `IF NOT EXISTS`, so piping the file in again changes nothing. It changes no table that exists, inserts no row, drops nothing and references no other table.
+- `scan_quote_prices` holds one row per quote mint; the keeper writes the wrapped SOL row only (`So11111111111111111111111111111111111111112`). `price` and `conf` are `NUMERIC(20,0)`: the integers Pyth stores (price an i64, conf a u64), in units of 10^`expo` US dollars per whole quote token. **Never a float.** `price > 0` and `conf >= 0` are CHECKs; the rest of what the keeper checks before it stores a read (the owner of the account, its size and type, Full verification, the feed id, a conf of at most 2% of the price) is the SDK's `decodePriceUpdate`, and a read it refuses is never stored.
+- The keeper's write keeps the newest: `ON CONFLICT (quote_mint) DO UPDATE SET ... WHERE scan_quote_prices.publish_time < EXCLUDED.publish_time`. A read that arrives late with an older publish time, or the same update read again from the other account, changes nothing.
+- The site prints a US dollar figure only from a row with `cluster = 'mainnet-beta'` and `source = 'pyth'` whose `publish_time` is at most 300 seconds (`PYTH_PRICE_MAX_AGE_SECS` in the SDK) before its own read time; otherwise a SOL coin's market cap is printed in SOL. No row is no price, never a price of 0.
+- A SOL coin's market cap in US dollars is exact in `NUMERIC`: micro US dollars = market cap in lamports * `price` * 10^6 / 10^(9 - `expo`), rounded down. 31.2 SOL at a price of 5900000100 with exponent -8 (59.000001 US dollars) is 1840800031 micro US dollars.
+- `posted_slot` is NULL when a read does not give it. `read_slot` is the slot of the node's answer, `read_at` the keeper's clock, `account` the price feed account read and `feed_id` the feed id it carried (64 hex digits).
+- `scan_coins_sender_idx` is partial (`WHERE creator_sender IS NOT NULL`): a coin stored before `0008` has no sender on file and is not in it. The count of a coin's other coins by its creator still uses `scan_coins_creator_idx` of `0008`.
+- No column says anything about a wallet, nothing of a provider's answer is kept, and no column holds a key. The price is read from the chain through the scanner's own node, not from Pyth's web service.
 
 Queries the website needs:
 
@@ -103,5 +114,21 @@ SELECT h.slot, h.early_capped, e.value ->> 'wallet' AS wallet, e.value ->> 'amou
 SELECT f.address, f.funder, f.funder_name, f.funder_type, f.funded_slot, f.funded_signature,
        (SELECT count(*) FROM scan_funders o WHERE o.funder = f.funder) AS on_file
   FROM scan_funders f WHERE f.address = ANY($1) AND f.found;
+-- scanner: the SOL/USD price a US dollar figure may be printed from ($1 = the list's read time: now() inside its snapshot). No row: print in SOL
+SELECT price::text, conf::text, expo, publish_time, read_at FROM scan_quote_prices
+ WHERE quote_mint = 'So11111111111111111111111111111111111111112' AND cluster = 'mainnet-beta' AND source = 'pyth'
+   AND publish_time >= $1::timestamptz - interval '300 seconds';
+-- scanner: a SOL coin's market cap in micro US dollars, exact and rounded down ($1 = its market cap in lamports)
+SELECT div($1::numeric * price * 1000000, 10::numeric ^ (9 - expo))::text AS usd_micro FROM scan_quote_prices
+ WHERE quote_mint = 'So11111111111111111111111111111111111111112';
+-- scanner: the other coins whose creation was sent by the same wallet ($1 = scan_coins.creator_sender), counted up to 21 (21 reads "more than 20")
+SELECT count(*)::int AS n FROM (SELECT 1 FROM scan_coins o WHERE o.creator_sender = $1 AND o.mint <> $2 LIMIT 21) x;
+-- keeper: store a newer price, never an older one
+INSERT INTO scan_quote_prices (quote_mint, price, conf, expo, publish_time, posted_slot, read_slot, read_at, account, feed_id, cluster, source)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'pyth')
+ON CONFLICT (quote_mint) DO UPDATE SET price = EXCLUDED.price, conf = EXCLUDED.conf, expo = EXCLUDED.expo, publish_time = EXCLUDED.publish_time,
+  posted_slot = EXCLUDED.posted_slot, read_slot = EXCLUDED.read_slot, read_at = EXCLUDED.read_at, account = EXCLUDED.account,
+  feed_id = EXCLUDED.feed_id, cluster = EXCLUDED.cluster, source = EXCLUDED.source
+WHERE scan_quote_prices.publish_time < EXCLUDED.publish_time;
 ```
 

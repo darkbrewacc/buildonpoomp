@@ -17,7 +17,7 @@ import {
   noPumpLine, scanAddressUrl, scanLinks, scanNetworkOf, scanStatus, scanTxUrl, shownLabel,
   EARLY_CAP, FUNDERS_SOURCE_URL, GROUP_CAP, VALUES_SOURCE_URL, bundledSection as bundledSectionOf, holderShares as holderSharesOf, linksSection as linksSectionOf, notMeasuredHere, buyersSection, coinFactRows, coinHeading, coinLabel, coinPageTitle, cursorText, foldLookalikes, hasHouseWord, holdersSection, holdsLink, kolSection as kolSectionOf,
   listMessage, listPath, listRowView, looksDisguised, pageOf, pageStatus, parseCursor, parseFilter, parseHouseWords, parsePage, pastEnd, pinOf, plainText, readAtLine, scanCoinPath,
-  sectionHead, shortKey, shortTop, shownName, shownSymbol, slotText, snipersSection as snipersSectionOf, stampText, standOf, stateWord, wholeCoins,
+  scanPicturePath, sectionHead, shortKey, shortTop, shownName, shownSymbol, slotText, snipersSection as snipersSectionOf, stampText, standOf, stateWord, wholeCoins,
   type ScanCoin, type ScanCoinFacts, type Signals, type ScanFunder, type ScanHolders, type ScanLabel, type ScanValue, type ScanList, type ScanListCoin, type ScanNetwork, type ScanWallet,
 } from "../lib/scan";
 import { SCAN_HOME_LABEL, SCAN_PATH, scanHomeLink } from "../lib/scan-link";
@@ -168,8 +168,15 @@ test("the owner's headings are printed only beside their rule and the wallets li
     const code = readFileSync(file, "utf8").split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
     assert.ok(!/SECTIONS/.test(code), `${file}: take a heading from sectionHead, never from SECTIONS`);
     assert.ok(!/Bundled buys|Snipers|KOLs|Whales/.test(code), `${file}: a heading typed by hand`);
-    assert.ok(!/<img|<Image|next\/image|\buri\b|fetch\(/.test(code), `${file}: no picture and no fetch of a stranger's coin`);
+    assert.ok(!/<Image|next\/image|\buri\b|fetch\(/.test(code), `${file}: no fetch of a stranger's coin, and no picture from its own host`);
+    // By the owner's decision of 2026-12-09 a coin's picture is shown, and only through ScanPicture, from the site's own route.
+    if (file !== "components/scan/ScanPicture.tsx") assert.ok(!/<img/.test(code), `${file}: every coin picture goes through ScanPicture (the owner's decision of 2026-12-09)`);
   }
+  const picture = readFileSync("components/scan/ScanPicture.tsx", "utf8").split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
+  assert.equal((picture.match(/<img\b/g) ?? []).length, 1, "ScanPicture draws one <img>");
+  assert.match(picture, /<img [^>]*src=\{scanPicturePath\(mint\)\}/, "its source is the site's own route, never the coin's uri");
+  assert.match(picture, /alt="" width=\{size\} height=\{size\} loading="lazy" decoding="async"/);
+  assert.equal(scanPicturePath(MINT), `/api/scan/image/${MINT}`);
 });
 
 test("every scanner view says not affiliated with pump.fun, and its status line comes from one helper", () => {
@@ -180,17 +187,21 @@ test("every scanner view says not affiliated with pump.fun, and its status line 
   const lib = readFileSync("lib/scan.ts", "utf8");
   assert.match(lib, /import \{ NOT_AFFILIATED, explorerNameOf, explorerQueryOf, previewLabel, statusSentence, type Network \} from "\.\/network";/);
   assert.ok(!/["'`][^"'`\n]*(devnet preview|Not affiliated)/.test(lib), "the site's own status words are lib/network.ts's");
-  for (const file of ["components/scan/ScanList.tsx", "components/scan/ScanCoin.tsx"]) {
+  for (const file of ["components/scan/ScanCoin.tsx"]) {
     const code = readFileSync(file, "utf8");
     assert.ok((code.match(/<ViewFoot/g) ?? []).length >= 2, `${file}: every state of the view has its foot`);
     // the status line stands in the dialog's lede, which never scrolls away; a foot may leave it out only there
-    assert.match(code, /lede=\{<LedeWithStatus lede=\{SCAN\.(listLede|coinLede)\}>[\s\S]*?<\/LedeWithStatus>\}/, `${file}: the status line is in the lede`);
-    assert.ok(!/devnet|mainnet/i.test(code), `${file}: the network is named by lib/network.ts and lib/scan.ts`);
+    assert.match(code, /lede=\{<LedeWithStatus lede=\{SCAN\.coinLede\}>[\s\S]*?<\/LedeWithStatus>\}/, `${file}: the status line is in the lede`);
   }
-  // the list's frame never waits for the database: its status line streams in, and until then it is the site's own
-  const list = readFileSync("components/scan/ScanList.tsx", "utf8");
-  assert.match(list, /<Suspense fallback=\{<Status scan=\{null\} view="list" \/>\}><ListStatus query=\{query\} \/><\/Suspense>/);
-  assert.match(list, /return <Status scan=\{list\.network\} view="list" \/>;/);
+  for (const file of ["components/scan/ScanCoin.tsx", "components/scan/HomeList.tsx", "components/scan/HomeListView.tsx"]) {
+    assert.ok(!/devnet|mainnet/i.test(readFileSync(file, "utf8")), `${file}: the network is named by lib/network.ts and lib/scan.ts`);
+  }
+  // The list is home's own since the owner's decision of 2026-12-09: no dialog and no lede, so its status line stands in
+  // the sheet's foot, always shown, from the same read as the tiles; the frame never waits for the database (Suspense).
+  const list = readFileSync("components/scan/HomeList.tsx", "utf8");
+  assert.match(list, /<p><Status scan=\{home\.network\} view="list" \/><\/p>/, "the list's status line, in its foot (the owner's decision of 2026-12-09)");
+  assert.match(list, /<p>\{SCORE\.disclaimer\}<\/p>/, "the score's disclaimer stands beside it, always shown");
+  assert.match(readFileSync("app/(site)/@list/page.tsx", "utf8"), /<Suspense fallback=\{<HomeListWaiting \/>\}><HomeListBody query=\{searchParams\} live \/><\/Suspense>/);
   assert.match(readFileSync("components/scan/ScanCoin.tsx", "utf8"), /<Status scan=\{read\.facts\.network\} view="coin" \/>/);
 });
 
@@ -279,7 +290,7 @@ test("links out follow the scanner's network, never the site's; with none on rec
     assert.equal(noPumpLine(far), "On localnet, read from a node whose address this site does not know, so no address here is linked to an explorer. pump.fun's own site lists mainnet coins only.");
   }
   // the views take every link from these: not from the coin dialog's helpers, which follow the site's network
-  for (const file of ["components/scan/ScanCoin.tsx", "components/scan/ScanParts.tsx", "components/scan/ScanList.tsx"]) {
+  for (const file of ["components/scan/ScanCoin.tsx", "components/scan/ScanParts.tsx", "components/scan/HomeList.tsx", "components/scan/HomeListView.tsx"]) {
     const code = readFileSync(file, "utf8");
     assert.ok(!/explorerAddress|explorerTx|explorerName|PUMP_SITE_HAS_COIN|CLUSTER_NAME|EXPLORER_/.test(code), `${file}: a link by the site's network`);
   }
@@ -325,7 +336,8 @@ test("a row of the list: name or short mint, ticker, creation time in UTC, holde
   // a holders figure is a snapshot's: it is printed only with the slot of that snapshot, never alone
   for (const holdersSlot of [null, "", "x", "-4"]) assert.deepEqual((({ holders, holdersAt }) => [holders, holdersAt])(listRowView(listCoin({ holdersSlot }))), ["Not measured yet.", null], String(holdersSlot));
   assert.match(readFileSync("lib/scan-read.ts", "utf8"), /h\.holders, h\.slot::text AS holders_slot/);
-  assert.match(readFileSync("components/scan/ScanList.tsx", "utf8"), /\{row\.holders\}\{row\.holdersAt \? /);
+  // The list on home (the owner's decision of 2026-12-09) prints no holders figure at all, so none stands without its slot.
+  assert.ok(!/holders/i.test(readFileSync("components/scan/HomeListView.tsx", "utf8")), "the list on home prints no holders figure (the owner's decision of 2026-12-09)");
   noFigure(bare.holders);
   assert.equal(listRowView(listCoin({ holders: 1234567 })).holders, "1,234,567");
   for (const bad of [Number.NaN, -1, 1.5]) assert.equal(listRowView(listCoin({ holders: bad, buyers: bad })).holders, "Not measured yet.");
@@ -351,7 +363,8 @@ test("the list says one plain line instead of rows when it has none, and never a
     assert.equal(pastEnd(list({ state: "down" }), { filter: "all", dir, cursor: key }), false, "a failed read is not an end of the list");
   }
   assert.equal(pastEnd(list(), { filter: "curve", dir: "first" }), false);
-  assert.match(readFileSync("components/scan/ScanList.tsx", "utf8"), /if \(pastEnd\(list, page\)\) \{\n    page = \{ filter: page\.filter, dir: "first" \};/);
+  // the list moved to home (the owner's decision of 2026-12-09) and keeps the reset: a key past either end shows the newest page
+  assert.match(readFileSync("components/scan/HomeList.tsx", "utf8"), /if \(homePastEnd\(list\)\) \{\n    page = \{ filter: page\.filter, dir: "first" \};\n    list = await readScanList\(page\);/, "the list on home resets a key past either end (the owner's decision of 2026-12-09)");
   assert.equal(listMessage(list({ state: "off" }), { filter: "all", dir: "first" }), SCAN.off);
   assert.equal(listMessage(list({ state: "down", rows: [listCoin()] }), { filter: "all", dir: "first" }), SCAN.down);
   for (const line of [SCAN.empty, SCAN.emptyFilter, SCAN.pastEnd, SCAN.off, SCAN.down, SCAN.notRead, SCAN.reading]) noFigure(line);
@@ -375,12 +388,15 @@ test("paging keys: (creation slot, mint), read from the address and written back
   assert.deepEqual(parsePage({ after: cursorText(key), before: cursorText(key) }).dir, "after");
   assert.deepEqual(parsePage({ show: "curve", from: cursorText(key) }), { filter: "curve", dir: "from", cursor: key });
   assert.deepEqual(parsePage({ before: cursorText(key), from: cursorText(key) }).dir, "before");
-  assert.equal(listPath({ filter: "all", dir: "from", cursor: key }), `/scan?from=500001400.${MINT}`);
+  // By the owner's decision of 2026-12-09 the list is home's own panel (spec S1.4): a page of it is an address of home,
+  // written and read back the same way as before, and the scanner's old list address sends its keys there.
+  const HOME = "the list's pages are addresses of home since the owner's decision of 2026-12-09";
+  assert.equal(listPath({ filter: "all", dir: "from", cursor: key }), `/?from=500001400.${MINT}`, HOME);
   assert.deepEqual(parsePage({ show: "completed", after: "junk", sort: "price" }), { filter: "completed", dir: "first" });
-  assert.equal(listPath({ filter: "all", dir: "first" }), "/scan");
-  assert.equal(listPath({ filter: "curve", dir: "first" }), "/scan?show=curve");
-  assert.equal(listPath({ filter: "completed", dir: "after", cursor: key }), `/scan?show=completed&after=500001400.${MINT}`);
-  assert.equal(listPath({ filter: "all", dir: "before", cursor: key }), `/scan?before=500001400.${MINT}`);
+  assert.equal(listPath({ filter: "all", dir: "first" }), "/", HOME);
+  assert.equal(listPath({ filter: "curve", dir: "first" }), "/?show=curve", HOME);
+  assert.equal(listPath({ filter: "completed", dir: "after", cursor: key }), `/?show=completed&after=500001400.${MINT}`, HOME);
+  assert.equal(listPath({ filter: "all", dir: "before", cursor: key }), `/?before=500001400.${MINT}`, HOME);
   for (const page of [{ filter: "curve", dir: "after", cursor: key }, { filter: "all", dir: "before", cursor: key }, { filter: "completed", dir: "first" }] as const) {
     assert.deepEqual(parsePage(Object.fromEntries(new URL(listPath(page), "https://x.test").searchParams)), page);
   }
@@ -388,18 +404,23 @@ test("paging keys: (creation slot, mint), read from the address and written back
   const read = readFileSync("lib/scan-read.ts", "utf8");
   assert.match(read, /const NEWEST_FIRST = "ORDER BY c\.created_slot DESC, c\.mint ASC";/);
   assert.match(read, /const OLDEST_FIRST = "ORDER BY c\.created_slot ASC, c\.mint DESC";/);
-  assert.ok(!/price|market_cap|quote_amount|token_amount/.test(read), "no figure of a trade is read, so none can be sorted by");
   // Every ORDER BY names its column through a table alias: a bare name would sort the text the SELECT prints ("95" above "900").
   const sql = read.split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n").replaceAll("count(*)", "c.count_all");
   const orders = [...sql.matchAll(/ORDER BY ([^`"\n)]+?)(?= LIMIT|\)|"|`|$)/gm)].map((m) => m[1].trim());
   assert.ok(orders.length >= 8, `read ${orders.length} ORDER BY clauses`);
+  // By the owner's decision of 2026-12-09 the list prints each coin's market cap, so one figure of a trade is read now
+  // (the newest trade's market_cap_after, lib/scan-read.ts CAP_JOIN) with Pyth's SOL price. Neither is ever an order of
+  // the list: no ORDER BY names a figure of a trade or a price, and the trades' amounts are still never read.
+  assert.ok(!/quote_amount|token_amount/.test(read), "no amount of a trade is read");
+  for (const order of orders) assert.ok(!/price|market_cap|amount|reserves/.test(order), `a figure of a trade sorts something: ORDER BY ${order}`);
+  assert.ok(!/ORDER BY [^\n]*(?:cap|price)\b/.test(sql), "the list is never sorted by its market cap or a price (owner's decision of 2026-12-09 adds the figures, not an order)");
   // Each key starts with a plain bound on the creation slot, so the index is entered at the key and a deep page does not walk the whole list.
   assert.match(read, /const OLDER_THAN = "c\.created_slot <= \$2::bigint AND \(/);
   assert.match(read, /const NEWER_THAN = "c\.created_slot >= \$2::bigint AND \(/);
   assert.match(read, /const FROM_KEY = "c\.created_slot <= \$2::bigint AND \(/);
   assert.match(read, /const ABOVE_KEY = "c\.created_slot >= \$1::bigint AND \(/);
   assert.ok(!/AND \(c\.created_slot [<>] \$2::bigint OR/.test(read.replace(/c\.created_slot [<>]= \$\d::bigint AND \(c\.created_slot [<>] \$\d::bigint OR/g, "")), "a key without its bound");
-  for (const order of orders) for (const term of order.split(",")) assert.match(term.trim(), /^[a-z]\.[a-z_]+(?: (?:ASC|DESC))?$/, `ORDER BY ${order}`);
+  for (const order of orders) for (const term of order.split(",")) assert.match(term.trim(), /^[a-z]\.[a-z_]+(?: (?:ASC|DESC))?(?: NULLS (?:FIRST|LAST))?$/, `ORDER BY ${order}`);
 });
 
 test("paging: every coin is shown once, newest first, walking down the list and back up", () => {
@@ -816,7 +837,8 @@ test("the switch: off, both addresses are not-found pages and nothing on the sit
   assert.equal(resolveConfig({}).scanner, false);
   assert.equal(scanHomeLink(resolveConfig({}).scanner), null);
   assert.equal(scanHomeLink(resolveConfig({ NEXT_PUBLIC_SCANNER_ENABLED: "TRUE" }).scanner), null);
-  assert.deepEqual(scanHomeLink(resolveConfig({ NEXT_PUBLIC_SCANNER_ENABLED: "true" }).scanner), { href: "/scan", label: "coin scanner" });
+  // the list is home itself since the owner's decision of 2026-12-09: the board's link goes to the home panel, still only with the switch on
+  assert.deepEqual(scanHomeLink(resolveConfig({ NEXT_PUBLIC_SCANNER_ENABLED: "true" }).scanner), { href: "#top", label: "coin scanner" }, "the board's link leads to the list on home (the owner's decision of 2026-12-09)");
   // each page refuses before it reads anything: notFound() is the first statement of the page and of its metadata
   for (const file of ["app/(site)/scan/page.tsx", "app/(site)/scan/[mint]/page.tsx"]) {
     const code = readFileSync(file, "utf8");
@@ -843,15 +865,44 @@ test("the switch: off, both addresses are not-found pages and nothing on the sit
   assert.deepEqual(offenders, []);
   assert.match(readFileSync("components/coin-showcase/CoinGrid.tsx", "utf8"), /\{scan \? /);
   assert.ok(!/scan/.test(readFileSync("app/sitemap.ts", "utf8")) && !/scan/i.test(readFileSync("next.config.ts", "utf8")));
+  // With the switch off, home and how are drawn exactly as before: the layout passes no list, the list's slot is
+  // nothing (never notFound(): that would make home itself the not-found page), and both panels keep their old tree.
+  const layout = readFileSync("app/(site)/layout.tsx", "utf8");
+  assert.match(layout, /\{CONFIG\.scanner \? <HomePanel list=\{list\} \/> : <HomePanel \/>\}/);
+  for (const file of ["app/(site)/@list/page.tsx", "app/(site)/@list/default.tsx"]) {
+    const code = readFileSync(file, "utf8").split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
+    assert.match(code, /export default function \w+\([^)]*\) \{\n  if \(!CONFIG\.scanner\) return null;/, `${file}: nothing with the switch off`);
+    assert.ok(!/notFound|generateMetadata|metadata/.test(code), `${file}: a slot is never a not-found page and names no metadata`);
+    assert.ok(!/from "@\/(?!components\/scan\/|lib\/config")/.test(code) && !/from "\./.test(code), `${file}: imports the list from components/scan only`);
+  }
+  // under a coin's view on a hard load the newest page is drawn with no pin and no refresh
+  assert.match(readFileSync("app/(site)/@list/default.tsx", "utf8"), /<HomeListBody live=\{false\} \/>/);
+  const home = readFileSync("components/panels/home/HomePanel.tsx", "utf8");
+  assert.match(home, /if \(list !== undefined\) \{/);
+  assert.match(home, /  return \(\n    <Panel id="top" className=\{s\.body\} decor=\{decor\}>\n      <HomeViews\n        head=\{<PanelTitle panel="top" as="h1" className=\{s\.title\}>\{TITLE\}<\/PanelTitle>\}\n        pitch=\{<Pitch \/>\}\n        coins=\{<Suspense fallback=\{<CoinShowcaseSlot \/>\}><CoinShowcase \/><\/Suspense>\}\n        foot=\{<SiteCredit className=\{s\.credit\} \/>\}\n      \/>\n    <\/Panel>\n  \);/, "home without the list is the old home");
+  const how = readFileSync("components/panels/how/HowPanel.tsx", "utf8");
+  assert.match(how, /className=\{CONFIG\.scanner \? `\$\{s\.how\} \$\{s\.withViews\}` : s\.how\}/, "how without the switch keeps its class");
+  assert.match(how, /\) : \(\n\s+<>\n\s+<div className=\{s\.intro\}>\n\s+\{title\}\n\s+\{intro\}\n\s+<\/div>\n\s+<LazyStory \/>\n\s+<\/>\n\s+\)\}/, "how without the switch is the old intro and story");
+  // the old /scan addresses lead to the same page of the list on home, still only with the switch on
+  assert.match(readFileSync("app/(site)/scan/page.tsx", "utf8"), /return <Suspense fallback=\{null\}><ToHome query=\{searchParams\} \/><\/Suspense>;/);
+  assert.match(readFileSync("components/scan/HomeList.tsx", "utf8"), /return redirect\(listPath\(parsePage\(await query\)\)\);/);
+  assert.equal(listPath({ filter: "all", dir: "first" }), "/");
 });
 
 // ---- the reads and the seed -------------------------------------------------------------------------------------------
 test("the reads touch only the scanner's tables and wallet_labels, are cached under their own tag, and never read a chain", () => {
   const code = readFileSync("lib/scan-read.ts", "utf8");
-  const tables = new Set([...code.matchAll(/\b(?:FROM|JOIN)\s+([a-z_]+)/g)].map((m) => m[1]));
-  assert.deepEqual([...tables].sort(), ["scan_coins", "scan_cursors", "scan_funders", "scan_holders", "scan_wallet_values", "scan_wallets", "wallet_labels"]);
-  // the two provider records are read as the scanner stored them: the site asks no provider anything, holds no key, and never reads the trades
-  assert.ok(!/scan_trades|api[._-]?key|helius/i.test(code.split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n")));
+  // A table follows FROM or JOIN; a function that gives rows (jsonb_array_elements, for a snapshot's lists) is not one.
+  const tables = new Set([...code.matchAll(/\b(?:FROM|JOIN)\s+([a-z_]+)\b(?!\s*\()/g)].map((m) => m[1]));
+  // By the owner's decision of 2026-12-09 two more of the scanner's own tables are read: scan_trades for the newest
+  // trade's market cap of a completed coin, and scan_quote_prices for Pyth's SOL price as the keeper stored it.
+  assert.deepEqual([...tables].sort(), ["scan_coins", "scan_cursors", "scan_funders", "scan_holders", "scan_quote_prices", "scan_trades", "scan_wallet_values", "scan_wallets", "wallet_labels"], "the scanner's tables and wallet_labels only (scan_trades and scan_quote_prices since 2026-12-09)");
+  // the two provider records are read as the scanner stored them: the site asks no provider anything and holds no key
+  const lines = code.split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
+  assert.ok(!/api[._-]?key|helius/i.test(lines));
+  // and of the trades it reads one figure, the newest trade's market cap of a completed coin, in one place (owner's decision of 2026-12-09)
+  assert.equal((lines.match(/scan_trades/g) ?? []).length, 1, "the trades are read in one place only");
+  assert.match(lines, /SELECT s\.market_cap_after::text AS cap FROM scan_trades s\n\s+WHERE s\.mint = c\.mint AND \(c\.complete_slot IS NOT NULL OR c\.pool IS NOT NULL\) ORDER BY s\.slot DESC, s\.tx_index DESC NULLS LAST, s\.event_index DESC LIMIT 1/, "one figure of one trade, for a completed coin only: the newest by slot, place in the block, place in the transaction");
   assert.ok(!/@solana|@bop\/sdk|Connection|rpc|fetch\(/i.test(code), "no chain read and no fetch");
   assert.equal((code.match(/"use cache";/g) ?? []).length, 2);
   // one snapshot per view: every statement goes through the read-only transaction, none straight to the pool
@@ -919,7 +970,9 @@ test("every scanner table sits in the box that scrolls sideways and says so, and
   // one line while its table really is wider (ScrollBox measures that), so a column out of sight is never a secret.
   // the coin view writes no table of its own: each of its tables is ScanParts' Table, which folds after the first rows
   assert.ok(!/<table\b|<ScrollBox/.test(readFileSync("components/scan/ScanCoin.tsx", "utf8")));
-  for (const file of ["components/scan/ScanList.tsx", "components/scan/ScanParts.tsx"]) {
+  // the list on home has no table since the owner's decision of 2026-12-09 (tiles in an <ol>): the coin view's tables remain
+  assert.ok(!/<table\b/.test(readFileSync("components/scan/HomeListView.tsx", "utf8")));
+  for (const file of ["components/scan/ScanParts.tsx"]) {
     const code = readFileSync(file, "utf8");
     const tables = code.match(/<table\b/g)?.length ?? 0;
     assert.ok(tables > 0, file);
@@ -1041,7 +1094,8 @@ test("the list claims only what it prints, and a cap is worded as a cap", () => 
   for (const line of [SCAN.holdersCaption, SCAN.buyersCaption]) assert.ok(/^Up to 100 /.test(line) && !/\bThe 100\b/i.test(line), line);
   assert.ok(/up to 100 of them/.test(SECTIONS.buyers.rule) && !/the 100 wallets/i.test(SECTIONS.buyers.rule));
   // the list's foot names the trades' read point, as the coin view does: it is not the slot of any holders figure
-  assert.match(readFileSync("components/scan/ScanList.tsx", "utf8"), /\{readAtLine\(list\.readAt\)\} \{SCAN\.startNote\}/);
+  // the list on home (the owner's decision of 2026-12-09) says the same in its foot
+  assert.match(readFileSync("components/scan/HomeList.tsx", "utf8"), /\{readAtLine\(home\.readAt\)\} \{SCAN\.startNote\}/, "the list's foot names the trades' read point (the owner's decision of 2026-12-09)");
   assert.match(readAtLine(READ), /^Trades read up to slot /);
 });
 
@@ -1108,9 +1162,11 @@ test("a page turned back to the newest end that came back short is shown as its 
   assert.equal(shortTop(list(), { filter: "curve", dir: "after", cursor: { slot: "950", mint: C } }), null);
   assert.equal(shortTop(list({ rows: [] }), back), null);
   assert.equal(shortTop(list({ state: "down" }), back), null);
-  const body = readFileSync("components/scan/ScanList.tsx", "utf8");
-  assert.match(body, /const top = shortTop\(list, page\);/);
-  assert.match(body, /const pin = top \?\? pinOf\(list, page\);/);
+  // The list on home (the owner's decision of 2026-12-09) does the same from the tiles that fit (homeShortTop), at once,
+  // only on home's own address with home shown, and keeps the hash.
+  const view = readFileSync("components/scan/HomeListView.tsx", "utf8");
+  assert.match(view, /const top = homeShortTop\(list, fit\);\n    if \(!top \|\| window\.location\.pathname !== "\/"\) return;\n    const to = `\$\{listPath\(top\)\}\$\{window\.location\.hash\}`;/);
+  assert.match(view, /if \(!live \|\| current !== "top" \|\| !Number\.isFinite\(fit\)\) return;/);
 });
 
 test("an open list stays on its rows: it is pinned to the coin it started at, and newer coins are a link", () => {
@@ -1135,14 +1191,24 @@ test("an open list stays on its rows: it is pinned to the coin it started at, an
   // the view goes to the pin before it asks for anything, so no fresh read of the newest page ever lands under the pointer
   const pulse = readFileSync("components/scan/ScanPulse.tsx", "utf8");
   const ask = pulse.slice(pulse.indexOf("const ask ="));
-  assert.ok(ask.indexOf("router.replace(pin, { scroll: false })") > 0 && ask.indexOf("router.replace(pin, { scroll: false })") < ask.indexOf("freshenScan()"));
+  assert.ok(ask.indexOf("router.replace(to, { scroll: false })") > 0 && ask.indexOf("router.replace(to, { scroll: false })") < ask.indexOf("freshenScan()"));
   assert.match(ask, /if \(pin\) \{[\s\S]*?return;\n      \}\n      const now/);
-  assert.match(readFileSync("components/scan/ScanList.tsx", "utf8"), /<ScanPulse pin=\{pin \? listPath\(pin\) : undefined\} \/>/);
+  // On home (the owner's decision of 2026-12-09) the pin keeps the hash, so it never switches the panel, and nothing
+  // runs unless the address is home's own ("/") and the home panel is the one shown: never another route's address.
+  assert.match(ask, /const to = home \? `\$\{pin\}\$\{window\.location\.hash\}` : pin;/, "the pin keeps the hash (the owner's decision of 2026-12-09)");
+  assert.match(pulse, /const here = \(\) => !home \|\| window\.location\.pathname === "\/";/);
+  assert.match(ask, /if \(!live \|\| document\.hidden \|\| !here\(\)\) return;/);
+  assert.match(pulse, /const shown = !home \|\| current === "top";/);
+  assert.match(pulse, /if \(!shown\) return;/);
+  const view = readFileSync("components/scan/HomeListView.tsx", "utf8");
+  assert.match(view, /\{live \? <ScanPulse home pin=\{pin \? listPath\(pin\) : undefined\} \/> : null\}/, "the list on home pins and refreshes only when live (the owner's decision of 2026-12-09)");
+  assert.match(view, /const pin = live \? homePin\(list, win\) : null;/);
   assert.match(readFileSync("lib/scan-read.ts", "utf8"), /page\.dir === "from" \? await q<ListRow>\(`\$\{LIST_SELECT\} WHERE \$\{where\} AND \$\{FROM_KEY\} \$\{NEWEST_FIRST\} LIMIT \$1`/);
 });
 
 test("the pager keeps its three links in place, a page turn is announced, and focus comes back to the coin that was opened", () => {
-  const view = readFileSync("components/scan/ScanList.tsx", "utf8");
+  // the list is on home since the owner's decision of 2026-12-09: the same pager, built from the tiles shown (homeLinks)
+  const view = readFileSync("components/scan/HomeListView.tsx", "utf8");
   const pager = view.slice(view.indexOf("<nav className={c.pager}"), view.indexOf("</nav>", view.indexOf("<nav className={c.pager}")));
   // three links, none of them inside a condition: a link with nowhere to go is marked, not removed
   assert.equal((pager.match(/<TurnLink /g) ?? []).length, 3);
@@ -1152,7 +1218,7 @@ test("the pager keeps its three links in place, a page turn is announced, and fo
   assert.match(links, /aria-disabled=\{off \? "true" : undefined\}/);
   assert.match(links, /onClick=\{off \? \(event: MouseEvent<HTMLAnchorElement>\) => event\.preventDefault\(\) : undefined\}/);
   // the turn is said: a status line that is always there, holding the times of the first and last coin listed
-  assert.match(view, /<p className="sr-only" role="status">\{pageStatus\(list\)\}<\/p>/);
+  assert.match(view, /<p className="sr-only" role="status">\{homePageStatus\(list, win\)\}<\/p>/, "the page turn is said on home too (the owner's decision of 2026-12-09)");
   const list: ScanList = { state: "ok", rows: [listCoin(), listCoin({ mint: A, createdAt: "2027-01-05T13:10:00.000Z" })], newer: null, older: null, readAt: READ, network: "localnet" };
   assert.equal(pageStatus(list), "Listing coins created from 2027-01-05 13:10 to 2027-01-05 13:58 UTC.");
   assert.equal(pageStatus({ ...list, rows: [] }), null);
@@ -1202,6 +1268,25 @@ test("home carries the scanner's address and two words only: not its deck, not i
   assert.match(css, /\.ticker \{ display: block;/);
   assert.match(css, /\.table thead \.long \{ min-width: 6\.5rem; \}/);
   assert.ok(!/\.clock\b/.test(css));
+});
+
+test("with the switch on, home is the list and how holds the pitch; each part answers only while it is on screen (the owner's decision of 2026-12-09)", () => {
+  // the list gives focus back to the coin that was opened: ReturnFocus finds the list by its mark
+  const view = readFileSync("components/scan/HomeListView.tsx", "utf8");
+  assert.match(view, /data-scan="list"/);
+  assert.match(view, /<ReturnFocus \/>/);
+  // the tile's name opens the coin's view through OpenLink, so closing it goes back to the same page of the list
+  assert.match(view, /<OpenLink href=\{tile\.href\} className=\{c\.open\}>\{tile\.name\}<\/OpenLink>/);
+  assert.equal((readFileSync("components/scan/ScanCoin.tsx", "utf8").match(/closeHref=\{HOME_LIST_PATH\}/g) ?? []).length, 2, "a coin's view closes to the list on home");
+  // the story's arrow keys and its play step only while the story view is shown; the board refreshes only where it is shown
+  assert.match(readFileSync("components/panels/how/HowStory.tsx", "utf8"), /const shown = current === "how" && view === "story";/);
+  assert.match(readFileSync("components/panels/how/HowViews.tsx", "utf8"), /<BoardShown value=\{current === "how" && view === "pitch"\}>/);
+  assert.match(readFileSync("components/coin-showcase/useBoardPulse.ts", "utf8"), /const home = placed \?\? current === "top";/);
+  // every visible line of home's strip and of the how switch comes from home's copy file
+  const home = readFileSync("components/panels/home/HomePanel.tsx", "utf8");
+  assert.match(home, /<PanelTitle panel="top" as="h1" className=\{s\.stripTitle\}>\{TITLE\}<\/PanelTitle>/);
+  assert.match(home, /\{STRIP_LINE\}/);
+  assert.match(home, /<Button href="#launch" size="m" className=\{s\.stripGo\}>\{ACTION\}<\/Button>/);
 });
 
 // ---- the facts of migration 0008: what compares wallets with each other ------------------------------------------------

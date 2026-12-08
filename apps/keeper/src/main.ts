@@ -91,6 +91,8 @@ async function main(): Promise<void> {
           if (wanted && !cfg.scannerIdentityKey) slog.warn("a provider lookup is switched on (SCANNER_IDENTITY_ENABLED, SCANNER_FUNDERS_ENABLED or SCANNER_VALUES_ENABLED) and HELIUS_API_KEY is not set: no lookup is made");
           else if (identity && scanCluster !== "mainnet-beta") slog.warn("the provider lookups are for mainnet-beta wallets: none is made on this cluster", { cluster: scanCluster });
           scanner = new Scanner({ cfg: cfg.scanner, source: new BlockFollower(scanConnection, { commitment: cfg.scanner.commitment, concurrency: cfg.scanner.blockConcurrency }), repo: scanRepo, log: slog, connection: scanConnection, cluster: scanCluster, identity });
+          // The SOL/USD price: with its switch, and on mainnet-beta only, through the scanner's own connection. No key.
+          if (cfg.scanner.price.enabled && !scanner.priceOn) slog.warn("SCANNER_PRICE_ENABLED is set, and the SOL/USD price is read on mainnet-beta only: none is read on this cluster", { cluster: scanCluster });
           slog.info("scanner on", { cluster: sv.cluster, rpcHost: hostOf(cfg.scannerRpcUrl ?? cfg.rpcUrl), ownNode: own, ...cfg.scanner });
           if (!own && sv.cluster !== "local") slog.warn("the scanner reads through the keeper's own RPC_URL and shares its rate limit with the cranks; on a public cluster give it SCANNER_RPC_URL, or run it as a service of its own (src/scanner/main.ts)");
         }

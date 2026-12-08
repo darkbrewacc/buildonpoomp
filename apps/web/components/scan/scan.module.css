@@ -112,6 +112,8 @@
 
 .foot { display: grid; gap: var(--space-1); padding-top: var(--space-2); }
 .status { color: var(--ink); font-size: var(--step-small); font-weight: 600; }
+/* home's list on a phone: the shell's status line under the panel already says this site's network and the not-affiliated line */
+@media (max-width: 47.999rem) { .statusTail { display: none; } }
 /* in a dialog's lede (LedeWithStatus) the status sentence takes a line of its own: on a phone it began mid-line and broke after three words */
 strong.status { display: block; margin-top: var(--space-1); text-wrap: balance; }
 
@@ -137,3 +139,11 @@ strong.status { display: block; margin-top: var(--space-1); text-wrap: balance; 
   /* The pager's three links are always there, so on a phone they close up to stay on one line. */
   .pager .pill { padding: 0 var(--space-3); }
 }
+
+/* ---- A coin's view: its picture and market cap at the head, and the safety score's checks (2026-12-09). ---- */
+.coinHead { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+.coinMc { display: grid; gap: 0.125rem; min-width: 0; }
+.checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr)); gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.check { display: grid; align-content: start; gap: 0.125rem; min-width: 0; padding: var(--space-3); border-radius: var(--radius-inner); background: var(--tile); color: var(--tile-ink); }
+.check p { margin: 0; }
+.check[data-points]:not([data-points^="0 "]) { background: var(--pill-negative-bg); }

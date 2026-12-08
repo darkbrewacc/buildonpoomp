@@ -1,0 +1,186 @@
+/* The coin scanner's list on home (spec S1.1 to S1.3, the owner's decision of 2026-12-09). A paper sheet in the home
+   panel: a header row (title, filters, pager), the tiles, and a foot. Tokens only (app/globals.css; the sheet is
+   data-field="paper" plus data-ui, so the measured pill pairs, --tile, --active and --fs-small apply). An Operate
+   surface: nothing moves but a tile's background on a fine pointer's hover (150ms) and the copy button's icon swap.
+   With scripts (html.js) the sheet takes the rest of the panel and shows only the tiles that fit in whole rows
+   (HomeListView measures them); without scripts every tile shows and the panel scrolls inside its card. */
+
+.sheet {
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: var(--space-1);
+  min-width: 0; min-height: 0; padding: var(--space-3); border-radius: var(--radius-tile);
+  background: var(--field); color: var(--ink);
+}
+:global(html.js) .sheet { height: 100%; }
+
+/* ---- The header row: the title, the filters, the pager. One row where it fits, wrapping on a phone. ---- */
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); min-width: 0; padding-block-end: var(--space-1); }
+.title { margin: 0; padding-inline-start: var(--space-2); font-size: var(--step-lead); line-height: 1.1; text-wrap: balance; }
+.filters, .pager { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.pager { margin-inline-start: auto; }
+.pill {
+  display: inline-flex; align-items: center; justify-content: center; min-width: var(--target); min-height: var(--target); padding: 0 var(--space-4);
+  border-radius: var(--radius-round); background: var(--tile); color: var(--tile-ink);
+  font-size: var(--step-small); font-weight: 600; line-height: 1; text-decoration: none; white-space: nowrap;
+  -webkit-user-select: none; user-select: none;
+  transition: background-color var(--t-hover) ease, color var(--t-hover) ease, transform var(--t-press) var(--ease-out);
+}
+.pill[aria-current] { background: var(--button); color: var(--button-ink); }
+.pill[aria-disabled="true"] { background: transparent; color: var(--muted); cursor: default; }
+.pill:focus-visible { border-radius: var(--radius-round); }
+@media (prefers-reduced-motion: no-preference) {
+  .pill:not([aria-disabled="true"]):active { transform: scale(var(--press)); }
+}
+@media (hover: hover) and (pointer: fine) {
+  .pill:not([aria-current]):not([aria-disabled="true"]):hover { background: var(--active); }
+}
+/* A dense desktop row: 40px under a fine pointer. */
+@media (pointer: fine) { .pill { min-width: 2.5rem; min-height: 2.5rem; padding: 0 var(--space-3); } }
+/* The pager's icons show on a phone only, where its words are read to a screen reader and not shown. */
+.turnIcon { display: none; width: 1.25rem; height: 1.25rem; flex: none; }
+@media (max-width: 47.999rem) {
+  .sheet { padding: var(--space-2); }
+  .title { font-size: var(--step-body); }
+  .filters .pill { padding: 0 var(--space-3); }
+  .pager .pill { justify-content: center; min-width: var(--target); padding: 0; }
+  .turnIcon { display: block; }
+  .turnWords { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  /* the title and the pager share the first row; the filters take the second */
+  .bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title pager" "filters filters"; }
+  .bar > h2 { grid-area: title; }
+  .bar > nav:not(.pager) { grid-area: filters; }
+  .pager { grid-area: pager; }
+  /* a phone has room for the name or the ticker, and the name is the link: the ticker is in the coin's view */
+  .ticker { display: none; }
+}
+
+/* ---- The tiles. Columns of at least 20rem: one on a phone, two on a tablet, three at 1280 to 1440. ---- */
+.tiles {
+  position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+  grid-auto-rows: auto; align-content: start; align-items: stretch; gap: var(--space-1);
+  min-width: 0; min-height: 0; margin: 0; padding: 0; list-style: none;
+}
+:global(html.js) .tiles { overflow: hidden; }
+.tiles > li { display: grid; min-width: 0; }
+.tiles > li[hidden] { display: none; }
+
+.tile {
+  position: relative; display: grid; grid-template-columns: 2.5rem minmax(0, 1fr) auto; grid-template-rows: auto auto;
+  align-items: center; align-content: center; column-gap: var(--space-2); min-width: 0;
+  padding: var(--space-1);
+  border-radius: var(--radius-inner); background: var(--tile); color: var(--tile-ink);
+  transition: background-color var(--t-hover) ease; /* a tens-a-day hover: 150ms or less (MIFB; --t-hover is 150ms on data-ui) */
+}
+.tile[data-low] { grid-template-rows: auto auto auto; }
+.tile:has(.open:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
+@media (hover: hover) and (pointer: fine) {
+  .tile:hover { background: var(--active); }
+}
+
+/* The picture: two lines tall, the letters always under it. */
+.pic {
+  grid-column: 1; grid-row: 1 / 3; position: relative; display: grid; place-items: center; width: 2.5rem; height: 2.5rem;
+  overflow: hidden; border-radius: calc(var(--radius-inner) - var(--space-1)); background: var(--mint-soft);
+  outline: 1px solid oklch(0 0 0 / 0.1); outline-offset: -1px;
+}
+.pic[data-tone="green"] { background: var(--green); }
+.pic[data-tone="butter"] { background: var(--butter); }
+.pic[data-tone="peach"] { background: var(--peach); }
+.pic[data-tone="blush"] { background: var(--blush); }
+.pic[data-tone="mint"] { background: var(--mint-soft); }
+.letters { grid-area: 1 / 1; color: var(--deep); font-family: var(--font-display); font-size: var(--step-small); font-weight: 700; line-height: 1; }
+.picImg { grid-area: 1 / 1; position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+
+/* Line 1: the name (the tile's link), the ticker, the score. */
+.line1 { grid-column: 2; grid-row: 1; display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
+.open {
+  flex: 0 1 auto; min-width: 0; overflow: hidden; color: inherit; font-weight: 700; line-height: 1.25;
+  text-decoration: none; text-overflow: ellipsis; white-space: nowrap;
+}
+/* The name's link covers the whole tile; only the copy button sits above it. */
+.open::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.open:focus-visible { outline: none; }
+.ticker { flex: 0 4 auto; min-width: 4ch; max-width: 9ch; overflow: hidden; color: var(--muted); font-size: var(--fs-small); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.badge {
+  flex: none; margin-inline-start: auto; align-self: center; padding: 0.125rem var(--space-2); border-radius: var(--radius-round);
+  background: var(--pill-neutral-bg); color: var(--pill-neutral-ink); font-size: var(--fs-small); font-weight: 700; line-height: 1.2;
+}
+.badge[data-low] { background: var(--pill-negative-bg); color: var(--pill-negative-ink); }
+.unscored { flex: none; margin-inline-start: auto; color: var(--muted); font-size: var(--fs-small); line-height: 1.2; white-space: nowrap; }
+
+/* Line 2: the market cap, the age, the short address. */
+.line2 {
+  margin: 0;
+  grid-column: 2; grid-row: 2; display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; overflow: hidden;
+  color: var(--muted); font-size: var(--fs-small); line-height: 1.25; white-space: nowrap;
+}
+.mc { color: var(--tile-ink); font-weight: 600; }
+.mcLabel { color: var(--muted); font-weight: 600; margin-inline-end: 0.25em; }
+.age { flex: none; }
+.addr { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* Line 3, a low score only: its top reason, cut, and how many other checks took points. */
+.reason {
+  margin: 0;
+  grid-column: 2 / 4; grid-row: 3; display: flex; align-items: baseline; gap: var(--space-2); min-width: 0;
+  color: var(--pill-negative-ink); font-size: var(--fs-small); line-height: 1.25; white-space: nowrap;
+}
+.reasonText { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.more { flex: none; color: var(--muted); }
+
+/* The copy button: a small icon, a full target drawn past it, above the name's link. */
+.copy {
+  grid-column: 3; grid-row: 1 / 3; position: relative; z-index: 1; display: grid; place-items: center;
+  width: 2rem; height: 2rem; margin: 0; padding: 0; border: 0; border-radius: var(--radius-round);
+  background: transparent; color: var(--tile-ink); cursor: pointer;
+  transition: background-color var(--t-hover) ease, transform var(--t-press) var(--ease-out);
+}
+.copy::after { content: ""; position: absolute; top: 50%; left: 50%; width: var(--target); height: var(--target); translate: -50% -50%; }
+@media (pointer: fine) { .copy::after { width: 2.5rem; height: 2.5rem; } }
+.copy:focus-visible { border-radius: var(--radius-round); }
+@media (prefers-reduced-motion: no-preference) { .copy:active { transform: scale(var(--press)); } }
+@media (hover: hover) and (pointer: fine) { .copy:hover { background: var(--paper); } }
+.copyIcons { display: inline-grid; }
+.copyIcon { grid-area: 1 / 1; width: 1rem; height: 1rem; opacity: 0; }
+.copyIcon[data-on] { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .copyIcon { transform: scale(0.25); filter: blur(4px); transition: opacity var(--t-swap) var(--ease-swap), transform var(--t-swap) var(--ease-swap), filter var(--t-swap) var(--ease-swap); }
+  .copyIcon[data-on] { transform: none; filter: none; }
+}
+@media (prefers-reduced-motion: reduce) { .copyIcon { transition: opacity var(--t-fade) ease; } }
+
+/* One line instead of tiles: off, down, empty. */
+.message { margin: 0; padding: var(--space-4); border-radius: var(--radius-inner); background: var(--tile); color: var(--tile-ink); align-self: start; }
+
+/* ---- The foot: the disclaimer and the status always; the rules and the read on wide, tall screens, else folded. ---- */
+.foot { position: relative; display: grid; gap: 0.125rem var(--space-3); min-width: 0; padding-inline: var(--space-2); color: var(--muted); font-size: var(--fs-small); line-height: 1.35; }
+.foot p { margin: 0; max-width: none; }
+.wide { display: none; }
+.details { min-width: 0; }
+/* The summary is one line of text; its target is drawn past it (44px, 40px under a fine pointer). */
+.details > summary {
+  position: relative; display: inline-block; color: var(--ink); font-weight: 600; cursor: pointer;
+  text-decoration: underline; text-underline-offset: 0.2em; list-style: none;
+}
+.details > summary::after { content: ""; position: absolute; left: calc(var(--space-2) * -1); right: calc(var(--space-2) * -1); top: 50%; height: var(--target); translate: 0 -50%; }
+@media (pointer: fine) { .details > summary::after { height: 2.5rem; } }
+.details > summary::-webkit-details-marker { display: none; }
+.details > summary:focus-visible { border-radius: var(--space-1); }
+.details > p { padding-block: var(--space-1); }
+/* Wide: the disclaimer, the status and the fold in one row; the fold opens over the tiles, on paper with an edge. */
+@media (min-width: 64rem) {
+  .foot { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) auto; align-items: start; }
+  .wide { grid-column: 1 / -1; }
+  .details { position: static; }
+  .details > p {
+    position: absolute; z-index: 2; right: 0; bottom: calc(100% + var(--space-2)); width: min(40rem, 100%);
+    padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-inner); background: var(--paper); color: var(--ink);
+  }
+}
+@media (min-width: 64rem) and (min-height: 50rem) {
+  .wide { display: block; }
+  .details { display: none; }
+}
+
+/* The larger picture at the head of a coin's view. */
+.pic[data-size="l"] { grid-row: auto; width: 3.5rem; height: 3.5rem; border-radius: var(--radius-inner); }
+.pic[data-size="l"] .letters { font-size: var(--step-body); }

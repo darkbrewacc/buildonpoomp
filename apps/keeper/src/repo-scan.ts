@@ -1,9 +1,10 @@
-// The coin scanner's SQL (docs/SCANNER.md; tables of 0006_scanner.sql, 0007_scanner_labels.sql and 0008_scanner_signals.sql).
+// The coin scanner's SQL (docs/SCANNER.md; tables of 0006_scanner.sql, 0007_scanner_labels.sql, 0008_scanner_signals.sql
+// and 0009_scanner_prices.sql).
 //
 // `Repo` (repo.ts) is the vault keeper's SQL. The scanner writes other tables
 // (`scan_coins`, `scan_trades`, `scan_wallets`, `scan_holders`,
-// `scan_cursors`, `scan_identity_checks`, `scan_funders`, `scan_wallet_values`, and `wallet_labels` rows of the
-// identity lookup) and reads none of the keeper's, so its queries live here,
+// `scan_cursors`, `scan_identity_checks`, `scan_funders`, `scan_wallet_values`, `scan_quote_prices`, and
+// `wallet_labels` rows of the identity lookup) and reads none of the keeper's, so its queries live here,
 // behind `ScanRepo`, and the scanner can be tested with a fake.
 //
 // HOW A BLOCK IS WRITTEN: `ScanRepo.tx` opens one database transaction and
@@ -107,6 +108,35 @@ export interface ScanWalletValueAnswer {
   totalUsd: string;
   /** False: the wallet has more valued holdings than the page that was read, so `totalUsd` is a floor. */
   complete: boolean;
+}
+
+/**
+ * One SOL/USD read, as `scan_quote_prices` stores it (migration 0009): Pyth's integers as Pyth stores them, never a
+ * float. A price in US dollars is `price` x 10^`expo` per whole quote token.
+ */
+export interface ScanQuotePriceRow {
+  /** The quote token priced: the wrapped SOL mint. One row per quote mint. */
+  quoteMint: string;
+  /** US dollars per whole quote token, in units of 10^`expo` (an i64; above 0, as the table's check says). */
+  price: bigint;
+  /** Pyth's confidence interval, in the same units (a u64). */
+  conf: bigint;
+  /** The exponent of `price` and `conf` (SOL/USD: -8). */
+  expo: number;
+  /** When Pyth priced it, unix seconds. The row is replaced only by a read with a later one. */
+  publishTime: bigint;
+  /** The slot the update was posted to the account in; null = the read did not give it. */
+  postedSlot: bigint | null;
+  /** The slot of the node's answer the price was read from. */
+  readSlot: number;
+  /** When the scanner read it. */
+  readAt: Date;
+  /** The price feed account it was read from. */
+  account: string;
+  /** The feed id that account carried, as 64 hex digits. */
+  feedId: string;
+  /** The network it was read on. */
+  cluster: ScanCluster;
 }
 
 /** What the scanner needs to know about a coin it has a row for. */
@@ -357,6 +387,13 @@ export interface ScanRepo {
   valuesDue(q: ScanValuesDueQuery): Promise<string[]>;
   /** Overwrites the address's one `scan_wallet_values` row. */
   saveWalletValue(answer: ScanWalletValueAnswer): Promise<void>;
+  /**
+   * Writes the quote mint's one `scan_quote_prices` row when there is none, or when the stored row's publish time is
+   * older than `row.publishTime`. A price never goes back in time: a read Pyth published at the same moment or
+   * earlier (the same price read again, a node that answers from an older slot, a second scanner) writes nothing.
+   * True when the row was written. One statement of its own, not part of a block's transaction (`ScanTx`).
+   */
+  savePrice(row: ScanQuotePriceRow): Promise<boolean>;
   /** Deletes at most `limit` `scan_trades` rows with a block time before `before`, oldest first. Returns how many went. */
   pruneTrades(before: Date, limit: number): Promise<number>;
   close(): Promise<void>;
@@ -868,6 +905,21 @@ export class PgScanRepo implements ScanRepo {
        ON CONFLICT (address) DO UPDATE SET checked_at = EXCLUDED.checked_at, found = true, total_usd = EXCLUDED.total_usd, complete = EXCLUDED.complete`,
       [a.address, a.checkedAt, a.totalUsd, a.complete],
     );
+  }
+
+  async savePrice(row: ScanQuotePriceRow): Promise<boolean> {
+    // The WHERE: a row is replaced only by a read with a later publish time, so the price never goes back. Pyth's
+    // integers go in as decimal text (NUMERIC and BIGINT), never through a float; publish_time is Pyth's unix second.
+    const r = await this.pool.query(
+      `INSERT INTO scan_quote_prices (quote_mint, price, conf, expo, publish_time, posted_slot, read_slot, read_at, account, feed_id, cluster, source)
+       VALUES ($1, $2, $3, $4, to_timestamp($5::bigint), $6, $7, $8, $9, $10, $11, 'pyth')
+       ON CONFLICT (quote_mint) DO UPDATE SET price = EXCLUDED.price, conf = EXCLUDED.conf, expo = EXCLUDED.expo, publish_time = EXCLUDED.publish_time,
+             posted_slot = EXCLUDED.posted_slot, read_slot = EXCLUDED.read_slot, read_at = EXCLUDED.read_at, account = EXCLUDED.account,
+             feed_id = EXCLUDED.feed_id, cluster = EXCLUDED.cluster, source = EXCLUDED.source
+        WHERE scan_quote_prices.publish_time < EXCLUDED.publish_time`,
+      [row.quoteMint, text(row.price), text(row.conf), row.expo, text(row.publishTime), row.postedSlot === null ? null : text(row.postedSlot), row.readSlot, row.readAt, row.account, row.feedId, row.cluster],
+    );
+    return (r.rowCount ?? 0) > 0;
   }
 
   async pruneTrades(before: Date, limit: number): Promise<number> {

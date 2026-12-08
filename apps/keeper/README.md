@@ -229,7 +229,7 @@ Not built: priority-fee escalation when a reading does not land, the "no reading
 
 Design and what waits on the owner: `docs/SCANNER.md`. Status: built and tested on this machine with a fake node and a throwaway PostgreSQL. It has never read a public cluster, and nothing of it is deployed or switched on.
 
-A second indexer beside the keeper's own tasks. It reads pump.fun's programs (the curve program and PumpSwap), so it sees every pump.fun coin whether or not it was launched here, and it writes the tables of `0006_scanner.sql` and `0007_scanner_labels.sql`. It prints facts with the slot they were read at: no score, no verdict, no advice.
+A second indexer beside the keeper's own tasks. It reads pump.fun's programs (the curve program and PumpSwap), so it sees every pump.fun coin whether or not it was launched here, and it writes the tables of `0006_scanner.sql`, `0007_scanner_labels.sql` and `0008_scanner_signals.sql` and, for the SOL/USD price, of `0009_scanner_prices.sql`. It prints facts with the slot they were read at: no score, no verdict, no advice.
 
 It is **off unless `SCANNER_ENABLED=true`**. With it off, nothing of it runs, reads or writes, and `/healthz` says `"scanner":null`.
 
@@ -241,7 +241,7 @@ It is **off unless `SCANNER_ENABLED=true`**. With it off, nothing of it runs, re
 
 **Mainnet.** `src/scanner/guards.ts`: on mainnet-beta it does not start without `EXPECTED_CLUSTER=mainnet-beta`, `KEEPER_MAINNET_APPROVED` set to the keeper's own approval phrase, and an https `RPC_URL` (`SCANNER_RPC_URL` when that is the node it reads). A node that does not say which cluster it is reads as a refusal. Inside the keeper the keeper's own guard has already passed by then; the service of its own makes the same check itself.
 
-Six tasks:
+Seven tasks:
 
 | Task | Every | What it does |
 |---|---|---|
@@ -250,6 +250,7 @@ Six tasks:
 | `scanIdentity` | `SCANNER_IDENTITY_INTERVAL_SECS` (300) | off unless switched on (below): asks a provider's identity lookup about up to `SCANNER_IDENTITY_MAX_REQUESTS_PER_TICK` (10) wallets the scanner already holds, and stores a label for each one the provider lists as a "Key Opinion Leader" |
 | `scanFunders` | `SCANNER_FUNDERS_INTERVAL_SECS` (300) | off unless switched on (below): asks the same provider's funding lookup who sent up to `SCANNER_FUNDERS_MAX_REQUESTS_PER_TICK` (10) early buyers, creators and labelled wallets their first SOL, and stores one `scan_funders` row per wallet |
 | `scanValues` | `SCANNER_VALUES_INTERVAL_SECS` (300) | off unless switched on (below): asks the same provider's balances lookup what it values the holdings of up to `SCANNER_VALUES_MAX_REQUESTS_PER_TICK` (10) holders at, and stores one figure per wallet in `scan_wallet_values` |
+| `scanPrice` | `SCANNER_PRICE_INTERVAL_SECS` (60) | off unless switched on (below): reads Pyth's SOL/USD price from its two price feed accounts in one call through the scanner's own node, and stores the newest valid read in `scan_quote_prices` when it is newer than the stored one. No key |
 | `scanPrune` | `SCANNER_PRUNE_INTERVAL_SECS` (60) | deletes up to `SCANNER_PRUNE_BATCH` (20000) `scan_trades` rows older than `SCANNER_TRADE_DAYS` (7), oldest first. `scan_wallets` is never touched |
 
 **The source** (`src/scanner/source.ts`). A source hands over fetched transactions with their signatures, one slot at a time in chain order, and says the last slot it fully delivered. One is built, the block follower, on `getSlot`, `getBlocks` and `getBlock` only (full transactions, `maxSupportedTransactionVersion` from the SDK). It keeps the transactions that name a pump.fun program, among their own keys or the ones a lookup table loads, and drops failed ones (a failed transaction emitted nothing). A streaming source would be a second class behind the same interface; none is built.
@@ -290,7 +291,7 @@ A snapshot also writes `scan_holders.labelled`: the balance of every wallet with
 
 A snapshot also writes `scan_holders.early` (migration `0008`): the balance, from the same read, of every wallet whose first buy of the coin was in its first 10 slots (`SCAN_EARLY_SLOTS`), of the coin's creator and of the wallet that sent its creation, each only when it held more than zero, at any rank, at most 500 (`SCAN_EARLY_MAX`; `early_capped` says when the list was cut, and a sum over it is then a floor). The wallets come from one query (`earlyWallets`), with no further call to the node. `early` is NULL, not an empty list, until one source has read the coin's first 10 slots whole (it started below the creation slot and its cursor is at or past creation slot + 9): a short list would understate what those wallets hold. A coin measured before that is due once more as soon as it holds, whether or not it traded again (`holdersDue`), and that snapshot stores the list. A snapshot from before migration 0008 is taken once more the same way, when the coin's creation is on file and its first slots were read. `taken_at` is the time the pass read the label set, just before its first read of the node, for every snapshot of the pass: a label added while the pass runs is then always newer than the snapshots it is not in.
 
-**`/healthz`** carries `scanner`: the source, the cursor slot, the newest slot and how far behind the cursor was at the last pass, why the last pass stopped (`cap`, `budget`, `missing_block`, `gap`, `fork`, `tip_below_cursor`, `no_metadata`, `undecoded`), `stalledPasses`, `undecodedSlot` (the slot it is held at by an event it does not decode, or null), running totals (with `identityRequests`, `identityLabels`, `fundersRequests`, `fundersStored`, `valuesRequests` and `valuesStored`), `cluster` (the network it reads), `identity`, `funders` and `values` (each `on`, and `paused` with a fixed word or null), and the six tasks with a fixed error word and never an error's text.
+**`/healthz`** carries `scanner`: the source, the cursor slot, the newest slot and how far behind the cursor was at the last pass, why the last pass stopped (`cap`, `budget`, `missing_block`, `gap`, `fork`, `tip_below_cursor`, `no_metadata`, `undecoded`), `stalledPasses`, `undecodedSlot` (the slot it is held at by an event it does not decode, or null), running totals (with `identityRequests`, `identityLabels`, `fundersRequests`, `fundersStored`, `valuesRequests`, `valuesStored`, `priceReads`, `priceSaved` and `priceRefused`), `cluster` (the network it reads), `identity`, `funders` and `values` (each `on`, and `paused` with a fixed word or null), `price` (`on`, `publishedAt`, `missedPasses` and the fixed words of the last pass's refusals; "The SOL/USD price" below), and the seven tasks with a fixed error word and never an error's text.
 
 Two scanners on one database do not change a figure (the cursor row is locked while a slot is written); the second one only costs RPC calls.
 
@@ -363,6 +364,19 @@ Each has its own switch, and each is **on only when** its switch is `true`, `HEL
 - The funding lookup asks about a wallet with a record once, ever, so its use falls off as wallets repeat; the ceiling is reached only while new early buyers keep arriving. The wallet value lookup asks again every 24 hours, so it can sit at its ceiling for good: one coin's 100 largest holders are 100 requests, which is 10 passes, 50 minutes at the defaults.
 - Coverage is thin at the defaults, as for the identity lookup: most holders of most coins are never looked up, and the site prints those as "Not measured yet". Raising a cap raises the cost with it.
 
+### The SOL/USD price (off by default)
+
+Code: `src/scanner/price.ts`, with `decodePriceUpdate` of `@bop/sdk` (`packages/sdk/src/pyth.ts`), and migration `0009_scanner_prices.sql` (the owner's decision of 2026-12-09). **It has never read a public cluster**: the tests hand the task two real reads of the two accounts, kept as a fixture (`packages/sdk/test/fixtures/pyth-sol-usd.json`), through a fake node.
+
+The site prints a SOL coin's market cap in US dollars only from a price the scanner stored. The `scanPrice` task reads Pyth's SOL/USD price from the raw bytes of Pyth's two sponsored SOL/USD price feed accounts (`PYTH_SOL_USD_ACCOUNTS` of the SDK: the account of Pyth's receiver program and the one of its "Core Compatible" receiver), both in one `getMultipleAccounts` call at `confirmed`, through the scanner's own node. No other service is asked and no key is used.
+
+- **On only when** `SCANNER_PRICE_ENABLED=true` and the scanner reads mainnet-beta: SOL on another network has no US dollar price. Anything else: the task reads nothing and `/healthz` says `"price":{"on":false,...}`. The switch set on another network is a warning in the log at start.
+- **What is taken.** An account's bytes are taken only when `decodePriceUpdate` passes them: the owner is the expected receiver, the account is 134 bytes, it starts with the PriceUpdateV2 discriminator, its verification is Full, its feed id is SOL/USD's, the price is above 0, and the confidence interval is at most 2% of the price. The task refuses one thing more, `publish-time`: a publish time not above 0, or more than 60 seconds ahead of the scanner's clock (such a row would read as fresh and hold the table, since only a newer publish time replaces it). An account the node does not have is `missing`. Every refusal is a fixed word.
+- **What is stored.** Of the reads taken, the one with the newest publish time (on a tie, the receiver's account), in the one `scan_quote_prices` row of the wrapped SOL mint, and only when it is newer than that row: a read as old as the row, or older, writes nothing. Every figure is the integer Pyth stores (price and confidence in units of 10^expo US dollars), never a float. The row also keeps the slot Pyth posted the update in, the slot of the node's answer, the time of the read, the account, the feed id and the network.
+- **What the site does with it.** It prints US dollars only from a mainnet-beta row whose publish time is at most 300 seconds (`PYTH_PRICE_MAX_AGE_SECS`) before its own read, and figures stay in SOL otherwise. So when reads stop, the site goes back to SOL by itself within five minutes.
+- **When no price comes.** A pass that ends with no price the site could print (every account refused or missing, or the newest read older than 300 seconds) is a warning at once and an `ALERT` every 10 passes in a row; the next good pass logs `the SOL/USD price is back`. `/healthz` carries `"price":{"on":...,"publishedAt":...,"missedPasses":...,"refused":[...]}` (fixed words, no address) and the totals `priceReads` (calls in passes that completed), `priceSaved` (rows written) and `priceRefused` (accounts refused or missing). A pass whose node read or database write fails is not one of these: like every scanner task it is a `scanner task failed` line and `"failing":true` under `scanner.tasks.scanPrice`, and it counts in none of the totals.
+- **Its cost, by arithmetic** (counted from the settings, not measured): **one call a pass for both accounts**. A pass every `SCANNER_PRICE_INTERVAL_SECS` (60 by default; 10 to 3,600 allowed) is 86,400 / 60 = **1,440 calls a day**; 8,640 at 10 s, 24 at 3,600 s. Each answer is two accounts of 134 bytes. The call goes to the scanner's node and counts against its plan like any other call; what a call costs is on the provider's own pages. Nothing here is priced.
+
 ### The labels tool: `npm run labels`
 
 `src/labels.ts`. It reads a file the owner supplies and `DATABASE_URL`; it fetches nothing and reads no node and no key.
@@ -387,12 +401,13 @@ Not deployed, and nothing here creates a service. These are the names only; ever
 |---|---|
 | `SCANNER_ENABLED` | the switch |
 | `SCANNER_RPC_URL` | the mainnet node (https). It carries the provider's key, so it is a secret |
-| `DATABASE_URL`, `DATABASE_SSL` | the database, with `0006`, `0007` and `0008` applied, holding no other network's scan rows |
+| `DATABASE_URL`, `DATABASE_SSL` | the database, with `0006`, `0007` and `0008` applied (and `0009` for the SOL/USD price), holding no other network's scan rows |
 | `EXPECTED_CLUSTER` | the network the owner means the service to read |
 | `KEEPER_MAINNET_APPROVED` | the approval phrase of `src/scanner/guards.ts`, typed by the owner |
 | `SCANNER_IDENTITY_ENABLED`, `HELIUS_API_KEY` | only for the identity lookups; the second is a secret |
 | `SCANNER_FUNDERS_ENABLED`, `SCANNER_VALUES_ENABLED` | only for the funding and the wallet value lookups; each needs `HELIUS_API_KEY` too |
-| optional | `IDENTITY_RECHECK_DAYS`, `SCANNER_IDENTITY_INTERVAL_SECS`, `SCANNER_IDENTITY_MAX_REQUESTS_PER_TICK`, `SCANNER_IDENTITY_MAX_COINS_PER_TICK`, `FUNDER_RECHECK_DAYS`, `SCANNER_FUNDERS_INTERVAL_SECS`, `SCANNER_FUNDERS_MAX_REQUESTS_PER_TICK`, `SCANNER_FUNDERS_MAX_COINS_PER_TICK`, `VALUE_RECHECK_HOURS`, `SCANNER_VALUES_INTERVAL_SECS`, `SCANNER_VALUES_MAX_REQUESTS_PER_TICK`, `SCANNER_VALUES_MAX_COINS_PER_TICK`, and the other `SCANNER_*` settings of `.env.example` |
+| `SCANNER_PRICE_ENABLED` | only for the SOL/USD price; it needs no key |
+| optional | `IDENTITY_RECHECK_DAYS`, `SCANNER_IDENTITY_INTERVAL_SECS`, `SCANNER_IDENTITY_MAX_REQUESTS_PER_TICK`, `SCANNER_IDENTITY_MAX_COINS_PER_TICK`, `FUNDER_RECHECK_DAYS`, `SCANNER_FUNDERS_INTERVAL_SECS`, `SCANNER_FUNDERS_MAX_REQUESTS_PER_TICK`, `SCANNER_FUNDERS_MAX_COINS_PER_TICK`, `VALUE_RECHECK_HOURS`, `SCANNER_VALUES_INTERVAL_SECS`, `SCANNER_VALUES_MAX_REQUESTS_PER_TICK`, `SCANNER_VALUES_MAX_COINS_PER_TICK`, `SCANNER_PRICE_INTERVAL_SECS`, and the other `SCANNER_*` settings of `.env.example` |
 
 It needs no `KEEPER_KEYPAIR`, no `REWARDS_KEYPAIR` and no program id of ours.
 
@@ -405,6 +420,7 @@ Counted from the code and the cluster's slot time, not measured: the scanner has
 - **`getSlot` and `getBlocks`: one each per pass.** A pass starts every `SCANNER_INTERVAL_SECS` (2 s), so at most 43,200 of each a day (fewer when passes run long).
 - Together the follower makes at most about 302,400 calls a day while it keeps up. After a stop it reads the same blocks later, not more of them; a block the node did not hand over is asked for again on the next pass.
 - **Holders snapshots, apart from the follower:** up to `SCANNER_HOLDERS_MAX_COINS_PER_TICK` (5) coins every `SCANNER_HOLDERS_INTERVAL_SECS` (30 s) is at most 14,400 snapshots a day. Each is one `getProgramAccounts` (every token account of the mint) and one `getTokenSupply`, plus one `getAccountInfo` when the creation event did not name the token program: at most 28,800 to 43,200 calls a day.
+- **The SOL/USD price, apart from the follower** (off by default): one `getMultipleAccounts` call for its two accounts every `SCANNER_PRICE_INTERVAL_SECS` (60 s), so 1,440 calls a day at the default, 8,640 at the floor of 10 s and 24 at 3,600 s.
 - The identity, funding and wallet value lookups are not RPC calls: at most 2,880 requests a day each at the defaults (8,640 with all three on), to the provider's Wallet API.
 
 Not built, and not measured: a streaming source, a backfill of coins created before the start, any figure on mainnet (block size, calls per day, how far behind a pass falls, the size of the tables), and the end-to-end run on a local validator with pump.fun's programs (`scripts/test-keeper.sh` does not start the scanner).

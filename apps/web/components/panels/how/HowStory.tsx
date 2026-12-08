@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { usePanel } from "@/components/shell/PanelSwitcher";
+import { useHowView } from "./how-view";
 import { Button, IconButton } from "@/components/ui/Button";
 import { HelpDot } from "@/components/ui/HelpDot";
 import { HOW } from "@/lib/copy/dialog";
@@ -57,7 +58,10 @@ function SupplyChip({ burned, numberRef }: { burned: boolean; numberRef?: React.
  */
 export function HowStory() {
   const { current } = usePanel();
-  const shown = current === "how";
+  // With the coin scanner on, the how panel has a second view (HowViews): the story plays, and its arrow keys step
+  // it, only while it is the view on screen. With the scanner off the view is always the story.
+  const view = useHowView();
+  const shown = current === "how" && view === "story";
   const [at, setAt] = useState(0);
   const [gsap, setGsap] = useState<Gsap | null>(null);
   const [live, setLive] = useState(false);

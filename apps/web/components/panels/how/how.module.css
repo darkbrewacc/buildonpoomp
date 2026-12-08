@@ -119,3 +119,38 @@
    the picture on wide ones. */
 .confetti.confetti { display: none; }
 @media (min-width: 64rem) { .confetti.confetti { display: block; left: 38%; } }
+
+/* ================= The coin scanner on (HowViews, by the owner's decision of 2026-12-09) =================
+   A small round switch beside the title picks one of two views: the story above, or home's old pitch (home.module.css
+   lays it out, as it did on home). The wrappers are display: contents, so the story stays a grid item of this grid
+   and its subgrid is untouched. Without scripts both views stand one under the other and the panel scrolls. */
+.views, .storyView { display: contents; }
+.titleRow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); min-width: 0; }
+.switch { display: inline-flex; flex: none; gap: var(--space-1); padding: var(--space-1); border-radius: var(--radius-round); background: var(--soft); }
+.pitchView { display: grid; grid-template-rows: minmax(0, 1fr); min-width: 0; min-height: 0; }
+:global(html.js) .views[data-view="story"] > .pitchView,
+:global(html.js) .views[data-view="pitch"] > .storyView { display: none; }
+/* The pitch view fills the panel: one cell, the title row at the top of home's own grid (HomeViews' head). */
+:global(html.js) .withViews:has(> .views[data-view="pitch"]) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); align-content: stretch; }
+:global(html.js) .views[data-view="pitch"] > .pitchView { grid-column: 1 / -1; grid-row: 1 / -1; }
+/* The story's picture gives the switch its row: on a phone the switch wraps under the title (the picture is held to the height that leaves at 360x740),
+   on a tablet it sits beside it (a little taller than the title alone). Wide, the switch is in the words' column and
+   the picture keeps its own formula. */
+:global(html.js) .withViews .frame,
+:global(html.js) .withViews .stickers { max-width: calc((100dvh - 34.25rem) * 736 / 504); }
+@media (min-width: 40rem) and (max-width: 63.999rem) {
+  :global(html.js) .withViews .frame,
+  :global(html.js) .withViews .stickers { max-width: calc((100dvh - 40.75rem) * 736 / 504); }
+}
+@media (min-width: 64rem) {
+  :global(html.js) .withViews .frame,
+  :global(html.js) .withViews .stickers { max-width: calc((100dvh - 11rem) * 736 / 504); }
+}
+
+/* The pitch here on a phone: the twelve coins a little smaller (home.module.css reads --coin-vh), since this panel's
+   title and its switch take a row above them. */
+@media (max-width: 47.999rem) {
+  .withViews .pitchView { --coin-vh: 6vh; }
+  /* and the card's padding above and below a little smaller, for the switch's row */
+  :global(html.js) .withViews:has(> .views[data-view="pitch"]) { padding-block: var(--space-3); }
+}

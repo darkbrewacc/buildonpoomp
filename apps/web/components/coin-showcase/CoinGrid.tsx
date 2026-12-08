@@ -235,6 +235,8 @@ export function CoinGrid({ coins, example, state, live = true, className }: Coin
   const headId = `${uid}-coins`;
   const count = `${coins.length.toLocaleString("en-US")} launched`;
   // The one link to the coin scanner's list, and only while its switch is on (lib/config.ts): off, nothing names it.
+  // The list is the home panel since the owner's decision of 2026-12-09, so the link is a plain anchor to its hash,
+  // which the shell (PanelSwitcher) turns into a panel switch, as every other in-page panel link is.
   const scan = scanHomeLink(CONFIG.scanner);
 
   return (
@@ -249,7 +251,7 @@ export function CoinGrid({ coins, example, state, live = true, className }: Coin
           ) : (
             <p className={s.count}>{count}</p>
           )}
-          {scan ? <p className={s.line}><Link href={scan.href} scroll={false} prefetch={false} className={s.lineLink} data-scan-link="" onClick={(event: MouseEvent<HTMLAnchorElement>) => rememberOrigin(event.currentTarget)}>{scan.label}</Link></p> : null}
+          {scan ? <p className={s.line}><a href={scan.href} className={s.lineLink} data-scan-link="">{scan.label}</a></p> : null}
         </div>
         {multi ? (
           <div className={s.tools}>

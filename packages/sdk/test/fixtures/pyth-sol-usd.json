@@ -1,0 +1,41 @@
+{
+ "about": "Two real reads of Pyth's sponsored SOL/USD price feed accounts (shard 0) on Solana mainnet-beta: public chain data, read on 2026-12-08 at about 17:03 UTC from https://api.mainnet-beta.solana.com with the default commitment and encoding base64. The first read is one getAccountInfo of 7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE (the node's answer does not repeat the address; the write authority inside the data is that address). The second is one getMultipleAccounts of both accounts, in the order of PYTH_SOL_USD_ACCOUNTS. `data` is the account data exactly as the node returned it. Nothing was signed or sent to get them.",
+ "reads": [
+  {
+   "method": "getAccountInfo",
+   "contextSlot": 479069004,
+   "accounts": [
+    {
+     "address": "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE",
+     "owner": "rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ",
+     "lamports": 1825031,
+     "space": 134,
+     "executable": false,
+     "data": "IvEjY51+9M1gMUcENA3t3zcf1CRyFI8kjp0abRpesqw6zYt/1dayQwHvDYtv2izrpB2hXUCV0do5Kg0vjtDGx7wPTPrIwoC1bWTbql8BAAAAMAUbAAAAAAD4////MjgYawAAAAAxOBhrAAAAAK6Uz18BAAAAeIkYAAAAAADIAo4cAAAAAAA="
+    }
+   ]
+  },
+  {
+   "method": "getMultipleAccounts",
+   "contextSlot": 479069087,
+   "accounts": [
+    {
+     "address": "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE",
+     "owner": "rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ",
+     "lamports": 1825031,
+     "space": 134,
+     "executable": false,
+     "data": "IvEjY51+9M1gMUcENA3t3zcf1CRyFI8kjp0abRpesqw6zYt/1dayQwHvDYtv2izrpB2hXUCV0do5Kg0vjtDGx7wPTPrIwoC1bUwuf18BAAAA7o4eAAAAAAD4////UDgYawAAAABPOBhrAAAAAII0z18BAAAAlYwYAAAAAABTA44cAAAAAAA="
+    },
+    {
+     "address": "7AviUf9nL62mcxNbQGKm4nKDQnPjswo6c5MX4D57HmyE",
+     "owner": "rec2HHDDnjLfj4kE7VyEtFA1HPGQLK33259532cRyHp",
+     "lamports": 1823520,
+     "space": 134,
+     "executable": false,
+     "data": "IvEjY51+9M1bsRWwDdII6qyfKmvtWLaGyH3c9S5trfFYcCJDMhaezQHvDYtv2izrpB2hXUCV0do5Kg0vjtDGx7wPTPrIwoC1bTxxTV8BAAAA0NocAAAAAAD4////XTgYawAAAABcOBhrAAAAABLSzl8BAAAAc40YAAAAAACLA44cAAAAAAA="
+    }
+   ]
+  }
+ ]
+}
