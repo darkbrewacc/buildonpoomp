@@ -1,10 +1,10 @@
 // The coin scanner as a service of its own (docs/SCANNER.md):
 //   npx tsx src/scanner/main.ts        or, built:  node dist/scanner/main.js
 //
-// The same three tasks the keeper runs when SCANNER_ENABLED=true, without the
+// The same tasks the keeper runs when SCANNER_ENABLED=true, without the
 // keeper: it reads RPC_URL (or SCANNER_RPC_URL when that is set), DATABASE_URL,
-// the SCANNER_* settings and, for the identity lookups alone, IDENTITY_RECHECK_DAYS
-// and HELIUS_API_KEY, and nothing else. On a public cluster this is
+// the SCANNER_* settings and, for the provider lookups alone, IDENTITY_RECHECK_DAYS,
+// FUNDER_RECHECK_DAYS, VALUE_RECHECK_HOURS and HELIUS_API_KEY, and nothing else. On a public cluster this is
 // the way to run it: a process and an RPC key of its own, so that nothing it
 // reads is taken from what the keeper's cranks need. It loads no keypair and asks for none (KEEPER_KEYPAIR and
 // REWARDS_KEYPAIR are never read here), it signs nothing and sends nothing.
@@ -15,7 +15,7 @@
 // once (the cursor row is locked while it is written), so the second one only
 // costs RPC calls.
 import { Connection } from "@solana/web3.js";
-import { hostOf, loadScannerServiceConfig } from "../config.js";
+import { hostOf, loadScannerServiceConfig, scannerWantsKey } from "../config.js";
 import { publicScanner, startHealthServer } from "../health.js";
 import { createLogger, errorMessage } from "../log.js";
 import { PgScanRepo } from "../repo-scan.js";
@@ -52,20 +52,26 @@ async function main(): Promise<void> {
     throw new Error(`refusing to start on ${cluster}: ${mixed}`);
   }
 
-  // The identity lookups: only with the switch, a key, and mainnet-beta. The key is handed to the scanner as an
-  // object that prints as "[set]"; the request function is Node's own fetch and nothing else.
+  // The provider lookups (identity, funding, wallet value): each only with its switch, a key, and mainnet-beta. The
+  // key is handed to the scanner as an object that prints as "[set]"; the request function is Node's own fetch and
+  // nothing else.
   const identityFetch: IdentityFetch = (url, init) => fetch(url, init);
-  const identity = cfg.scanner.identity.enabled && cfg.identityKey ? { fetch: identityFetch, key: cfg.identityKey } : null;
-  if (cfg.scanner.identity.enabled && !cfg.identityKey) log.warn("SCANNER_IDENTITY_ENABLED is set and HELIUS_API_KEY is not: no identity lookup is made");
-  else if (identity && cluster !== "mainnet-beta") log.warn("identity lookups are for mainnet-beta wallets: none is made on this cluster", { cluster });
-  else if (identity) log.info("identity lookups on", { ...cfg.scanner.identity, intervalSecs: cfg.scanner.intervals.scanIdentity });
+  const wanted = scannerWantsKey(cfg.scanner);
+  const identity = wanted && cfg.identityKey ? { fetch: identityFetch, key: cfg.identityKey } : null;
+  if (wanted && !cfg.identityKey) log.warn("a provider lookup is switched on (SCANNER_IDENTITY_ENABLED, SCANNER_FUNDERS_ENABLED or SCANNER_VALUES_ENABLED) and HELIUS_API_KEY is not set: no lookup is made");
+  else if (identity && cluster !== "mainnet-beta") log.warn("the provider lookups are for mainnet-beta wallets: none is made on this cluster", { cluster });
+  else if (identity) {
+    if (cfg.scanner.identity.enabled) log.info("identity lookups on", { ...cfg.scanner.identity, intervalSecs: cfg.scanner.intervals.scanIdentity });
+    if (cfg.scanner.funders.enabled) log.info("funding lookups on", { ...cfg.scanner.funders, intervalSecs: cfg.scanner.intervals.scanFunders });
+    if (cfg.scanner.values.enabled) log.info("wallet value lookups on", { ...cfg.scanner.values, intervalSecs: cfg.scanner.intervals.scanValues });
+  }
 
   const scanner = new Scanner({ cfg: cfg.scanner, source: new BlockFollower(connection, { commitment: cfg.scanner.commitment, concurrency: cfg.scanner.blockConcurrency }), repo, log, connection, cluster, identity });
   const startedAt = new Date().toISOString();
-  // The identity task's interval counts only where that task runs: with the lookups off it is a setting of nothing,
-  // and it must not stretch the time after which a silent loop is called stalled.
-  const { scanIdentity: identityInterval, ...otherIntervals } = cfg.scanner.intervals;
-  const longest = Math.max(...Object.values(otherIntervals), scanner.identityOn ? identityInterval : 0, cfg.scanner.budgetSecs) * 1000;
+  // A lookup task's interval counts only where that task runs: with the lookup off it is a setting of nothing, and
+  // it must not stretch the time after which a silent loop is called stalled.
+  const { scanIdentity: identityInterval, scanFunders: fundersInterval, scanValues: valuesInterval, ...otherIntervals } = cfg.scanner.intervals;
+  const longest = Math.max(...Object.values(otherIntervals), scanner.identityOn ? identityInterval : 0, scanner.fundersOn ? fundersInterval : 0, scanner.valuesOn ? valuesInterval : 0, cfg.scanner.budgetSecs) * 1000;
   const server = await startHealthServer(cfg.port, () => {
     // liveness only, as the keeper's: the loop is running and not stopping
     const staleMs = Date.now() - scanner.lastLoopAt;

@@ -1,8 +1,8 @@
 // The scanner's labelled wallets (docs/SCANNER.md): the whale rule, labelled
-// holders, the rules a label row passes, and the provider's identity answer.
-// The identity answers below are the example responses of the provider's own
-// public pages (read on 2026-12-08), copied as they are printed there. No
-// network is used: nothing here, and nothing in src/labels.ts, can make a request.
+// holders, the rules a label row passes, and the provider's identity, funding
+// and balances answers. The answers below are the example responses of the
+// provider's own public pages (read on 2026-12-08), copied as they are printed
+// there. No network is used: nothing here, and nothing in src/labels.ts, can make a request.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -12,11 +12,14 @@ import { Keypair } from "@solana/web3.js";
 import {
   HELIUS_IDENTITY_ADDED_BY,
   HELIUS_KOL_CATEGORY,
+  HELIUS_BALANCES_PAGE_MAX,
   HeliusIdentityShapeError,
+  HeliusWalletShapeError,
   LABEL_NAME_MAX,
   SCAN_LABELLED_MAX,
-  WHALE_SHARE_BPS,
+  WHALE_MIN_USD,
   bondingCurvePda,
+  heliusFundingRow,
   heliusIdentityIsKol,
   heliusKolLabel,
   holdersTop,
@@ -26,12 +29,15 @@ import {
   labelRowProblems,
   labelSourceUrlProblem,
   labelledHolders,
+  parseHeliusBalancesPage,
   parseHeliusBatchIdentity,
+  parseHeliusFundedBy,
   parseHeliusIdentity,
   scanExcludedOwners,
-  whaleRuleFitsTop,
-  whalesOf,
+  walletValue,
+  whaleReading,
 } from "../src/index.js";
+import * as sdk from "../src/index.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pk = () => Keypair.generate().publicKey.toBase58();
@@ -54,32 +60,45 @@ const DOC_401 = { error: "API key required. Pass via ?api-key=xxx or X-Api-Key h
 const SOURCE = "https://docs.example.test/identity";
 const KOL_SINGLE = { address: TOLY, type: "wallet", name: "toly", category: "Key Opinion Leader", tags: ["Key Opinion Leader"] };
 
-test("the whale rule: at least WHALE_SHARE_BPS of supply, exact, and one constant", () => {
-  assert.equal(WHALE_SHARE_BPS, 100, "1% of supply; the threshold is the owner's to confirm");
-  const supply = 1_000_000_000_000_000n;
-  assert.equal(isWhale(supply / 100n, supply), true, "exactly 1% is a whale");
-  assert.equal(isWhale(supply / 100n - 1n, supply), false, "one base unit under is not");
-  assert.equal(isWhale("10000000000000", supply.toString()), true, "decimal strings, as the database gives them");
-  assert.equal(isWhale(0n, supply), false);
-  assert.equal(isWhale(5n, 0n), false, "a supply of zero has no whale");
-  // no rounding at the edge of a u64, where a floating point share would be wrong
-  const U64 = 18_446_744_073_709_551_615n;
-  assert.equal(isWhale(184_467_440_737_095_517n, U64), true);
-  assert.equal(isWhale(184_467_440_737_095_516n, U64), false);
-  // another share
-  assert.equal(isWhale(50n, 10_000n, 50), true);
-  assert.equal(isWhale(49n, 10_000n, 50), false);
-  for (const bad of [0, -1, 1.5, 10_001, Number.NaN]) assert.throws(() => isWhale(1n, 1n, bad), /basis points/);
+test("the whale rule: holdings valued at more than WHALE_MIN_USD US dollars, exact to the cent, and one constant", () => {
+  assert.equal(WHALE_MIN_USD, 10_000, "the owner's decision of 2026-12-08");
+  // "more than": the line itself is not a whale
+  assert.equal(isWhale(10_000), false);
+  assert.equal(isWhale(10_000.01), true);
+  assert.equal(isWhale(9_999.99), false);
+  assert.equal(isWhale(0), false);
+  // the text a NUMERIC(20,2) column gives back, compared in whole cents and never as a float
+  assert.equal(isWhale("10000.00"), false);
+  assert.equal(isWhale("10000.01"), true);
+  assert.equal(isWhale("10000"), false);
+  assert.equal(isWhale("10000.1"), true);
+  assert.equal(isWhale("0.00"), false);
+  assert.equal(isWhale("123456789012345678.99"), true, "the widest value the column holds");
+  assert.equal(isWhale("9007199254740993.00"), true, "past what a float holds exactly");
+  // another line
+  assert.equal(isWhale("50.00", 50), false);
+  assert.equal(isWhale("50.01", 50), true);
+  // a value that is not an amount is refused, never read as "not a whale"
+  for (const bad of ["", " 10001", "10001 ", "1e5", "10,001", "-1", "10001.001", "abc", "Infinity", "NaN", "0x10", "+10001"]) assert.throws(() => isWhale(bad), /not an amount/, JSON.stringify(bad));
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, -0.01, 1e15]) assert.throws(() => isWhale(bad), /not an amount/, String(bad));
+  assert.throws(() => isWhale(null as never), /not an amount|null/);
 
-  const top = [{ wallet: "a", amount: "500" }, { wallet: "b", amount: "100" }, { wallet: "c", amount: "99" }];
-  assert.deepEqual(whalesOf(top, 10_000n).map((w) => w.wallet), ["a", "b"]);
-  assert.deepEqual(whalesOf(top, 0n), []);
-  // the snapshot's 100 largest hold every wallet with 1% or more; with a lower share they may not
-  assert.equal(whaleRuleFitsTop(), true);
-  assert.equal(whaleRuleFitsTop(100, 100), true);
-  assert.equal(whaleRuleFitsTop(99, 100), false);
-  assert.equal(whaleRuleFitsTop(50, 100), false);
-  assert.equal(whaleRuleFitsTop(200, 50), true);
+  // the rule on a stored reading: what was not measured is never "not a whale"
+  assert.equal(whaleReading({ found: true, totalUsd: "25000.50", complete: true }), "whale");
+  assert.equal(whaleReading({ found: true, totalUsd: "9000.00", complete: true }), "not-whale");
+  assert.equal(whaleReading({ found: true, totalUsd: "10000.00", complete: true }), "not-whale");
+  assert.equal(whaleReading({ found: true, totalUsd: "25000.50", complete: false }), "whale", "a floor above the line: more can only add");
+  assert.equal(whaleReading({ found: true, totalUsd: "9000.00", complete: false }), "not-measured", "a floor at or under the line decides nothing");
+  assert.equal(whaleReading({ found: true, totalUsd: "9000.00", complete: null }), "not-measured");
+  assert.equal(whaleReading({ found: false, totalUsd: null, complete: null }), "not-measured");
+  assert.equal(whaleReading({ found: true, totalUsd: null, complete: null }), "not-measured");
+  assert.equal(whaleReading(null), "not-measured", "a wallet that was never looked up");
+  assert.equal(whaleReading(undefined), "not-measured");
+
+  // the rule by share of supply is gone, with everything that went by it
+  for (const gone of ["WHALE_SHARE_BPS", "whalesOf", "whaleRuleFitsTop"]) assert.equal(gone in sdk, false, `${gone} is no longer exported`);
+  const code = fs.readFileSync(path.resolve(here, "../src/labels.ts"), "utf8");
+  assert.equal(/WHALE_SHARE_BPS|whalesOf|whaleRuleFitsTop/.test(code), false);
 });
 
 test("labelled holders: any rank, an owner's accounts added up, the curve and burn addresses left out, capped", () => {
@@ -257,4 +276,250 @@ test("the documented batch answer: identities, a domain marker, an unresolved do
     assert.throws(() => parseHeliusBatchIdentity(body, asked), HeliusIdentityShapeError, what);
   }
   assert.throws(() => parseHeliusBatchIdentity(Array.from({ length: 101 }, () => DOC_BATCH_UNRESOLVED), Array.from({ length: 200 }, () => "x.sol")), HeliusIdentityShapeError, "more than the documented 100");
+});
+
+// ---- the funding lookup ------------------------------------------------------------------------
+/** "Response format" of the guide page, as printed (its funder has no name and no category). */
+const DOC_FUNDING = {
+  funder: "26MAyPNpK4At8LgRECMMbgiKQuJyg3oACtw1Q9FRyuba",
+  funderName: null,
+  funderType: null,
+  mint: "So11111111111111111111111111111111111111111",
+  symbol: "SOL",
+  amount: 0.09811972,
+  amountRaw: "98119720",
+  decimals: 9,
+  date: "2022-01-19T20:46:34.000Z",
+  signature: "5WX9C5kCQNULGGrSHJBR1WDFyetVyekbUpe1KQ45p3zEBe6jVgSsJuMqLWijjTDcnaAK2518ZriktRMCNycnsNAG",
+  timestamp: 1642625194,
+  slot: 116984883,
+  explorerUrl: "https://orbmarkets.io/tx/5WX9C5kCQNULGGrSHJBR1WDFyetVyekbUpe1KQ45p3zEBe6jVgSsJuMqLWijjTDcnaAK2518ZriktRMCNycnsNAG?tab=summary",
+};
+/** The example values of the API reference's schema: a named funder, and the other spelling of the SOL mint. */
+const DOC_FUNDING_NAMED = {
+  ...DOC_FUNDING,
+  funder: "2ojv9BAiHUrvsm9gxDe7fJSzbNZSJcxZvf8dqmWGHG8S",
+  funderName: "Coinbase 2",
+  funderType: "exchange",
+  mint: "So11111111111111111111111111111111111111112",
+  amount: 0.05,
+  amountRaw: "50000000",
+  timestamp: 1704067200,
+  date: "2024-01-01T00:00:00.000Z",
+  slot: 250000000,
+};
+/** The documented 404 body. */
+const DOC_FUNDING_404 = { error: "No funding transaction found", code: 404 };
+
+test("the documented funding answer is read as it is printed: the funder, its name and category, the slot and the signature", () => {
+  const plain = parseHeliusFundedBy(DOC_FUNDING);
+  assert.deepEqual(plain, { funder: DOC_FUNDING.funder, funderName: null, funderType: null, slot: 116984883, signature: DOC_FUNDING.signature, timestamp: 1642625194, amountRaw: "98119720" });
+  assert.deepEqual(parseHeliusFundedBy(JSON.parse(JSON.stringify(DOC_FUNDING))), plain);
+  const named = parseHeliusFundedBy(DOC_FUNDING_NAMED);
+  assert.deepEqual([named.funder, named.funderName, named.funderType, named.slot], [DOC_FUNDING_NAMED.funder, "Coinbase 2", "exchange", 250000000]);
+  // the two fields the schema does not require may be left out: then the provider gave none
+  const { funderName: _n, funderType: _t, ...bare } = DOC_FUNDING;
+  assert.deepEqual(parseHeliusFundedBy(bare), plain);
+  // the pages spell the SOL mint two ways and name the categories two ways: neither is built on
+  assert.equal(parseHeliusFundedBy({ ...DOC_FUNDING, mint: "anything the provider writes" }).funder, DOC_FUNDING.funder);
+  assert.equal(parseHeliusFundedBy({ ...DOC_FUNDING, funderType: "Centralized Exchange" }).funderType, "Centralized Exchange");
+
+  // the row it makes
+  assert.deepEqual(heliusFundingRow(plain), { row: { funder: DOC_FUNDING.funder, funderName: null, funderType: null, funderWordsHeld: false, fundedSlot: 116984883, fundedSignature: DOC_FUNDING.signature }, problem: null });
+  assert.deepEqual(heliusFundingRow(named), { row: { funder: DOC_FUNDING_NAMED.funder, funderName: "Coinbase 2", funderType: "exchange", funderWordsHeld: false, fundedSlot: 250000000, fundedSignature: DOC_FUNDING.signature }, problem: null });
+  // A name or category that fails the rules every printed name passes is left out of the row, and the row SAYS so
+  // (never a row with the text silently dropped: that would read as "the provider has no entry for the funder").
+  // The row is made all the same, so the wallet is not asked about again; the reason does not repeat the text.
+  for (const [field, text, rule] of [
+    ["funderName", "visit https://example.test now", /funder name: .*link/],
+    ["funderName", "", /funder name: .*empty/],
+    ["funderName", "<b>x</b>", /funder name: .*angle/],
+    ["funderType", " exchange", /funder type: .*space/],
+    ["funderType", "x".repeat(65), /funder type: .*longer/],
+    ["funderType", "a\u200Bb", /funder type: .*invisible/],
+  ] as const) {
+    const made = heliusFundingRow({ ...named, [field]: text });
+    const other = field === "funderName" ? "funderType" : "funderName";
+    assert.deepEqual(made.row, { funder: DOC_FUNDING_NAMED.funder, funderName: "Coinbase 2", funderType: "exchange", fundedSlot: 250000000, fundedSignature: DOC_FUNDING.signature, [field]: null, funderWordsHeld: true }, `${field} ${JSON.stringify(text)}`);
+    assert.equal(made.row[other], named[other], "the word that passes is kept");
+    assert.match(made.problem ?? "", rule);
+    if (text.length > 3) assert.ok(!made.problem!.includes(text));
+    assert.ok(!JSON.stringify(made.row).includes(text) || text.length === 0, "the text is in no field of the row");
+  }
+  // both fail: both are left out, both rules are named, and the funder is still marked as one the provider names
+  const both = heliusFundingRow({ ...named, funderName: "see https://example.test", funderType: "" });
+  assert.deepEqual([both.row.funderName, both.row.funderType, both.row.funderWordsHeld], [null, null, true]);
+  assert.match(both.problem ?? "", /funder name: .*; the funder type: /);
+});
+
+test("a funding answer of any other shape is refused, and the refusal never repeats what the answer said", () => {
+  const without = (key: keyof typeof DOC_FUNDING) => Object.fromEntries(Object.entries(DOC_FUNDING).filter(([k]) => k !== key));
+  const refused: [string, unknown][] = [
+    ["the 404 body", DOC_FUNDING_404],
+    ["the 401 body", DOC_401],
+    ["an identity answer", DOC_SINGLE],
+    ["a list", [DOC_FUNDING]],
+    ["null", null],
+    ["text", JSON.stringify(DOC_FUNDING)],
+    ["an empty object", {}],
+    ...(["funder", "mint", "symbol", "amount", "amountRaw", "decimals", "signature", "timestamp", "date", "slot", "explorerUrl"] as const).map((k): [string, unknown] => [`no ${k}`, without(k)]),
+    ["a field the pages do not name", { ...DOC_FUNDING, ultimateFunder: DOC_FUNDING.funder }],
+    ["a funder that is not an address", { ...DOC_FUNDING, funder: "not-an-address" }],
+    ["a funder that is a domain name", { ...DOC_FUNDING, funder: "toly.sol" }],
+    ["a funder of null", { ...DOC_FUNDING, funder: null }],
+    ["a name that is a number", { ...DOC_FUNDING, funderName: 7 }],
+    ["a category that is a list", { ...DOC_FUNDING, funderType: ["exchange"] }],
+    ["a name longer than any name", { ...DOC_FUNDING, funderName: "n".repeat(513) }],
+    ["a slot as text", { ...DOC_FUNDING, slot: "116984883" }],
+    ["a slot below zero", { ...DOC_FUNDING, slot: -1 }],
+    ["a slot that is not whole", { ...DOC_FUNDING, slot: 1.5 }],
+    ["a slot past what a number holds", { ...DOC_FUNDING, slot: 2 ** 60 }],
+    ["a time as text", { ...DOC_FUNDING, timestamp: "1642625194" }],
+    ["an amount as text", { ...DOC_FUNDING, amount: "0.09" }],
+    ["an amount below zero", { ...DOC_FUNDING, amount: -1 }],
+    ["a raw amount as a number", { ...DOC_FUNDING, amountRaw: 98119720 }],
+    ["a raw amount that is not digits", { ...DOC_FUNDING, amountRaw: "98119720.5" }],
+    ["decimals as text", { ...DOC_FUNDING, decimals: "9" }],
+    ["a signature that is too short", { ...DOC_FUNDING, signature: "5WX9C5kCQNULGG" }],
+    ["a signature with a character base58 does not have", { ...DOC_FUNDING, signature: `${DOC_FUNDING.signature.slice(0, -1)}0` }],
+    ["a signature that is a link", { ...DOC_FUNDING, signature: DOC_FUNDING.explorerUrl }],
+  ];
+  for (const [what, body] of refused) {
+    assert.throws(() => parseHeliusFundedBy(body), (e: unknown) => e instanceof HeliusWalletShapeError && /^the funding answer does not match the documented shape: /.test(e.message), what);
+  }
+  // nothing of the answer ends up in the error
+  const secretish = "Zx9-marker-text-that-must-not-leak";
+  for (const body of [{ ...DOC_FUNDING, funder: secretish }, { ...DOC_FUNDING, [secretish]: 1 }, { ...DOC_FUNDING, signature: secretish }, { ...DOC_FUNDING, slot: secretish }]) {
+    try {
+      parseHeliusFundedBy(body);
+      assert.fail("it must throw");
+    } catch (e) {
+      assert.ok(e instanceof HeliusWalletShapeError);
+      assert.ok(!e.message.includes(secretish) && !String(e.stack).includes(secretish));
+    }
+  }
+});
+
+// ---- the balances lookup -----------------------------------------------------------------------
+/** "Response format" of the guide page, as printed: SOL and one token, both valued, and a further page. */
+const DOC_BALANCES = {
+  balances: [
+    { mint: "So11111111111111111111111111111111111111111", symbol: "SOL", name: "Solana", balance: 1.5, decimals: 9, pricePerToken: 145.32, usdValue: 217.98, logoUri: "https://raw.githubusercontent.com/solana-labs/token-list/main/assets/mainnet/So11111111111111111111111111111111111111112/logo.png", tokenProgram: "spl-token" },
+    { mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", symbol: "USDC", name: "USD Coin", balance: 1000.5, decimals: 6, pricePerToken: 1.0, usdValue: 1000.5, logoUri: "https://example.com/usdc-logo.png", tokenProgram: "spl-token" },
+  ],
+  nfts: [{ mint: "7Xq8wXyXVqfBPPqVJjPDwG9zN5wCVxBYZ6z7vPYBzr6F", name: "Degen Ape #1234", imageUri: "https://example.com/nft.png", collectionName: "Degen Ape Academy", collectionAddress: "DegN1dXmU2uYa4n7U9qTh7YNYpK4u8L9qXx7XqYqJfGH", compressed: false }],
+  totalUsdValue: 1218.48,
+  pagination: { page: 1, limit: 100, hasMore: true },
+};
+const entry = (usdValue: number | null | undefined, more: Record<string, unknown> = {}) => ({ mint: pk(), balance: 5, decimals: 6, tokenProgram: "spl-token", ...(usdValue === undefined ? {} : { usdValue, pricePerToken: usdValue === null ? null : 1 }), ...more });
+const balances = (entries: unknown[], hasMore: boolean, page = 1) => ({ balances: entries, totalUsdValue: 0, pagination: { page, limit: 100, hasMore } });
+
+test("the documented balances answer: the sum of the entries' values, SOL included, and whether a further page may hold more", () => {
+  const page = parseHeliusBalancesPage(DOC_BALANCES);
+  assert.deepEqual({ ...page, usd: page.usd.toFixed(2) }, { page: 1, hasMore: true, entries: 2, valued: 2, usd: "1218.48", lastEntryValued: true });
+  // the documented page figure is the sum of the documented entries, SOL's among them: 217.98 + 1000.5
+  assert.equal(page.usd.toFixed(2), DOC_BALANCES.totalUsdValue.toFixed(2));
+  assert.equal(HELIUS_BALANCES_PAGE_MAX, 100);
+  assert.deepEqual(parseHeliusBalancesPage(JSON.parse(JSON.stringify(DOC_BALANCES)), 1), page);
+  // nothing of an entry is kept: no mint, no amount, no name
+  assert.deepEqual(Object.keys(page).sort(), ["entries", "hasMore", "lastEntryValued", "page", "usd", "valued"]);
+
+  // the page as printed says more pages exist and ends in a valued entry: its sum is a floor, not the wallet's figure
+  assert.deepEqual(walletValue([page]), { totalUsd: "1218.48", complete: false });
+  // no further page: the sum is the whole wallet's
+  assert.deepEqual(walletValue([parseHeliusBalancesPage({ ...DOC_BALANCES, pagination: { page: 1, limit: 100, hasMore: false } })]), { totalUsd: "1218.48", complete: true });
+  // valued entries come first, so a page that ends in an entry with no value has them all, whatever follows
+  const mixed = parseHeliusBalancesPage(balances([entry(20_000.25), entry(3.1), entry(null), entry(undefined)], true));
+  assert.deepEqual([mixed.entries, mixed.valued, mixed.lastEntryValued], [4, 2, false]);
+  assert.deepEqual(walletValue([mixed]), { totalUsd: "20003.35", complete: true });
+  // a holding the provider does not value adds nothing; a wallet of only such holdings is valued at 0.00, complete
+  assert.deepEqual(walletValue([parseHeliusBalancesPage(balances([entry(null), entry(null)], true))]), { totalUsd: "0.00", complete: true });
+  // an empty wallet as the schema allows it: no entries
+  assert.deepEqual(walletValue([parseHeliusBalancesPage(balances([], false))]), { totalUsd: "0.00", complete: true });
+  // optional fields may be null or left out; token-2022 is the other documented program
+  const sparse = parseHeliusBalancesPage(balances([entry(12.5, { symbol: null, name: null, logoUri: null, tokenProgram: "token-2022" }), { mint: pk(), balance: 0, decimals: 0, tokenProgram: "spl-token" }], false));
+  assert.deepEqual([sparse.valued, sparse.usd, sparse.lastEntryValued], [1, 12.5, false]);
+  // 100 cents summed do not drift
+  assert.equal(walletValue([parseHeliusBalancesPage(balances(Array.from({ length: 100 }, () => entry(0.1)), false))]).totalUsd, "10.00");
+  assert.equal(isWhale(walletValue([mixed]).totalUsd), true);
+  // Rounding never moves a sum across the whale line: above it by less than half a cent is stored as the first
+  // cent above it, and a sum at or under the line rounds as any other.
+  const sum = (usd: number) => walletValue([{ page: 1, hasMore: false, entries: 1, valued: 1, usd, lastEntryValued: true }]).totalUsd;
+  assert.deepEqual([sum(10_000.004), sum(10_000.0049), sum(10_000.006)], ["10000.01", "10000.01", "10000.01"]);
+  assert.deepEqual([sum(10_000), sum(9_999.996), sum(9_999.994), sum(10_000.02)], ["10000.00", "10000.00", "9999.99", "10000.02"]);
+  assert.equal(isWhale(sum(10_000.004)), true);
+  assert.equal(isWhale(sum(9_999.996)), false);
+  // text or null, of any length: none of the three is kept, and the body cap is the bound
+  const longLogo = parseHeliusBalancesPage(balances([{ ...entry(5), logoUri: `data:image/png;base64,${"A".repeat(20_000)}`, name: "n".repeat(5_000), symbol: "s".repeat(5_000) }], false));
+  assert.deepEqual([longLogo.entries, longLogo.valued, longLogo.usd], [1, 1, 5]);
+  assert.throws(() => parseHeliusBalancesPage(balances([{ ...entry(5), logoUri: 7 }], false)), /"logoUri" is not text or null/);
+
+  // several pages, as the guide's own loop reads them: 1, 2, ... in order
+  const p1 = parseHeliusBalancesPage(balances([entry(9_000), entry(600)], true));
+  const p2 = parseHeliusBalancesPage(balances([entry(500), entry(null)], true, 2), 2);
+  assert.deepEqual(walletValue([p1]), { totalUsd: "9600.00", complete: false });
+  assert.deepEqual(walletValue([p1, p2]), { totalUsd: "10100.00", complete: true });
+  assert.throws(() => walletValue([]), /no page/);
+  assert.throws(() => walletValue([p2]), /in order/);
+  assert.throws(() => walletValue([p1, p1]), /in order/);
+  assert.throws(() => walletValue([{ ...p1, hasMore: false }, p2]), /said it was the last/);
+});
+
+test("a balances answer of any other shape is refused, and the refusal never repeats what the answer said", () => {
+  const ok = balances([entry(1)], false);
+  const refused: [string, unknown, number?][] = [
+    ["the 401 body", DOC_401],
+    ["a funding answer", DOC_FUNDING],
+    ["a list", [DOC_BALANCES]],
+    ["null", null],
+    ["text", JSON.stringify(DOC_BALANCES)],
+    ["an empty object", {}],
+    ["no balances", { totalUsdValue: 0, pagination: ok.pagination }],
+    ["no totalUsdValue", { balances: [], pagination: ok.pagination }],
+    ["no pagination", { balances: [], totalUsdValue: 0 }],
+    ["a field the pages do not name", { ...ok, totalPortfolioUsd: 5 }],
+    ["balances that is not a list", { ...ok, balances: {} }],
+    ["nfts that is not a list", { ...ok, nfts: {} }],
+    ["a total as text", { ...ok, totalUsdValue: "0" }],
+    ["a total below zero", { ...ok, totalUsdValue: -1 }],
+    ["a total that is not finite", { ...ok, totalUsdValue: Number.POSITIVE_INFINITY }],
+    ["pagination that is a list", { ...ok, pagination: [] }],
+    ["pagination with a field the pages do not name", { ...ok, pagination: { ...ok.pagination, nextCursor: "x" } }],
+    ["no hasMore", { ...ok, pagination: { page: 1, limit: 100 } }],
+    ["hasMore as text", { ...ok, pagination: { page: 1, limit: 100, hasMore: "false" } }],
+    ["a page number of 0", { ...ok, pagination: { page: 0, limit: 100, hasMore: false } }, 0],
+    ["a limit above the documented ceiling", { ...ok, pagination: { page: 1, limit: 101, hasMore: false } }],
+    ["another page than the one asked for", balances([entry(1)], false, 2)],
+    ["page 1 when page 2 was asked for", ok, 2],
+    ["more entries than a page can hold", balances(Array.from({ length: 102 }, () => entry(1)), false)],
+    ["an entry that is not an object", balances(["SOL"], false)],
+    ["an entry with a field the pages do not name", balances([entry(1, { amountRaw: "5" })], false)],
+    ["an entry with no mint", balances([{ balance: 1, decimals: 6, tokenProgram: "spl-token" }], false)],
+    ["an entry with no balance", balances([{ mint: pk(), decimals: 6, tokenProgram: "spl-token" }], false)],
+    ["an entry with no decimals", balances([{ mint: pk(), balance: 1, tokenProgram: "spl-token" }], false)],
+    ["an entry with no tokenProgram", balances([{ mint: pk(), balance: 1, decimals: 6 }], false)],
+    ["an entry with another tokenProgram", balances([entry(1, { tokenProgram: "native" })], false)],
+    ["a balance as text", balances([entry(1, { balance: "5" })], false)],
+    ["a balance below zero", balances([entry(1, { balance: -5 })], false)],
+    ["a value as text", balances([entry(1, { usdValue: "1.00" })], false)],
+    ["a value below zero", balances([entry(1, { usdValue: -0.01 })], false)],
+    ["a value that is not finite", balances([entry(1, { usdValue: Number.NaN })], false)],
+    ["a value beyond any holding", balances([entry(1, { usdValue: 1e13 })], false)],
+    ["values that add up beyond any holding", balances([entry(9e11), entry(9e11)], false)],
+    ["a price as text", balances([entry(1, { pricePerToken: "1" })], false)],
+    ["a symbol that is a number", balances([entry(1, { symbol: 7 })], false)],
+  ];
+  for (const [what, body, asked] of refused) {
+    assert.throws(() => parseHeliusBalancesPage(body, asked ?? 1), (e: unknown) => e instanceof HeliusWalletShapeError && /^the balances answer does not match the documented shape: /.test(e.message), what);
+  }
+  const secretish = "Zx9-marker-text-that-must-not-leak";
+  for (const body of [{ ...ok, [secretish]: 1 }, balances([entry(1, { mint: secretish })], false), balances([entry(1, { [secretish]: 1 })], false), balances([entry(1, { tokenProgram: secretish })], false)]) {
+    try {
+      parseHeliusBalancesPage(body);
+      assert.fail("it must throw");
+    } catch (e) {
+      assert.ok(e instanceof HeliusWalletShapeError);
+      assert.ok(!e.message.includes(secretish) && !String(e.stack).includes(secretish));
+    }
+  }
 });

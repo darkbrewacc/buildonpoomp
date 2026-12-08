@@ -14,6 +14,7 @@ import { BorshCoder } from "@coral-xyz/anchor";
 import { TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
 import {
   BURN_ADDRESSES,
+  JITO_TIP_ACCOUNTS,
   LAUNCH_SLOT_SPAN,
   MAX_SUPPORTED_TRANSACTION_VERSION,
   PUMP_AMM_PROGRAM_ID,
@@ -32,7 +33,11 @@ import {
   poolTradeRecord,
   pumpPoolAuthorityPda,
   scanExcludedOwners,
+  tipPaid,
   topBuyers,
+  type ScanTradeInput,
+  type ScanTransaction,
+  type ScanWalletPrior,
   type ScanWalletTotals,
 } from "../src/index.js";
 import { PUMP_AMM_SCAN_EVENT_IDL, PUMP_SCAN_EVENT_IDL, decodePumpAmmScanEvent, decodePumpScanEvent } from "../src/pump-events.js";
@@ -383,6 +388,10 @@ test("the recorded version 1 mainnet transaction reads through parsePumpTransact
   assert.deepEqual([out.creations, out.completions, out.migrations, out.poolCreations, out.poolTrades, out.undecoded], [[], [], [], [], [], []]);
   assert.ok(out.eventCount >= 2);
   assert.deepEqual(parsePumpTransaction(tx, fixture.signature), out, "a second read is the same");
+  // the transaction's own facts: who paid its fee, that it moved nothing to a tip account in Jito's documentation
+  // (a measured zero), and no position in its block, because a getTransaction answer is not asked for one
+  assert.deepEqual([out.feePayer?.toBase58(), out.tip, out.txIndex], ["B7Ykvn3GvkDtkSJQktdVue1TzcjyCWe7JwTcXW4pjBdS", 0n, null]);
+  assert.equal(tipPaid(tx), 0n);
   // two sells and no buy: the wallets have totals and no first buy
   const totals = applyTradesToWallets(out.trades);
   assert.deepEqual(totals.map((t) => [t.tokensBought, t.tokensSold, t.buyCount, t.sellCount, t.firstBuySlot, t.firstBuySignature, t.firstBuySlotOffset]), [
@@ -410,12 +419,16 @@ test("applyTradesToWallets folds rows into totals per coin and wallet", () => {
     row("M1", "wD", "buy", 5n, 14, "s9", "curve-completion"), // the second row of one curve-filling buy
   ];
   const totals = applyTradesToWallets(rows, new Map<string, number | bigint>([["M1", 10], ["M2", 30n]]));
+  // these rows carry no position in the block, no fee payer and no tip: those three are not measured (null, never 0).
+  // The first buy's amount and the sale slots come from the rows themselves, so they are measured.
+  const unmeasured = { firstBuyTxIndex: null, firstBuyFeePayer: null, firstBuyTip: null };
   assert.deepEqual(totals, [
-    { mint: "M1", wallet: "wA", tokensBought: 300n, tokensSold: 40n, buyCount: 2, sellCount: 1, firstBuySlot: 10, firstBuySignature: "s2", firstBuySlotOffset: 0 },
-    { mint: "M1", wallet: "wB", tokensBought: 107n, tokensSold: 0n, buyCount: 2, sellCount: 0, firstBuySlot: 9, firstBuySignature: "s5", firstBuySlotOffset: -1 },
-    { mint: "M1", wallet: "wC", tokensBought: 0n, tokensSold: 9n, buyCount: 0, sellCount: 1, firstBuySlot: null, firstBuySignature: null, firstBuySlotOffset: null },
-    { mint: "M1", wallet: "wD", tokensBought: 65n, tokensSold: 0n, buyCount: 1, sellCount: 0, firstBuySlot: 14, firstBuySignature: "s9", firstBuySlotOffset: 4 },
-    { mint: "M2", wallet: "wA", tokensBought: 1n, tokensSold: 0n, buyCount: 1, sellCount: 0, firstBuySlot: 30, firstBuySignature: "s7", firstBuySlotOffset: 0 },
+    { mint: "M1", wallet: "wA", tokensBought: 300n, tokensSold: 40n, buyCount: 2, sellCount: 1, firstBuySlot: 10, firstBuySignature: "s2", firstBuySlotOffset: 0, ...unmeasured, firstBuyAmount: 250n, firstSellSlot: 11, lastSellSlot: 11 },
+    { mint: "M1", wallet: "wB", tokensBought: 107n, tokensSold: 0n, buyCount: 2, sellCount: 0, firstBuySlot: 9, firstBuySignature: "s5", firstBuySlotOffset: -1, ...unmeasured, firstBuyAmount: 7n, firstSellSlot: null, lastSellSlot: null },
+    { mint: "M1", wallet: "wC", tokensBought: 0n, tokensSold: 9n, buyCount: 0, sellCount: 1, firstBuySlot: null, firstBuySignature: null, firstBuySlotOffset: null, ...unmeasured, firstBuyAmount: null, firstSellSlot: 20, lastSellSlot: 20 },
+    // both rows of the one curve-filling buy are its first buy
+    { mint: "M1", wallet: "wD", tokensBought: 65n, tokensSold: 0n, buyCount: 1, sellCount: 0, firstBuySlot: 14, firstBuySignature: "s9", firstBuySlotOffset: 4, ...unmeasured, firstBuyAmount: 65n, firstSellSlot: null, lastSellSlot: null },
+    { mint: "M2", wallet: "wA", tokensBought: 1n, tokensSold: 0n, buyCount: 1, sellCount: 0, firstBuySlot: 30, firstBuySignature: "s7", firstBuySlotOffset: 0, ...unmeasured, firstBuyAmount: 1n, firstSellSlot: null, lastSellSlot: null },
   ] satisfies ScanWalletTotals[]);
 
   // a coin whose creation was not read has no slot offset
@@ -445,6 +458,149 @@ test("applyTradesToWallets folds rows into totals per coin and wallet", () => {
     { mint: mint.toBase58(), trader: wallet.toBase58(), side: "buy", tokenAmount: 3n, slot: 2n, signature: "b" },
   ]);
   assert.deepEqual(mixed.map((t) => [t.mint, t.wallet, t.tokensBought, t.buyCount, t.firstBuySlot]), [[mint.toBase58(), wallet.toBase58(), 5n, 2, 1]]);
+});
+
+test("applyTradesToWallets: the first buy by slot, then position in the block, then event; its fee payer, tip and amount; the sale slots", () => {
+  const buy = (wallet: string, tokens: bigint, slot: number, signature: string, more: Partial<ScanTradeInput> = {}): ScanTradeInput => ({ mint: "M", trader: wallet, side: "buy", venue: "curve", tokenAmount: tokens, slot, signature, ...more });
+  const sell = (wallet: string, tokens: bigint, slot: number, signature: string): ScanTradeInput => ({ mint: "M", trader: wallet, side: "sell", venue: "curve", tokenAmount: tokens, slot, signature });
+  const payer = pk();
+  const one = (rows: ScanTradeInput[], prior: ScanWalletPrior[] = []) => {
+    const t = applyTradesToWallets(rows, new Map([["M", 100]]), prior);
+    assert.equal(t.length, 1);
+    return t[0]!;
+  };
+  const facts = (t: ScanWalletTotals) => [t.firstBuySignature, t.firstBuyTxIndex, t.firstBuyFeePayer, t.firstBuyAmount, t.firstBuyTip];
+
+  // one slot, given in the wrong order: the lower position in the block is the first buy, and it brings its own facts
+  const a = one([
+    buy("w", 10n, 100, "late", { txIndex: 9, eventIndex: 0, feePayer: "w", tip: 0n }),
+    buy("w", 20n, 100, "early", { txIndex: 4, eventIndex: 2, feePayer: payer, tip: "150000" }),
+    buy("w", 30n, 100, "middle", { txIndex: 6, eventIndex: 0, feePayer: "w", tip: 7n }),
+  ]);
+  assert.deepEqual(facts(a), ["early", 4, payer.toBase58(), 20n, 150_000n]);
+  assert.deepEqual([a.tokensBought, a.buyCount, a.firstBuySlot, a.firstBuySlotOffset], [60n, 3, 100, 0]);
+  // a lower slot always wins, whatever the positions
+  assert.deepEqual(facts(one([buy("w", 1n, 101, "x", { txIndex: 0 }), buy("w", 2n, 100, "y", { txIndex: 900 })])), ["y", 900, null, 2n, null]);
+  // a position that is not known decides nothing: the one given first stays (the rule before the position existed)
+  assert.deepEqual(facts(one([buy("w", 1n, 100, "first"), buy("w", 2n, 100, "second", { txIndex: 0 })])), ["first", null, null, 1n, null]);
+  assert.deepEqual(facts(one([buy("w", 1n, 100, "first", { txIndex: 5 }), buy("w", 2n, 100, "second")])), ["first", 5, null, 1n, null]);
+  for (const bad of [-1, 1.5, Number.NaN]) assert.equal(one([buy("w", 1n, 100, "s", { txIndex: bad })]).firstBuyTxIndex, null, "a position that is not a whole number from 0 is not a position");
+  // a tip of 0 is a measurement; a tip that was not given is not one
+  assert.equal(one([buy("w", 1n, 100, "s", { tip: 0n })]).firstBuyTip, 0n);
+  assert.equal(one([buy("w", 1n, 100, "s", { tip: null })]).firstBuyTip, null);
+  assert.equal(one([buy("w", 1n, 100, "s")]).firstBuyTip, null);
+
+  // every buy row of the first-buy transaction adds to its amount, wherever in the list it comes; other transactions do not
+  const b = one([
+    buy("w", 60n, 100, "fill", { txIndex: 3, eventIndex: 0 }),
+    buy("w", 9n, 101, "other", { txIndex: 0 }),
+    { ...buy("w", 5n, 100, "fill", { txIndex: 3, eventIndex: 1 }), venue: "curve-completion" },
+  ]);
+  assert.deepEqual([b.firstBuySignature, b.firstBuyAmount, b.tokensBought, b.buyCount], ["fill", 65n, 74n, 2]);
+
+  // sales: the lowest and the highest slot, in any order; a wallet that never sold has neither
+  const c = one([buy("w", 10n, 100, "b"), sell("w", 1n, 130, "s1"), sell("w", 1n, 110, "s2"), sell("w", 1n, 120, "s3")]);
+  assert.deepEqual([c.sellCount, c.firstSellSlot, c.lastSellSlot], [3, 110, 130]);
+  assert.deepEqual([one([buy("w", 10n, 100, "b")]).firstSellSlot, one([buy("w", 10n, 100, "b")]).lastSellSlot], [null, null]);
+
+  // folding in two parts gives what folding in one gives
+  const rows = [
+    buy("w", 10n, 100, "late", { txIndex: 9, eventIndex: 0, feePayer: "w", tip: 0n }),
+    sell("w", 3n, 105, "s1"),
+    buy("w", 20n, 100, "early", { txIndex: 4, eventIndex: 2, feePayer: payer, tip: 5n }),
+    sell("w", 3n, 103, "s2"),
+    sell("w", 3n, 109, "s3"),
+  ];
+  assert.deepEqual(one(rows.slice(2), [one(rows.slice(0, 2))]), one(rows));
+
+  // a total built before these fields existed (the shape a row written before migration 0008 reads as): what was
+  // not measured stays not measured, and is never filled in from a later row that is not the first
+  const old: ScanWalletPrior = { mint: "M", wallet: "w", tokensBought: 50n, tokensSold: 5n, buyCount: 1, sellCount: 1, firstBuySlot: 100, firstBuySignature: "old", firstBuySlotOffset: 0 };
+  const d = one([buy("w", 7n, 100, "newer", { txIndex: 0, feePayer: "w", tip: 0n }), buy("w", 1n, 100, "old", { txIndex: 2 }), sell("w", 2n, 140, "s")], [old]);
+  assert.deepEqual(facts(d), ["old", null, null, null, null], "the stored first buy stays, with nothing measured about it");
+  assert.deepEqual([d.sellCount, d.firstSellSlot, d.lastSellSlot], [2, null, 140], "it sold before the field existed: a later sale is not its first, but it is its newest");
+  // ... while a buy in a lower slot is the first buy, and is measured
+  assert.deepEqual(facts(one([buy("w", 7n, 99, "before", { txIndex: 1, feePayer: "w", tip: 0n })], [old])), ["before", 1, "w", 7n, 0n]);
+  // a prior total that never sold gets its first sale measured
+  const e = one([sell("w", 2n, 140, "s")], [{ ...old, tokensSold: 0n, sellCount: 0 }]);
+  assert.deepEqual([e.firstSellSlot, e.lastSellSlot], [140, 140]);
+});
+
+test("JITO_TIP_ACCOUNTS and tipPaid: the rise of a listed account's balance, 0 for none, null for not measured", () => {
+  assert.equal(JITO_TIP_ACCOUNTS.length, 8);
+  assert.equal(new Set(JITO_TIP_ACCOUNTS).size, 8);
+  for (const a of JITO_TIP_ACCOUNTS) assert.equal(new PublicKey(a).toBase58(), a, "each is a 32-byte address");
+  // the list as Jito's documentation prints it in the answer of getTipAccounts (https://docs.jito.wtf/lowlatencytxnsend/)
+  assert.deepEqual(JITO_TIP_ACCOUNTS, [
+    "96gYZGLnJYVFmbjzopPSU6QiEV5fGqZNyN9nmNhvrZU5",
+    "HFqU5x63VTqvQss8hp11i4wVV8bD44PvwucfZ2bU7gRe",
+    "Cw8CFyM9FkoMi7K7Crf6HNQqf4uEMzpKw6QNghXLvLkY",
+    "ADaUMid9yfUytqMBgopwjb2DTLSokTSzL1zt6iGPaS49",
+    "DfXygSm4jCyNCybVYYK6DwvWqjKee8pbDmJGcLWNDXjh",
+    "ADuUkR4vqLUMWXxW9gh6D6L8pMSawimctcNZ5pGwDcEt",
+    "DttWaMuVvTiduZRnguLF7jNxTgiMBZ1hyAumKUiL2KRL",
+    "3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT",
+  ]);
+
+  const [payer, other] = [pk(), pk()];
+  const tipA = new PublicKey(JITO_TIP_ACCOUNTS[0]!);
+  const tipB = new PublicKey(JITO_TIP_ACCOUNTS[7]!);
+  /** A transaction with these keys (the last `loaded` of them from a lookup table) and these balances before and after. */
+  const withBalances = (keys: PublicKey[], pre: unknown, post: unknown, over: { err?: unknown; loaded?: number } = {}) => {
+    const loaded = over.loaded ?? 0;
+    const staticKeys = keys.slice(0, keys.length - loaded);
+    const fromTables = keys.slice(keys.length - loaded);
+    return {
+      slot: 7,
+      meta: { err: over.err ?? null, preBalances: pre, postBalances: post, innerInstructions: [], loadedAddresses: loaded ? { writable: fromTables, readonly: [] } : undefined },
+      transaction: {
+        message: {
+          // as web3.js: the static keys, then the ones the lookup tables loaded, and it throws when a table was not resolved
+          getAccountKeys: (args?: { accountKeysFromLookups?: { writable: PublicKey[]; readonly: PublicKey[] } }) => {
+            if (loaded && !args?.accountKeysFromLookups) throw new Error("address table lookups were not resolved");
+            const list = [...staticKeys, ...(args?.accountKeysFromLookups?.writable ?? []), ...(args?.accountKeysFromLookups?.readonly ?? [])];
+            return { get: (i: number) => list[i] };
+          },
+        },
+      },
+    } as unknown as ScanTransaction;
+  };
+  assert.equal(tipPaid(withBalances([payer, other], [5_000_000, 10], [4_990_000, 10])), 0n, "no listed account: a measured zero");
+  assert.equal(tipPaid(withBalances([payer, tipA, other], [5_000_000, 700, 10], [4_800_000, 150_700, 10])), 150_000n);
+  assert.equal(tipPaid(withBalances([payer, tipA, tipB], [5_000_000, 700, 0], [4_000_000, 1_700, 2_000])), 3_000n, "two listed accounts are added up");
+  assert.equal(tipPaid(withBalances([payer, tipA], [5_000_000, 900], [4_990_000, 400])), 0n, "a balance that fell is not a tip");
+  assert.equal(tipPaid(withBalances([payer, other, tipB], [5_000_000, 10, 1], [4_000_000, 10, 1_001], { loaded: 1 })), 1_000n, "a listed account loaded from a lookup table counts");
+  assert.equal(tipPaid(withBalances([payer, other], [5_000_000, 10], [4_990_000, 500_010])), 0n, "a transfer to any other account is not a tip");
+  // not measured
+  assert.equal(tipPaid(null), null);
+  assert.equal(tipPaid({ slot: 1, meta: null, transaction: { message: {} } } as never), null);
+  assert.equal(tipPaid(withBalances([payer, tipA], [5_000_000, 0], [4_000_000, 1_000], { err: { InstructionError: [0, "Custom"] } })), null, "a failed transaction");
+  assert.equal(tipPaid(withBalances([payer, tipA], undefined, undefined)), null, "no balance lists");
+  assert.equal(tipPaid(withBalances([payer, tipA], [], [])), null);
+  assert.equal(tipPaid(withBalances([payer, tipA], [5_000_000, 0], [4_000_000])), null, "lists of two lengths");
+  assert.equal(tipPaid(withBalances([payer], [5_000_000, 0], [4_000_000, 1_000])), null, "a balance with no key");
+  assert.equal(tipPaid(withBalances([payer, tipA], [5_000_000, "0"], [4_000_000, "1000"])), null, "a balance that is not a number");
+  assert.equal(tipPaid(withBalances([payer, tipA], [5_000_000, 0], [4_000_000, 1.5])), null);
+
+  // parsePumpTransaction carries the three facts of the transaction beside its events
+  const mint = pk();
+  const tx = withBalances([PUMP_PROGRAM_ID, PUMP_AMM_PROGRAM_ID, tipA], [9_000_000, 1, 100], [8_000_000, 1, 25_100]) as ScanTransaction & { meta: { innerInstructions: unknown } };
+  (tx.meta as unknown as { innerInstructions: unknown }).innerInstructions = [{ index: 0, instructions: [createIx(mint), buyIx(mint, payer, 5)] }];
+  const read = parsePumpTransaction({ ...tx, txIndex: 41 }, "sigT");
+  assert.deepEqual([read.txIndex, read.feePayer?.toBase58(), read.tip], [41, PUMP_PROGRAM_ID.toBase58(), 25_000n], "the fee payer is the first account key");
+  assert.deepEqual([read.creations[0]!.txIndex, read.creations[0]!.eventIndex, read.trades.length], [41, 0, 1]);
+  assert.ok(!("txIndex" in read.trades[0]!) && !("tip" in read.trades[0]!), "a trade row stays what parseTradeEvents builds");
+  // the position is the caller's to give: not given, or not a whole number from 0, it is null and never 0
+  for (const bad of [undefined, null, -1, 2.5, Number.NaN]) {
+    const r = parsePumpTransaction({ ...tx, txIndex: bad as never }, "sigT");
+    assert.deepEqual([r.txIndex, r.creations[0]!.txIndex], [null, null]);
+  }
+  assert.equal(parsePumpTransaction({ ...tx, txIndex: 0 }, "sigT").txIndex, 0, "position 0 is a position");
+  // a failed transaction keeps the position it was given and measures nothing else; none has nothing
+  const failed = parsePumpTransaction({ ...withBalances([payer, tipA], [5, 0], [4, 1], { err: "x" }), txIndex: 3 }, "sigF");
+  assert.deepEqual([failed.txIndex, failed.feePayer, failed.tip], [3, null, null]);
+  const none = parsePumpTransaction(null, "sigN");
+  assert.deepEqual([none.txIndex, none.feePayer, none.tip], [null, null, null]);
 });
 
 test("topBuyers: largest by coins bought, ties by address, never a wallet that bought nothing", () => {

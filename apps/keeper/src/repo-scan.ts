@@ -1,8 +1,8 @@
-// The coin scanner's SQL (docs/SCANNER.md; tables of 0006_scanner.sql and 0007_scanner_labels.sql).
+// The coin scanner's SQL (docs/SCANNER.md; tables of 0006_scanner.sql, 0007_scanner_labels.sql and 0008_scanner_signals.sql).
 //
 // `Repo` (repo.ts) is the vault keeper's SQL. The scanner writes other tables
 // (`scan_coins`, `scan_trades`, `scan_wallets`, `scan_holders`,
-// `scan_cursors`, `scan_identity_checks`, and `wallet_labels` rows of the
+// `scan_cursors`, `scan_identity_checks`, `scan_funders`, `scan_wallet_values`, and `wallet_labels` rows of the
 // identity lookup) and reads none of the keeper's, so its queries live here,
 // behind `ScanRepo`, and the scanner can be tested with a fake.
 //
@@ -63,6 +63,52 @@ export interface ScanIdentityAnswer {
   label: { displayName: string; sourceUrl: string } | null;
 }
 
+/** Which wallets a pass of the funding task may ask about. */
+export interface ScanFundersDueQuery {
+  /** Most addresses handed back. */
+  limit: number;
+  /** The coins looked through, newest holders snapshot first. */
+  coins: number;
+  /** A wallet the provider had no record for is due again when it was asked before this time. A wallet with a record never is. */
+  before: Date;
+  /** Addresses left out (a request about them failed a short while ago). */
+  skip: readonly string[];
+  /** A wallet whose first buy of the coin was in its first this-many slots is a candidate (`SCAN_EARLY_SLOTS`). */
+  earlySlots: number;
+}
+/** One answer of the funding lookup, as `scan_funders` stores it. Nothing else of the answer is kept. */
+export interface ScanFunderAnswer {
+  address: string;
+  checkedAt: Date;
+  /** False: the provider has no funding record for the address (never "never funded"); the five fields below are then null, and `funderWordsHeld` false. */
+  found: boolean;
+  funder: string | null;
+  /** The provider's own name and type for the funder; null when it has none, or when the text may not be printed (`funderWordsHeld`). */
+  funderName: string | null;
+  funderType: string | null;
+  /** True: the provider gave a name or a type that is not stored. The funder is still one the provider names. */
+  funderWordsHeld: boolean;
+  fundedSlot: number | null;
+  fundedSignature: string | null;
+}
+/** Which wallets a pass of the wallet value task may ask about. */
+export interface ScanValuesDueQuery {
+  limit: number;
+  coins: number;
+  /** A wallet asked about at or after this time is not due. */
+  before: Date;
+  skip: readonly string[];
+}
+/** One answer of the balances lookup, as `scan_wallet_values` stores it (`found` is true): one figure, and whether it is whole. */
+export interface ScanWalletValueAnswer {
+  address: string;
+  checkedAt: Date;
+  /** US dollars with two decimal places, as text. */
+  totalUsd: string;
+  /** False: the wallet has more valued holdings than the page that was read, so `totalUsd` is a floor. */
+  complete: boolean;
+}
+
 /** What the scanner needs to know about a coin it has a row for. */
 export interface ScanCoinRef {
   mint: string;
@@ -87,6 +133,10 @@ export interface ScanCoinInsert {
   virtualTokenReserves: bigint;
   virtualQuoteReserves: bigint;
   realTokenReserves: bigint;
+  /** The wallet that sent the creation (the `user` of the creation event). It can differ from `creator`. */
+  creatorSender: string | null;
+  /** Position of the creation transaction in its block, counted over every transaction of the block; null = the source did not say, never 0. */
+  createdTxIndex: number | null;
 }
 /** A `scan_trades` row. */
 export interface ScanTradeRow {
@@ -109,10 +159,26 @@ export interface ScanTradeRow {
   feeLp: bigint;
   feeBlock0: bigint;
   feeBuyback: bigint;
+  /** Position of the row's transaction in its block, counted over every transaction of the block; null = the source did not say, never 0. */
+  txIndex: number | null;
+  /** The account that paid the transaction's network fee (its first account key); null = not known. */
+  feePayer: string | null;
+  /**
+   * Not a column of `scan_trades`: lamports the row's transaction moved to an address in `JITO_TIP_ACCOUNTS` of
+   * @bop/sdk (`tipPaid`). 0 = none, null = not measured. It goes to the wallet's row when the row is its first buy.
+   */
+  tip: bigint | null;
   /** Not a column of `scan_trades`: the curve's virtual reserves after the trade, on a curve row that printed them. They go to the coin's row. */
   curveReserves: { virtualToken: bigint; virtualQuote: bigint } | null;
 }
-/** What one block adds to a coin and wallet's `scan_wallets` row. The three first-buy fields are all null or all set. */
+/**
+ * What one block adds to a coin and wallet's `scan_wallets` row. The three
+ * first-buy fields are all null or all set. The four facts of the first-buy
+ * transaction (`firstBuyTxIndex` to `firstBuyTip`) are null whenever those
+ * three are, and each may be null beside them: null is NOT MEASURED, never
+ * zero. `firstSellSlot` and `lastSellSlot` are both set when the block held a
+ * sale of the wallet's and both null when it held none.
+ */
 export interface ScanWalletDelta {
   mint: string;
   wallet: string;
@@ -123,6 +189,18 @@ export interface ScanWalletDelta {
   firstBuySlot: number | null;
   firstBuyOffset: number | null;
   firstBuySignature: string | null;
+  /** Position of the first-buy transaction in its block. */
+  firstBuyTxIndex: number | null;
+  /** The account that paid the first-buy transaction's network fee. */
+  firstBuyFeePayer: string | null;
+  /** Coin base units the wallet bought in its first-buy transaction, over every buy row of it. */
+  firstBuyAmount: bigint | null;
+  /** Lamports the first-buy transaction moved to an address in `JITO_TIP_ACCOUNTS`. 0n = none. */
+  firstBuyTip: bigint | null;
+  /** The lowest slot among the wallet's sales in the block's rows. */
+  firstSellSlot: number | null;
+  /** The highest slot among them. */
+  lastSellSlot: number | null;
 }
 /** What the newly stored trades of one block say about a coin's own row. */
 export interface ScanCoinTouch {
@@ -150,6 +228,14 @@ export interface ScanHoldersRow {
   top: { wallet: string; amount: string }[];
   /** The labelled wallets that held more than zero in the same read, at any rank: at most 500, largest first, ties by address. */
   labelled: { wallet: string; amount: string }[];
+  /**
+   * The coin's early wallets (`ScanRepo.earlyWallets`) that held more than zero in the same read, at any rank: at
+   * most 500, largest first, ties by address. An empty list: they were looked for and none held the coin. Null: NOT
+   * MEASURED (the scanner had not read the coin's first slots when the snapshot was taken).
+   */
+  early: { wallet: string; amount: string }[] | null;
+  /** True when more early wallets held the coin than `early` keeps: the list is then the largest of them, and a sum over it is a floor. */
+  earlyCapped: boolean;
 }
 
 /** The statements of one block, inside one database transaction. */
@@ -170,7 +256,13 @@ export interface ScanTx {
   setPool(mint: string, pool: string): Promise<boolean>;
   /** Inserts trade rows; a row that is already stored is left as it is. Returns `tradeKey` of the rows that were new. */
   insertTrades(rows: readonly ScanTradeRow[]): Promise<Set<string>>;
-  /** Adds to `scan_wallets`. A stored first buy is kept unless the new one is in a strictly lower slot. */
+  /**
+   * Adds to `scan_wallets`. A stored first buy is kept unless the new one is earlier: in a strictly lower slot, or
+   * in the same slot at a lower position in the block when both positions are known. The first buy's facts are
+   * replaced with it, all together. Further buy rows of the stored first-buy transaction add to its amount when
+   * that amount was measured. The first sale is the lowest slot and the newest sale the highest; a wallet that
+   * sold before the sale slots were recorded keeps an unmeasured first sale.
+   */
   addWallets(deltas: readonly ScanWalletDelta[]): Promise<void>;
   /** Moves `last_trade_slot` and the reserves of coins that have a row; never backwards. */
   touchCoins(rows: readonly ScanCoinTouch[]): Promise<void>;
@@ -203,10 +295,28 @@ export interface ScanRepo {
    * Coins that traded since their last holders snapshot. Coins with no snapshot come first, then the coin whose
    * snapshot is oldest (by its slot); ties by the newest trade, then by address. A coin that was just measured
    * goes to the back, so a few coins that trade all the time cannot hold every place. `skip` leaves coins out.
+   *
+   * One more coin is due, once: a coin whose snapshot stored no early list (`early` NULL: it was taken before a
+   * source had read through the coin's first `earlySlots` slots, or before migration 0008) is due again as soon as
+   * one source has read those slots whole, whether or not it traded since. Most coins stop trading within minutes,
+   * and without this their early wallets were never measured. The test is the one `earlyWallets` makes, so the
+   * snapshot that follows stores the list and the coin is not due for this reason again.
    */
-  holdersDue(limit: number, skip: readonly string[]): Promise<ScanHoldersDue[]>;
+  holdersDue(limit: number, skip: readonly string[], earlySlots: number): Promise<ScanHoldersDue[]>;
   /** Overwrites the coin's one `scan_holders` row. */
   saveHolders(row: ScanHoldersRow): Promise<void>;
+  /**
+   * The coin's early wallets, in one query: every wallet whose first buy of the coin was in its first `slots` slots
+   * (`scan_wallets.first_buy_offset` below `slots`), the coin's creator, and the wallet that sent its creation when
+   * that is on file. No order, no address twice.
+   *
+   * Null when the list cannot be complete yet: the coin has no row, or no one source has read the coin's first
+   * `slots` slots whole (a source that started below the creation slot and whose cursor is at or past creation
+   * slot + `slots` - 1), so a wallet may still turn up. A snapshot then stores "not measured", never a short list.
+   * The furthest cursor of any source is not enough: a second source can be far ahead of the one that is still
+   * reading the coin's first slots.
+   */
+  earlyWallets(mint: string, slots: number): Promise<string[] | null>;
   /** Every address with a live `wallet_labels` row, of any kind. */
   liveLabelAddresses(): Promise<string[]>;
   /**
@@ -228,6 +338,25 @@ export interface ScanRepo {
    * `labelWritten` is true only when a row was added, brought back, or changed its name or source.
    */
   saveIdentity(answer: ScanIdentityAnswer): Promise<{ labelWritten: boolean; labelRetired: boolean }>;
+  /**
+   * Addresses the funding lookup may be asked about. For the coins whose holders snapshot is newest: every wallet
+   * whose first buy of the coin was in its first `earlySlots` slots, the coin's creator, the wallet that sent its
+   * creation when that is on file, and every wallet with a live `kol` label that bought the coin or is among the
+   * snapshot's labelled holders. Of those, the ones with no `scan_funders` row, and the ones the provider had no
+   * record for when asked before `before`. A wallet with a record on file is never due again. Newest snapshot
+   * first, ties by address; an address in several coins is one candidate.
+   */
+  fundersDue(q: ScanFundersDueQuery): Promise<string[]>;
+  /** Writes the address's one `scan_funders` row. A row that holds a funder is never written over by "no record". */
+  saveFunder(answer: ScanFunderAnswer): Promise<void>;
+  /**
+   * Addresses the balances lookup may be asked about: the 100 largest holders (`top`) and the labelled holders of
+   * the coins whose holders snapshot is newest, that have no `scan_wallet_values` row or one from before `before`.
+   * Newest snapshot first, ties by address; an address in several coins is one candidate.
+   */
+  valuesDue(q: ScanValuesDueQuery): Promise<string[]>;
+  /** Overwrites the address's one `scan_wallet_values` row. */
+  saveWalletValue(answer: ScanWalletValueAnswer): Promise<void>;
   /** Deletes at most `limit` `scan_trades` rows with a block time before `before`, oldest first. Returns how many went. */
   pruneTrades(before: Date, limit: number): Promise<number>;
   close(): Promise<void>;
@@ -269,9 +398,9 @@ export class PgScanTx implements ScanTx {
       // event read again (or something that is not that coin's creation), and the stored row is never rewritten
       const r = await this.c.query(
         `INSERT INTO scan_coins (mint, name, symbol, uri, creator, bonding_curve, token_program, quote_mint, created_slot, created_at, created_signature,
-                                 virtual_token_reserves, virtual_quote_reserves, real_token_reserves, reserves_slot)
+                                 virtual_token_reserves, virtual_quote_reserves, real_token_reserves, reserves_slot, creator_sender, created_tx_index)
          SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::bigint[], $10::timestamptz[], $11::text[],
-                              $12::numeric[], $13::numeric[], $14::numeric[], $9::bigint[])
+                              $12::numeric[], $13::numeric[], $14::numeric[], $9::bigint[], $15::text[], $16::int[])
          ON CONFLICT (mint) DO NOTHING RETURNING mint`,
         [
           part.map((x) => x.mint),
@@ -288,6 +417,8 @@ export class PgScanTx implements ScanTx {
           part.map((x) => text(x.virtualTokenReserves)),
           part.map((x) => text(x.virtualQuoteReserves)),
           part.map((x) => text(x.realTokenReserves)),
+          part.map((x) => x.creatorSender),
+          part.map((x) => x.createdTxIndex),
         ],
       );
       for (const x of r.rows) out.push(x.mint as string);
@@ -311,9 +442,9 @@ export class PgScanTx implements ScanTx {
     for (const part of chunks(rows)) {
       const r = await this.c.query(
         `INSERT INTO scan_trades (mint, signature, event_index, slot, block_time, venue, side, trader, token_amount, quote_amount, price, market_cap_after,
-                                  fee_protocol, fee_creator, fee_lp, fee_block0, fee_buyback)
+                                  fee_protocol, fee_creator, fee_lp, fee_block0, fee_buyback, tx_index, fee_payer)
          SELECT * FROM unnest($1::text[], $2::text[], $3::int[], $4::bigint[], $5::timestamptz[], $6::text[], $7::text[], $8::text[], $9::numeric[], $10::numeric[], $11::numeric[], $12::numeric[],
-                              $13::numeric[], $14::numeric[], $15::numeric[], $16::numeric[], $17::numeric[])
+                              $13::numeric[], $14::numeric[], $15::numeric[], $16::numeric[], $17::numeric[], $18::int[], $19::text[])
          ON CONFLICT (signature, event_index) DO NOTHING RETURNING signature, event_index`,
         [
           part.map((x) => x.mint),
@@ -333,6 +464,8 @@ export class PgScanTx implements ScanTx {
           part.map((x) => text(x.feeLp)),
           part.map((x) => text(x.feeBlock0)),
           part.map((x) => text(x.feeBuyback)),
+          part.map((x) => x.txIndex),
+          part.map((x) => x.feePayer),
         ],
       );
       for (const x of r.rows) out.add(tradeKey({ signature: x.signature as string, eventIndex: num(x.event_index) }));
@@ -341,18 +474,40 @@ export class PgScanTx implements ScanTx {
   }
 
   async addWallets(deltas: readonly ScanWalletDelta[]): Promise<void> {
+    // EARLIER: the new first buy takes the place of the stored one. It does when there is none stored, when it is in
+    // a strictly lower slot (it never is while blocks are read in chain order; a second source reading older slots
+    // is the case this is for), or in the same slot at a lower position in the block. A position that is NULL on
+    // either side compares as NULL, which is not true: the stored first buy then stays, as it did before 0008.
+    const EARLIER = `EXCLUDED.first_buy_slot IS NOT NULL AND (w.first_buy_slot IS NULL OR EXCLUDED.first_buy_slot < w.first_buy_slot
+             OR (EXCLUDED.first_buy_slot = w.first_buy_slot AND EXCLUDED.first_buy_tx_index < w.first_buy_tx_index))`;
+    // SAME: more buy rows of the very transaction that is stored as the first buy (rows of one transaction are
+    // stored with their slot, so this is not expected; were it to happen, the amount must not stay short).
+    const SAME = `EXCLUDED.first_buy_slot = w.first_buy_slot AND EXCLUDED.first_buy_signature = w.first_buy_signature`;
+    const first = (column: string) => `${column} = CASE WHEN ${EARLIER} THEN EXCLUDED.${column} ELSE w.${column} END`;
     for (const part of chunks(deltas)) {
-      // The first buy that is stored stays, unless the new one is in a strictly lower slot (it never is while
-      // blocks are read in chain order; a second source reading older slots is the case this is for). The three
-      // first-buy columns are always written together: scan_wallets_first_buy_check wants all of them or none.
+      // The three first-buy columns are always written together (scan_wallets_first_buy_check wants all of them or
+      // none), and the four facts of that transaction with them: a fact the new first buy did not measure becomes
+      // NULL, never the older transaction's figure. An amount that was not measured (a row written before 0008)
+      // stays NULL when rows are added to it: NULL plus anything is NULL.
+      // The sale slots: Postgres' LEAST and GREATEST skip NULL, which is right for a wallet that has not sold. A
+      // wallet that sold before 0008 has sells > 0 and no first sale on file; a later sale is not its first, so
+      // its first_sell_slot stays NULL (w.sells is the count before this statement adds to it).
       await this.c.query(
-        `INSERT INTO scan_wallets AS w (mint, wallet, bought, sold, buys, sells, first_buy_slot, first_buy_offset, first_buy_signature)
-         SELECT * FROM unnest($1::text[], $2::text[], $3::numeric[], $4::numeric[], $5::int[], $6::int[], $7::bigint[], $8::bigint[], $9::text[])
+        `INSERT INTO scan_wallets AS w (mint, wallet, bought, sold, buys, sells, first_buy_slot, first_buy_offset, first_buy_signature,
+                                        first_buy_tx_index, first_buy_fee_payer, first_buy_amount, first_buy_tip, first_sell_slot, last_sell_slot)
+         SELECT * FROM unnest($1::text[], $2::text[], $3::numeric[], $4::numeric[], $5::int[], $6::int[], $7::bigint[], $8::bigint[], $9::text[],
+                              $10::int[], $11::text[], $12::numeric[], $13::numeric[], $14::bigint[], $15::bigint[])
          ON CONFLICT (mint, wallet) DO UPDATE SET
            bought = w.bought + EXCLUDED.bought, sold = w.sold + EXCLUDED.sold, buys = w.buys + EXCLUDED.buys, sells = w.sells + EXCLUDED.sells,
-           first_buy_slot = CASE WHEN EXCLUDED.first_buy_slot IS NOT NULL AND (w.first_buy_slot IS NULL OR EXCLUDED.first_buy_slot < w.first_buy_slot) THEN EXCLUDED.first_buy_slot ELSE w.first_buy_slot END,
-           first_buy_offset = CASE WHEN EXCLUDED.first_buy_slot IS NOT NULL AND (w.first_buy_slot IS NULL OR EXCLUDED.first_buy_slot < w.first_buy_slot) THEN EXCLUDED.first_buy_offset ELSE w.first_buy_offset END,
-           first_buy_signature = CASE WHEN EXCLUDED.first_buy_slot IS NOT NULL AND (w.first_buy_slot IS NULL OR EXCLUDED.first_buy_slot < w.first_buy_slot) THEN EXCLUDED.first_buy_signature ELSE w.first_buy_signature END`,
+           ${first("first_buy_slot")},
+           ${first("first_buy_offset")},
+           ${first("first_buy_signature")},
+           ${first("first_buy_tx_index")},
+           ${first("first_buy_fee_payer")},
+           ${first("first_buy_tip")},
+           first_buy_amount = CASE WHEN ${EARLIER} THEN EXCLUDED.first_buy_amount WHEN ${SAME} THEN w.first_buy_amount + EXCLUDED.first_buy_amount ELSE w.first_buy_amount END,
+           first_sell_slot = CASE WHEN w.sells > 0 AND w.first_sell_slot IS NULL THEN NULL ELSE LEAST(w.first_sell_slot, EXCLUDED.first_sell_slot) END,
+           last_sell_slot = GREATEST(w.last_sell_slot, EXCLUDED.last_sell_slot)`,
         [
           part.map((x) => x.mint),
           part.map((x) => x.wallet),
@@ -363,6 +518,12 @@ export class PgScanTx implements ScanTx {
           part.map((x) => x.firstBuySlot),
           part.map((x) => x.firstBuyOffset),
           part.map((x) => x.firstBuySignature),
+          part.map((x) => x.firstBuyTxIndex),
+          part.map((x) => x.firstBuyFeePayer),
+          part.map((x) => (x.firstBuyAmount === null ? null : text(x.firstBuyAmount))),
+          part.map((x) => (x.firstBuyTip === null ? null : text(x.firstBuyTip))),
+          part.map((x) => x.firstSellSlot),
+          part.map((x) => x.lastSellSlot),
         ],
       );
     }
@@ -400,6 +561,14 @@ export class PgScanTx implements ScanTx {
 /** Held for the length of the transaction that writes a source's first cursor row, so two scanners that start at once on an empty table cannot each write their own network. Arbitrary, fixed. */
 const CLUSTER_LOCK_KEY = 4_207_190_012;
 
+
+/**
+ * SQL, true when one source has read the first `slots` slots of the coin `c` whole: it started below the coin's
+ * creation slot and its cursor is at or past creation slot + slots - 1. The same range test `readByAnother` makes
+ * (a source reads the slots above its start, up to its cursor). `param` is the placeholder that holds `slots`.
+ */
+const firstSlotsRead = (param: string): string =>
+  `EXISTS (SELECT 1 FROM scan_cursors s WHERE s.start_slot < c.created_slot AND s.slot >= c.created_slot + ${param}::bigint - 1)`;
 export class PgScanRepo implements ScanRepo {
   readonly writable = true;
   /** Set by `claimCluster` (a test may hand it in); every cursor row written after it carries it. */
@@ -495,28 +664,53 @@ export class PgScanRepo implements ScanRepo {
     }
   }
 
-  async holdersDue(limit: number, skip: readonly string[]): Promise<ScanHoldersDue[]> {
+  async holdersDue(limit: number, skip: readonly string[], earlySlots: number): Promise<ScanHoldersDue[]> {
     if (limit <= 0) return [];
     // No snapshot first (NULLS FIRST), then the oldest snapshot: ordered by the newest trade alone, the coins that
     // trade every few slots were due again on every pass and took every place, and a coin that went quiet was never
     // measured. No index serves this order: the coins that are due are sorted on each pass.
     // COLLATE "C": ties by address as the SDK breaks them, code unit by code unit.
+    // The last OR: a snapshot that stored no early list is taken once more when the coin's first slots are read
+    // whole (FIRST_SLOTS_READ, the test earlyWallets makes), even when the coin never traded again.
     const r = await this.pool.query(
       `SELECT c.mint, c.token_program, c.pool, c.last_trade_slot
        FROM scan_coins c LEFT JOIN scan_holders h ON h.mint = c.mint
-       WHERE c.last_trade_slot IS NOT NULL AND (h.mint IS NULL OR c.last_trade_slot > h.slot) AND c.mint <> ALL($2::text[])
+       WHERE c.last_trade_slot IS NOT NULL AND c.mint <> ALL($2::text[])
+         AND (h.mint IS NULL OR c.last_trade_slot > h.slot OR (h.early IS NULL AND ${firstSlotsRead("$3")}))
        ORDER BY h.slot ASC NULLS FIRST, c.last_trade_slot DESC, c.mint COLLATE "C" LIMIT $1`,
-      [limit, [...skip]],
+      [limit, [...skip], earlySlots],
     );
     return r.rows.map((x) => ({ mint: x.mint as string, tokenProgram: x.token_program as string, pool: (x.pool as string | null) ?? null, lastTradeSlot: num(x.last_trade_slot) }));
   }
 
   async saveHolders(row: ScanHoldersRow): Promise<void> {
     await this.pool.query(
-      `INSERT INTO scan_holders (mint, slot, taken_at, supply, holders, top, labelled) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb)
-       ON CONFLICT (mint) DO UPDATE SET slot = EXCLUDED.slot, taken_at = EXCLUDED.taken_at, supply = EXCLUDED.supply, holders = EXCLUDED.holders, top = EXCLUDED.top, labelled = EXCLUDED.labelled`,
-      [row.mint, row.slot, row.takenAt, text(row.supply), row.holders, JSON.stringify(row.top), JSON.stringify(row.labelled)],
+      // early: SQL NULL when it was not measured, and '[]' when it was looked for and nobody held; the row is
+      // overwritten whole, so a snapshot never keeps the early list of an older read
+      `INSERT INTO scan_holders (mint, slot, taken_at, supply, holders, top, labelled, early, early_capped) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9)
+       ON CONFLICT (mint) DO UPDATE SET slot = EXCLUDED.slot, taken_at = EXCLUDED.taken_at, supply = EXCLUDED.supply, holders = EXCLUDED.holders, top = EXCLUDED.top, labelled = EXCLUDED.labelled,
+             early = EXCLUDED.early, early_capped = EXCLUDED.early_capped`,
+      [row.mint, row.slot, row.takenAt, text(row.supply), row.holders, JSON.stringify(row.top), JSON.stringify(row.labelled), row.early === null ? null : JSON.stringify(row.early), row.earlyCapped],
     );
+  }
+
+  async earlyWallets(mint: string, slots: number): Promise<string[] | null> {
+    // One statement. The wallets are found through scan_wallets_first_buy_idx (mint, first_buy_offset). `read`:
+    // one source read the coin's first slots whole (firstSlotsRead). Two sources that each read a part of them
+    // do not count: the list is then not measured, which is the safe side.
+    const r = await this.pool.query(
+      `SELECT c.creator, c.creator_sender,
+              ${firstSlotsRead("$2")} AS read,
+              ARRAY(SELECT w.wallet FROM scan_wallets w WHERE w.mint = c.mint AND w.first_buy_offset < $2::bigint) AS wallets
+         FROM scan_coins c WHERE c.mint = $1`,
+      [mint, slots],
+    );
+    const x = r.rows[0];
+    if (!x || x.read !== true) return null;
+    const out = new Set<string>(x.wallets as string[]);
+    out.add(x.creator as string);
+    if (x.creator_sender !== null) out.add(x.creator_sender as string);
+    return [...out];
   }
 
   async liveLabelAddresses(): Promise<string[]> {
@@ -602,6 +796,78 @@ export class PgScanRepo implements ScanRepo {
     } finally {
       c.release();
     }
+  }
+
+  async fundersDue(q: ScanFundersDueQuery): Promise<string[]> {
+    if (q.limit <= 0) return [];
+    // `coins`: the newest snapshots of coins that have a row. `cand`: the coin's early wallets through
+    // scan_wallets_first_buy_idx (mint, first_buy_offset), its creator and the sender of its creation (NULL on a
+    // coin stored before 0008), and the live kol labels among its buyers (the primary key of scan_wallets, one
+    // probe per label) and among the snapshot's labelled holders (`top` and `labelled` are arrays by the table's own
+    // checks). A wallet with a record is never due; one the
+    // provider had no record for is due again once its check is older than `before`.
+    const r = await this.pool.query(
+      `WITH coins AS (
+              SELECT h.mint, h.slot, h.labelled, c.creator, c.creator_sender FROM scan_holders h JOIN scan_coins c ON c.mint = h.mint
+               ORDER BY h.slot DESC, h.mint COLLATE "C" LIMIT $1),
+            kols AS (SELECT DISTINCT address FROM wallet_labels WHERE kind = 'kol' AND removed_at IS NULL),
+            cand AS (
+              SELECT c.creator AS address, c.slot FROM coins c
+              UNION ALL
+              SELECT c.creator_sender, c.slot FROM coins c WHERE c.creator_sender IS NOT NULL
+              UNION ALL
+              SELECT w.wallet, c.slot FROM coins c JOIN scan_wallets w ON w.mint = c.mint AND w.first_buy_offset < $5::bigint
+              UNION ALL
+              SELECT w.wallet, c.slot FROM coins c CROSS JOIN kols k JOIN scan_wallets w ON w.mint = c.mint AND w.wallet = k.address AND w.buys > 0
+              UNION ALL
+              SELECT e.value ->> 'wallet', c.slot FROM coins c
+                CROSS JOIN LATERAL jsonb_array_elements(c.labelled) AS e(value)
+                JOIN kols k ON k.address = e.value ->> 'wallet'
+            )
+       SELECT cand.address FROM cand LEFT JOIN scan_funders f ON f.address = cand.address
+        WHERE cand.address IS NOT NULL AND cand.address <> ALL($4::text[]) AND (f.address IS NULL OR (NOT f.found AND f.checked_at < $2))
+        GROUP BY cand.address ORDER BY max(cand.slot) DESC, cand.address COLLATE "C" LIMIT $3`,
+      [Math.max(0, q.coins), q.before, q.limit, [...q.skip], q.earlySlots],
+    );
+    return r.rows.map((x) => x.address as string);
+  }
+
+  async saveFunder(a: ScanFunderAnswer): Promise<void> {
+    // the WHERE: a funding source does not change, so "no record" never replaces a record
+    await this.pool.query(
+      `INSERT INTO scan_funders AS f (address, checked_at, found, funder, funder_name, funder_type, funded_slot, funded_signature, funder_words_held) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       ON CONFLICT (address) DO UPDATE SET checked_at = EXCLUDED.checked_at, found = EXCLUDED.found, funder = EXCLUDED.funder, funder_name = EXCLUDED.funder_name,
+             funder_type = EXCLUDED.funder_type, funded_slot = EXCLUDED.funded_slot, funded_signature = EXCLUDED.funded_signature, funder_words_held = EXCLUDED.funder_words_held
+        WHERE EXCLUDED.found OR NOT f.found`,
+      [a.address, a.checkedAt, a.found, a.funder, a.funderName, a.funderType, a.fundedSlot, a.fundedSignature, a.funderWordsHeld],
+    );
+  }
+
+  async valuesDue(q: ScanValuesDueQuery): Promise<string[]> {
+    if (q.limit <= 0) return [];
+    const r = await this.pool.query(
+      `WITH coins AS (SELECT mint, slot, top, labelled FROM scan_holders ORDER BY slot DESC, mint COLLATE "C" LIMIT $1),
+            cand AS (
+              SELECT e.value ->> 'wallet' AS address, c.slot FROM coins c
+                CROSS JOIN LATERAL jsonb_array_elements(c.top) AS e(value)
+              UNION ALL
+              SELECT e.value ->> 'wallet', c.slot FROM coins c
+                CROSS JOIN LATERAL jsonb_array_elements(c.labelled) AS e(value)
+            )
+       SELECT cand.address FROM cand LEFT JOIN scan_wallet_values v ON v.address = cand.address
+        WHERE cand.address IS NOT NULL AND cand.address <> ALL($4::text[]) AND (v.address IS NULL OR v.checked_at < $2)
+        GROUP BY cand.address ORDER BY max(cand.slot) DESC, cand.address COLLATE "C" LIMIT $3`,
+      [Math.max(0, q.coins), q.before, q.limit, [...q.skip]],
+    );
+    return r.rows.map((x) => x.address as string);
+  }
+
+  async saveWalletValue(a: ScanWalletValueAnswer): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO scan_wallet_values (address, checked_at, found, total_usd, complete) VALUES ($1, $2, true, $3, $4)
+       ON CONFLICT (address) DO UPDATE SET checked_at = EXCLUDED.checked_at, found = true, total_usd = EXCLUDED.total_usd, complete = EXCLUDED.complete`,
+      [a.address, a.checkedAt, a.totalUsd, a.complete],
+    );
   }
 
   async pruneTrades(before: Date, limit: number): Promise<number> {

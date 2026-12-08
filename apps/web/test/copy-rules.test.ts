@@ -120,7 +120,15 @@ test("every file in lib/copy exports ALL, and ALL covers every string and every 
 });
 
 test("copy files: no dash, no banned word, no price talk, no advice, and holders never earn", async () => {
-  for (const file of copyFiles) hold(((await import(`../${COPY_DIR}/${file}`)) as { ALL: string[] }).ALL, `${COPY_DIR}/${file}`);
+  for (const file of copyFiles) {
+    const deck = (await import(`../${COPY_DIR}/${file}`)) as { ALL: string[]; WHALE_PHRASE?: string };
+    // One exception, in one file. The scanner's whale rule is the owner's and is in US dollars (docs/SCANNER.md
+    // section 8), so the scanner's deck may name that currency inside the one phrase that states the rule, and
+    // nowhere else: the phrase is taken out of each line before the line is held, and what is left passes every rule.
+    const phrase = file === "scan.ts" ? deck.WHALE_PHRASE : undefined;
+    if (file === "scan.ts") assert.match(phrase ?? "", /^valued by the provider at more than [\d,]+ US dollars$/, "the scanner's one phrase that names a currency");
+    hold(phrase ? deck.ALL.map((line) => line.replaceAll(phrase, "at the rule's line")) : deck.ALL, `${COPY_DIR}/${file}`);
+  }
 });
 
 const WALLET = "2DagvGhkcLxciVms44wXqpRLd923LuW3XGiR1PGHpnhW";

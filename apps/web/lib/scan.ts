@@ -1,21 +1,31 @@
 // The coin scanner's two views (docs/SCANNER.md), as plain functions: what each row and each section prints for what
 // the scanner stored, what is said when nothing was stored, the check a stranger's coin name must pass before it is
-// printed, and the keys the list is paged by. No database, no chain, no React, safe to import in the browser:
-// lib/scan-read.ts reads the rows, components/scan prints what this file makes of them, and test/scan.test.ts holds it.
+// printed, and the keys the list is paged by. No database, no chain, no React: lib/scan-read.ts reads the rows,
+// components/scan (server components) prints what this file makes of them, and test/scan.test.ts holds it.
+// The facts that compare wallets with each other (places in the creation block, one fee payer, one first funder,
+// share sold, held by a set, holders with no buy, facts tying a buyer to a labelled wallet) and the whale rule are
+// the SDK's pure functions (packages/sdk/src/signals.ts, labels.ts): this file calls them and words what they return.
+// The SDK is ESM only and this package's tests load this file as CommonJS, so the functions are handed in (`Signals`):
+// lib/scan-signals.ts imports them for the server, and the tests load the same package with import().
 //
 // Rules of the file (docs/SCANNER.md section 2):
 //  - a figure is printed only when the scanner stored it. Everything else is "Not measured yet."
 //  - the owner's headings ("Bundled buys", "Snipers", "KOLs and whales") leave this file only as a SectionHead: the
 //    heading, its measuring rule and the wallets line together. Nothing here ranks, scores or judges a coin or a wallet.
+//  - a fact about two wallets is that fact and its evidence. Nothing here says who is behind a wallet, what anyone
+//    meant, or that two wallets have one owner.
 //  - the scanner may read another network than the one this site launches on (docs/SCANNER.md section 8). What these
 //    views say of the network, and where their links lead, follows the scanner's own record (scanStatus, scanLinks).
+import type { FunderGroup, FunderRow, LabelLinkWallet, WhaleReading } from "@bop/sdk";
 import { isAddress } from "./base58";
 import { FILTERS, SCAN, SECTIONS, WALLETS_LINE } from "./copy/scan";
 import { share } from "./holders";
 import { META, textProblem } from "./metadata-rules";
 import { NOT_AFFILIATED, explorerNameOf, explorerQueryOf, previewLabel, statusSentence, type Network } from "./network";
 import { SCAN_PATH } from "./scan-link";
-import { WHALE_SHARE_BPS, isWhale, whaleRuleFitsTop } from "./scan-whale";
+
+/** The SDK's functions the sections below call. One implementation, the SDK's: nothing here is a copy of it. */
+export type Signals = Pick<typeof import("@bop/sdk"), "blockRuns" | "funderGroups" | "heldByGroup" | "labelLinks" | "sharedFeePayers" | "soldShareBps" | "unexplainedHolders" | "whaleReading">;
 
 /** pump.fun coins have 6 decimals. */
 const COIN_UNIT = BigInt(1_000_000);
@@ -33,6 +43,11 @@ export const SNIPER_LAST_OFFSET = 9;
 export const LIST_CAP = 100;
 /** Most entries of a snapshot's labelled holders (packages/db migration 0007: scan_holders.labelled holds no more). */
 export const LABELLED_CAP = 500;
+/** Most entries of a snapshot's early wallets (packages/db migration 0008: scan_holders.early holds no more). */
+export const EARLY_CAP = 500;
+/** The public pages of the two provider lookups whose stored answers this view prints (the keeper asks; the site never does). */
+export const FUNDERS_SOURCE_URL = "https://www.helius.dev/docs/wallet-api/funded-by";
+export const VALUES_SOURCE_URL = "https://www.helius.dev/docs/wallet-api/balances";
 /** How many groups of first buys in one transaction are listed at most. */
 export const GROUP_CAP = 20;
 /** How many rows show before "show all", as the vault activity table does it. */
@@ -424,9 +439,28 @@ export function pageStatus(list: ScanList): string | null {
 
 // ---- one coin -------------------------------------------------------------------------------------------------------
 /** One coin and wallet's running totals (`scan_wallets`). Amounts are base units as decimal strings. */
-export type ScanWallet = { wallet: string; bought: string; sold: string; buys: number; sells: number; firstBuyOffset: string | null; firstBuySignature: string | null };
-/** `top`: the 100 largest holders. `labelled`: every labelled wallet that held more than zero in the same read, at any rank. Both as stored. */
-export type ScanHolders = { slot: string; takenAt: string; supply: string; holders: number; top: unknown; labelled: unknown };
+export type ScanWallet = {
+  wallet: string; bought: string; sold: string; buys: number; sells: number; firstBuyOffset: string | null; firstBuySignature: string | null;
+  /**
+   * Migration 0008. Each one null (or absent): not measured, never zero. The first buy's place in its block (from 0),
+   * who paid its network fee, its coins, the lamports it moved to a tip account, and the slots of the first and newest sale.
+   */
+  firstBuyTxIndex?: number | null; firstBuyFeePayer?: string | null; firstBuyAmount?: string | null; firstBuyTip?: string | null; firstSellSlot?: string | null; lastSellSlot?: string | null;
+};
+/**
+ * `top`: the 100 largest holders. `labelled`: every labelled wallet that held more than zero in the same read, at any
+ * rank. `early` (0008): the same for the wallets whose first buy was in the coin's first 10 slots, its creator and the
+ * wallet that sent its creation; null or absent: not looked for. `earlyCapped`: that list was cut. All as stored.
+ */
+export type ScanHolders = { slot: string; takenAt: string; supply: string; holders: number; top: unknown; labelled: unknown; early?: unknown; earlyCapped?: boolean };
+/**
+ * A stored answer of the provider's funding lookup (scan_funders). `found` false: the provider has no funding record,
+ * which is not "never funded". `named`: the provider gave the funder a name or a kind; `funderName` and `funderType`
+ * are those words after the house check (lib/scan-read.ts), null when there is none or it may not be printed.
+ */
+export type ScanFunder = { address: string; checkedAt: string; found: boolean; funder: string | null; named: boolean; funderName: string | null; funderType: string | null; fundedSignature: string | null };
+/** A stored answer of the provider's balances lookup (scan_wallet_values). `complete` false: `totalUsd` is a floor. */
+export type ScanValue = { address: string; checkedAt: string; found: boolean; totalUsd: string | null; complete: boolean | null };
 export type ScanGroup = { signature: string; size: number; wallets: string[] };
 /**
  * A live label of kind kol. `name`: the operator's text for `self` and `list`. A provider's name is a stranger's
@@ -436,6 +470,8 @@ export type ScanLabel = { wallet: string; name: string | null; sourceUrl: string
 export type ScanCoin = {
   mint: string; name: string | null; symbol: string | null; creator: string; createdSlot: string; createdAt: string; createdSignature: string;
   completeSlot: string | null; pool: string | null; lastTradeSlot: string | null;
+  /** 0008. The wallet that sent the creation, and the creation transaction's place in its block (from 0). Null or absent: not stored. */
+  creatorSender?: string | null; createdTxIndex?: number | null;
 };
 export type ScanCoinFacts = {
   coin: ScanCoin;
@@ -449,7 +485,16 @@ export type ScanCoinFacts = {
    * `onFile`: live labels of kind kol in all. `newestAt`: when the newest of them was added or brought back (null: none, or not read).
    * `rows`: those whose wallet bought this coin. `held`: those of the wallets in the holders snapshot.
    */
-  labels: { onFile: number; newestAt?: string | null; rows: ScanLabel[]; held: ScanLabel[] };
+  labels: { onFile: number; newestAt?: string | null; rows: ScanLabel[]; held: ScanLabel[]; after?: { wallet: string; beforeSale: number | null; duringSales: number | null }[] };
+  /** 0008, each absent when it was not read (then what it feeds is "Not measured yet."). */
+  /** Other coins the scanner read that name the same creator address. */
+  others?: { total: number; completed: number };
+  /** This coin's row of each wallet the view names beyond its lists: the snapshot's wallets, the creator, the sender, the labelled wallets. */
+  known?: ScanWallet[];
+  funders?: ScanFunder[];
+  /** Wallets on file with each funder named in `funders`, over every coin. */
+  funderCounts?: { funder: string; wallets: number }[];
+  values?: ScanValue[];
   readAt: ReadAt | null;
   /** The network the scanner's records were read from. Null: no source has stored a cursor at all. */
   network: ScanNetwork | null;
@@ -460,8 +505,13 @@ export type ScanCoinRead = { state: "ok"; facts: ScanCoinFacts } | { state: "mis
 export type SectionHead = { title: string; rule: string; wallets: string };
 export const sectionHead = (key: keyof typeof SECTIONS): SectionHead => ({ title: SECTIONS[key].title, rule: SECTIONS[key].rule, wallets: WALLETS_LINE });
 
-export type FactRow = { key: "mint" | "name" | "symbol" | "creator" | "created" | "state" | "pool" | "lastTrade"; label: string; value: string; address?: string; tx?: string };
-export function coinFactRows(coin: ScanCoin): FactRow[] {
+export type FactRow = { key: "mint" | "name" | "symbol" | "creator" | "sender" | "creatorTrades" | "creatorHeld" | "senderTrades" | "senderHeld" | "creatorOthers" | "created" | "state" | "pool" | "lastTrade"; label: string; value: string; address?: string; tx?: string };
+/**
+ * The coin's facts. With `f` (the whole read), the creator's rows too: the wallet that sent the creation when it is
+ * another address, what each of the two bought, sold and held at the holders snapshot, and the other coins the
+ * scanner read that name the same creator address.
+ */
+export function coinFactRows(coin: ScanCoin, f?: ScanCoinFacts): FactRow[] {
   const slot = slotText(coin.createdSlot);
   const at = stampText(coin.createdAt);
   const done = coin.completeSlot === null ? null : slotText(coin.completeSlot);
@@ -473,6 +523,7 @@ export function coinFactRows(coin: ScanCoin): FactRow[] {
   if (coin.symbol) rows.push({ key: "symbol", label: SCAN.symbolGiven, value: coin.symbol });
   rows.push(
     { key: "creator", label: SCAN.creator, value: coin.creator, address: coin.creator },
+    ...(f ? creatorRows(f) : []),
     { key: "created", label: SCAN.created, value: slot && at ? SCAN.createdValue(slot, at) : SCAN.notMeasured, tx: slot && at ? coin.createdSignature : undefined },
     { key: "state", label: SCAN.state, value: state },
   );
@@ -532,6 +583,72 @@ const whole = (shown: number, total: number, cap: number) => countOk(total) && s
 /** "The first 100 of 140 are listed.", only when the list is cut at its cap. */
 const cutNote = (shown: number, total: number) => (total > shown ? SCAN.listed(shown, total) : null);
 
+// ---- what a holders snapshot says of one wallet, and of a set -------------------------------------------------------
+type Entry = { wallet: string; amount: bigint; raw: string };
+/** A snapshot whose lists read. `early` null: not looked for. `whole`: every holder is in `top`, so a wallet not in it held nothing. */
+type Snap = { h: ScanHolders; slot: string; at: string; supply: bigint; top: Entry[]; labelled: Entry[]; early: Entry[] | null; earlyCapped: boolean; whole: boolean; by: Map<string, Entry> };
+function snapOf(h: ScanHolders | null): Snap | null {
+  if (!h) return null;
+  const slot = slotText(h.slot);
+  const at = stampText(h.takenAt);
+  const supply = digits(h.supply);
+  const top = snapshotEntries(h.top, LIST_CAP);
+  const labelled = snapshotEntries(h.labelled, LABELLED_CAP);
+  const early = h.early === null || h.early === undefined ? null : snapshotEntries(h.early, EARLY_CAP);
+  if (!slot || !at || supply === null || supply === ZERO || !top || !labelled || !countOk(h.holders)) return null;
+  // an early list that is there and does not read is not a list of nobody: the snapshot is not used at all
+  if (h.early !== null && h.early !== undefined && !early) return null;
+  const by = new Map<string, Entry>();
+  for (const e of [...(early ?? []), ...labelled, ...top]) by.set(e.wallet, e);
+  return { h, slot, at, supply, top, labelled, early, earlyCapped: h.earlyCapped === true, whole: h.holders === top.length, by };
+}
+/**
+ * The coins a wallet held in the snapshot, as printed. A wallet in none of the snapshot's lists held nothing only
+ * when that is sure: every holder is listed, or the wallet is one the early list looked for (`early`) and that list
+ * was not cut. Anything else is "Not measured yet."
+ */
+function heldText(s: Snap | null, wallet: string, early: boolean): string {
+  if (!s) return SCAN.notMeasured;
+  const e = s.by.get(wallet);
+  if (e) return wholeCoins(e.raw) ?? SCAN.notMeasured;
+  return s.whole || (early && s.early !== null && !s.earlyCapped) ? "0" : SCAN.notMeasured;
+}
+const HUNDRED = 100;
+/** Basis points as a percentage: "25%", "33.3%". */
+const percent = (bps: number) => (bps % HUNDRED === 0 ? `${group(bps / HUNDRED)}%` : `${(bps / HUNDRED).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`);
+/** The share of the coins a wallet bought that it sold (the SDK's soldShareBps). It can pass the whole: a wallet can sell coins sent to it. */
+function soldShareText(w: ScanWallet, x: Signals): string {
+  const bought = digits(w.bought);
+  const sold = digits(w.sold);
+  const bps = bought === null || sold === null ? null : x.soldShareBps(bought, sold);
+  return bps === null || !Number.isFinite(bps) ? SCAN.notMeasured : percent(bps);
+}
+/** A sale's slot as slots after the coin's creation, or what stands in its place. */
+function saleOffsetText(w: ScanWallet, coin: ScanCoin, slot: string | null | undefined): string {
+  if (w.sells === 0) return SCAN.noSale;
+  const at = digits(slot);
+  const created = digits(coin.createdSlot);
+  return at === null || created === null || at < created ? SCAN.notMeasured : group(at - created);
+}
+/** Slots from a wallet's first buy to its first sale. A first sale that was not stored (a sale from before 0008) is not measured. */
+function toSaleText(w: ScanWallet, coin: ScanCoin): string {
+  if (w.sells === 0) return SCAN.noSale;
+  const sale = digits(w.firstSellSlot);
+  const created = digits(coin.createdSlot);
+  const offset = digits(w.firstBuyOffset);
+  if (sale === null || created === null || offset === null) return SCAN.notMeasured;
+  return sale < created + offset ? SCAN.soldBefore : group(sale - (created + offset));
+}
+const placeOf = (index: number | null | undefined): string | null => (typeof index === "number" && Number.isSafeInteger(index) && index >= 0 ? group(index + 1) : null);
+
+/** A wallet of "Bundled buys" or "Snipers": its row, and what 0008 stored of its first buy and its sales. */
+export type EarlyLine = WalletLine & { place: string; firstBuy: string; soldShare: string; toSale: string; held: string };
+const earlyLine = (w: ScanWallet, line: WalletLine, coin: ScanCoin, s: Snap | null, x: Signals): EarlyLine => ({
+  ...line, place: placeOf(w.firstBuyTxIndex) ?? SCAN.notMeasured, firstBuy: (typeof w.firstBuyAmount === "string" ? wholeCoins(w.firstBuyAmount) : null) ?? SCAN.notMeasured,
+  soldShare: soldShareText(w, x), toSale: toSaleText(w, coin), held: heldText(s, w.wallet, true),
+});
+const heldNoteOf = (s: Snap | null): string | null => (s ? SCAN.heldNote(s.slot, s.at) : null);
+
 export type WalletsSection = { head: SectionHead; read: string } & ({ state: "unmeasured"; line: string } | { state: "measured"; line: string; rows: WalletLine[]; note: string | null });
 function walletsSection(key: "buyers" | "snipers", total: number, list: ScanWallet[], readAt: ReadAt | null, say: { count: (v: number) => string; none: string }): WalletsSection {
   const head = sectionHead(key);
@@ -541,16 +658,106 @@ function walletsSection(key: "buyers" | "snipers", total: number, list: ScanWall
   return { head, read, state: "measured", line: total === 0 ? say.none : say.count(total), rows, note: cutNote(rows.length, total) };
 }
 export const buyersSection = (f: ScanCoinFacts) => walletsSection("buyers", f.buyers.total, f.buyers.top, f.readAt, { count: SCAN.buyersCount, none: SCAN.buyersNone });
+export type SnipersSection = { head: SectionHead; read: string } & ({ state: "unmeasured"; line: string } | { state: "measured"; line: string; rows: EarlyLine[]; note: string | null; heldNote: string | null });
 /** Only wallets whose first buy really was 1 to 9 slots after creation are printed, whatever the read handed over. */
-export const snipersSection = (f: ScanCoinFacts) => {
+export const snipersSection = (f: ScanCoinFacts, x: Signals): SnipersSection => {
   const inRange = f.snipers.wallets.every((w) => { const o = digits(w.firstBuyOffset); return o !== null && o >= BigInt(SNIPER_FIRST_OFFSET) && o <= BigInt(SNIPER_LAST_OFFSET); });
-  return walletsSection("snipers", inRange ? f.snipers.total : Number.NaN, f.snipers.wallets, f.readAt, { count: SCAN.snipersCount, none: SCAN.snipersNone });
+  const view = walletsSection("snipers", inRange ? f.snipers.total : Number.NaN, f.snipers.wallets, f.readAt, { count: SCAN.snipersCount, none: SCAN.snipersNone });
+  if (view.state !== "measured") return view;
+  const s = snapOf(f.holders);
+  return { ...view, rows: view.rows.map((line, i) => earlyLine(f.snipers.wallets[i], line, f.coin, s, x)), heldNote: heldNoteOf(s) };
 };
 
 export type GroupLine = { tx: string; line: string; wallets: string[]; note: string | null };
-export type BundledSection = { head: SectionHead; read: string } & ({ state: "unmeasured"; line: string } | { state: "measured"; line: string; rows: WalletLine[]; note: string | null; groupsTitle: string; groupsNone: string | null; groups: GroupLine[]; groupsNote: string | null });
-/** First buys in the creation slot, and each group of two or more of them in one transaction. */
-export function bundledSection(f: ScanCoinFacts): BundledSection {
+type Unmeasured = { state: "unmeasured"; line: string };
+/** First-buy transactions side by side behind the creation transaction (the SDK's blockRuns). `tip`: lamports, "None", or not measured. */
+export type RunsView = { title: string; rule: string } & (Unmeasured | { state: "measured"; line: string; positions: { place: string; tx: string; wallets: string[]; tip: string }[]; note: string });
+/** One address paying the network fee of several wallets' first buys (the SDK's sharedFeePayers). */
+export type PayersView = { title: string; rule: string } & (Unmeasured | { state: "measured"; line: string | null; groups: { payer: string; line: string; wallets: string[] }[]; partial: string | null; note: string });
+export type FunderLine = { funder: string; line: string; onFile: string | null; words: { label: string; value: string }[]; held: string | null; wallets: string[] };
+/** Wallets with one first funder (the SDK's funderGroups), a funder the provider names apart from one it does not. */
+export type FundersView = { title: string; rule: string; sourceUrl: string; sourceHost: string } & (Unmeasured | { state: "measured"; line: string; unnamed: FunderLine[]; unnamedNone: string | null; named: FunderLine[]; namedNone: string | null });
+export type BundledSignals = { cut: string | null; runs: RunsView; payers: PayersView; funders: FundersView };
+
+const hostOf = (url: string) => new URL(url).hostname;
+/** The funder rows the SDK reads, from the found answers among `wallets`. A funder the provider named keeps that fact even when its words may not be printed. */
+function funderRows(f: ScanCoinFacts, wallets: Set<string>): { rows: FunderRow[]; asked: number; none: number; byFunder: Map<string, ScanFunder> } {
+  const rows: FunderRow[] = [];
+  const byFunder = new Map<string, ScanFunder>();
+  let asked = 0;
+  let none = 0;
+  const seen = new Set<string>();
+  for (const r of f.funders ?? []) {
+    if (!wallets.has(r.address) || seen.has(r.address)) continue;
+    seen.add(r.address);
+    asked += 1;
+    if (!r.found || !r.funder || !isAddress(r.funder)) { none += 1; continue; }
+    rows.push({ address: r.address, funder: r.funder, funderName: r.named ? r.funderName ?? "" : null, funderType: r.named ? r.funderType : null, fundedSignature: r.fundedSignature });
+    const kept = byFunder.get(r.funder);
+    if (!kept || (!kept.funderName && r.funderName) || (!kept.funderType && r.funderType)) byFunder.set(r.funder, { ...r, funderName: r.funderName ?? kept?.funderName ?? null, funderType: r.funderType ?? kept?.funderType ?? null, named: r.named || kept?.named === true });
+  }
+  return { rows, asked, none, byFunder };
+}
+function funderLine(g: FunderGroup, f: ScanCoinFacts, byFunder: Map<string, ScanFunder>): FunderLine {
+  const on = (f.funderCounts ?? []).find((c) => c.funder === g.funder)?.wallets;
+  const said = byFunder.get(g.funder);
+  const words: { label: string; value: string }[] = [];
+  if (said?.funderName) words.push({ label: SCAN.funderName, value: said.funderName });
+  if (said?.funderType) words.push({ label: SCAN.funderKind, value: said.funderType });
+  return {
+    funder: g.funder, line: SCAN.funderGroup(g.wallets.length), onFile: typeof on === "number" && countOk(on) && on >= g.wallets.length ? SCAN.funderOnFile(on) : null,
+    words, held: said?.named && words.length === 0 ? SCAN.funderWordsHeld : null, wallets: g.wallets,
+  };
+}
+/** The three facts that compare the creation-slot buyers listed with each other. Each says "Not measured yet." when nothing it needs was stored. */
+function bundledSignals(f: ScanCoinFacts, x: Signals): BundledSignals {
+  const wallets = f.launch.wallets.slice(0, LIST_CAP);
+  const unmeasured: Unmeasured = { state: "unmeasured", line: SCAN.notMeasured };
+  // ---- side by side behind the creation transaction ----
+  const runsHead = { title: SCAN.runsTitle, rule: SCAN.runsRule };
+  const created = f.coin.createdTxIndex;
+  const createdPlace = placeOf(created);
+  let runs: RunsView = { ...runsHead, ...unmeasured };
+  if (createdPlace !== null && typeof created === "number" && wallets.some((w) => placeOf(w.firstBuyTxIndex) !== null)) {
+    const [run] = x.blockRuns(wallets.map((w) => ({ wallet: w.wallet, firstBuySlotOffset: 0, firstBuySignature: w.firstBuySignature, firstBuyTxIndex: placeOf(w.firstBuyTxIndex) === null ? null : (w.firstBuyTxIndex as number), firstBuyTip: digits(w.firstBuyTip) })), created);
+    runs = !run
+      ? { ...runsHead, state: "measured", line: SCAN.runNone(createdPlace), positions: [], note: SCAN.runNote }
+      : {
+        ...runsHead, state: "measured", note: SCAN.runNote,
+        line: SCAN.run(run.positions.length, group(run.positions[0].txIndex + 1), group(run.positions[run.positions.length - 1].txIndex + 1), createdPlace),
+        positions: run.positions.map((p) => ({ place: SCAN.runPlace(group(p.txIndex + 1)), tx: p.signature, wallets: p.wallets, tip: p.tip === null ? SCAN.notMeasured : p.tip > ZERO ? group(p.tip) : SCAN.none })),
+      };
+  }
+  // ---- one address paying the network fee ----
+  const payersHead = { title: SCAN.payersTitle, rule: SCAN.payersRule };
+  const withPayer = wallets.filter((w) => typeof w.firstBuyFeePayer === "string" && isAddress(w.firstBuyFeePayer));
+  let payers: PayersView = { ...payersHead, ...unmeasured };
+  if (withPayer.length > 0) {
+    const groups = x.sharedFeePayers(withPayer.map((w) => ({ wallet: w.wallet, firstBuySignature: w.firstBuySignature, firstBuyFeePayer: w.firstBuyFeePayer as string })));
+    payers = {
+      ...payersHead, state: "measured", line: groups.length === 0 ? SCAN.payersNone : null, note: SCAN.payersNote,
+      groups: groups.slice(0, GROUP_CAP).map((g) => ({ payer: g.feePayer, line: SCAN.payer(g.wallets.length), wallets: g.wallets.map((w) => w.wallet) })),
+      partial: withPayer.length < wallets.length ? SCAN.measuredFor(withPayer.length, wallets.length) : null,
+    };
+  }
+  // ---- one first funder ----
+  const fundersHead = { title: SCAN.fundersTitle, rule: SCAN.fundersRule, sourceUrl: FUNDERS_SOURCE_URL, sourceHost: hostOf(FUNDERS_SOURCE_URL) };
+  const { rows, asked, none, byFunder } = funderRows(f, new Set(wallets.map((w) => w.wallet)));
+  let funders: FundersView = { ...fundersHead, ...unmeasured };
+  if (asked > 0) {
+    const groups = x.funderGroups(rows);
+    funders = {
+      ...fundersHead, state: "measured", line: SCAN.fundersAsked(asked, wallets.length, none),
+      unnamed: groups.unnamed.slice(0, GROUP_CAP).map((g) => funderLine(g, f, byFunder)), unnamedNone: groups.unnamed.length === 0 ? SCAN.unnamedNone : null,
+      named: groups.named.slice(0, GROUP_CAP).map((g) => funderLine(g, f, byFunder)), namedNone: groups.named.length === 0 ? SCAN.namedNone : null,
+    };
+  }
+  return { cut: f.launch.total > wallets.length ? SCAN.listedOnly(wallets.length) : null, runs, payers, funders };
+}
+
+export type BundledSection = { head: SectionHead; read: string } & ({ state: "unmeasured"; line: string } | { state: "measured"; line: string; rows: EarlyLine[]; note: string | null; heldNote: string | null; groupsTitle: string; groupsNone: string | null; groups: GroupLine[]; groupsNote: string | null; signals: BundledSignals | null });
+/** First buys in the creation slot, each group of two or more of them in one transaction, and the facts that compare them (bundledSignals). */
+export function bundledSection(f: ScanCoinFacts, x: Signals): BundledSection {
   const head = sectionHead("bundled");
   const read = readAtLine(f.readAt);
   const unmeasured: BundledSection = { head, read, state: "unmeasured", line: SCAN.notMeasured };
@@ -563,10 +770,78 @@ export function bundledSection(f: ScanCoinFacts): BundledSection {
     if (g.size < 2 || !g.signature || !whole(g.wallets.length, g.size, LIST_CAP) || !g.wallets.every(isAddress)) return unmeasured;
     lines.push({ tx: g.signature, line: SCAN.group(g.size), wallets: g.wallets, note: cutNote(g.wallets.length, g.size) });
   }
+  const s = snapOf(f.holders);
   return {
-    head, read, state: "measured", line: total === 0 ? SCAN.bundledNone : SCAN.bundledCount(total), rows, note: cutNote(rows.length, total),
+    head, read, state: "measured", line: total === 0 ? SCAN.bundledNone : SCAN.bundledCount(total), rows: rows.map((line, i) => earlyLine(wallets[i], line, f.coin, s, x)), note: cutNote(rows.length, total), heldNote: heldNoteOf(s),
     groupsTitle: SCAN.groupsTitle, groupsNone: total > 0 && groupsTotal === 0 ? SCAN.groupsNone : null, groups: lines, groupsNote: cutNote(lines.length, groupsTotal),
+    signals: rows.length > 0 ? bundledSignals(f, x) : null,
   };
+}
+
+// ---- the creator, and who held the snapshot ---------------------------------------------------------------------------
+const knownMap = (f: ScanCoinFacts): Map<string, ScanWallet> | null => (f.known ? new Map(f.known.map((w) => [w.wallet, w])) : null);
+/** The creator's rows of the coin's facts (coinFactRows): see there. A figure that was not read is "Not measured yet." */
+function creatorRows(f: ScanCoinFacts): FactRow[] {
+  const { coin } = f;
+  const known = knownMap(f);
+  const s = snapOf(f.holders);
+  const trades = (address: string): string => {
+    if (!known) return SCAN.notMeasured;
+    const w = known.get(address);
+    if (!w) return SCAN.tradesNone;
+    const bought = wholeCoins(w.bought);
+    const sold = wholeCoins(w.sold);
+    return bought === null || sold === null ? SCAN.notMeasured : SCAN.tradesOf(bought, sold);
+  };
+  const rows: FactRow[] = [];
+  const sender = typeof coin.creatorSender === "string" && isAddress(coin.creatorSender) && coin.creatorSender !== coin.creator ? coin.creatorSender : null;
+  if (sender) rows.push({ key: "sender", label: SCAN.sender, value: sender, address: sender });
+  rows.push({ key: "creatorTrades", label: SCAN.creatorTrades, value: trades(coin.creator) }, { key: "creatorHeld", label: SCAN.creatorHeld, value: heldText(s, coin.creator, true) });
+  if (sender) rows.push({ key: "senderTrades", label: SCAN.senderTrades, value: trades(sender) }, { key: "senderHeld", label: SCAN.senderHeld, value: heldText(s, sender, true) });
+  const o = f.others;
+  rows.push({ key: "creatorOthers", label: SCAN.creatorOthers, value: !o || !countOk(o.total) || !countOk(o.completed) || o.completed > o.total ? SCAN.notMeasured : o.total === 0 ? SCAN.othersNone : SCAN.others(o.total, o.completed) });
+  return rows;
+}
+
+/** Who held the snapshot: three shares of its supply, and its largest holders with no buy on record. */
+export type HolderShares = { title: string; rule: string; rows: { key: "launch" | "early" | "topTen" | "noBuy"; label: string; value: string }[]; noBuy: { line: string; rows: HolderLine[]; note: string } | null };
+/**
+ * Null when the holders section itself is not measured: it then says "Not measured yet." once, and this adds nothing.
+ * When the holders table reads and the rest of the snapshot does not (its labelled or early list, or an amount of
+ * zero in a list), the block is printed with every figure "Not measured yet.": the four figures never just vanish.
+ */
+export function holderShares(f: ScanCoinFacts, x: Signals): HolderShares | null {
+  const s = snapOf(f.holders);
+  if (!s) {
+    if (holdersSection(f.holders).state !== "measured") return null;
+    const unread = (key: HolderShares["rows"][number]["key"], label: string) => ({ key, label, value: SCAN.notMeasured });
+    return { title: SCAN.sharesTitle, rule: SCAN.sharesRule, rows: [unread("launch", SCAN.heldByLaunch), unread("early", SCAN.heldByEarly), unread("topTen", SCAN.heldByTopTen), unread("noBuy", SCAN.noBuyLabel)], noBuy: null };
+  }
+  const known = knownMap(f);
+  const supply = s.h.supply;
+  const setShare = (from: number, to: number): string => {
+    if (!known || s.early === null) return SCAN.notMeasured;
+    const set = new Set<string>();
+    for (const w of known.values()) { const o = digits(w.firstBuyOffset); if (o !== null && o >= BigInt(from) && o <= BigInt(to)) set.add(w.wallet); }
+    const held = x.heldByGroup(s.early.map((e) => ({ wallet: e.wallet, amount: e.amount })), set, s.supply);
+    if (!held) return SCAN.notMeasured;
+    // a cut list that holds none of the group is a floor of nothing: it says nothing about the group
+    if (held.holders === 0 && s.earlyCapped) return SCAN.notMeasured;
+    return held.holders === 0 ? SCAN.heldShareNone : SCAN.heldShare(share(String(held.held), supply), held.holders, s.earlyCapped);
+  };
+  const ten = s.top.slice(0, 10).reduce((sum, e) => sum + e.amount, ZERO);
+  const rows: HolderShares["rows"] = [
+    { key: "launch", label: SCAN.heldByLaunch, value: setShare(0, 0) },
+    { key: "early", label: SCAN.heldByEarly, value: setShare(SNIPER_FIRST_OFFSET, SNIPER_LAST_OFFSET) },
+    { key: "topTen", label: SCAN.heldByTopTen, value: s.top.length === 0 ? SCAN.holdersNone : SCAN.topShare(share(String(ten), supply)) },
+  ];
+  let noBuy: HolderShares["noBuy"] = null;
+  if (known && s.top.length > 0) {
+    const without = x.unexplainedHolders(s.top, new Map([...known].map(([wallet, w]) => [wallet, digits(w.bought) ?? ZERO])));
+    const lines: HolderLine[] = without.map((e) => ({ place: s.top.indexOf(e) + 1, wallet: e.wallet, held: wholeCoins(e.raw) ?? SCAN.notMeasured, share: share(e.raw, supply) }));
+    noBuy = { line: without.length === 0 ? SCAN.noBuyNone : SCAN.noBuy(without.length, s.top.length), rows: lines, note: SCAN.noBuyNote };
+  } else rows.push({ key: "noBuy", label: SCAN.noBuyLabel, value: s.top.length === 0 ? SCAN.holdersNone : SCAN.notMeasured });
+  return { title: SCAN.sharesTitle, rule: SCAN.sharesRule, rows, noBuy };
 }
 
 /** `mark`: set when the name may not be printed and the shortened address stands in its place. */
@@ -615,27 +890,55 @@ function snapshotEntries(list: unknown, cap: number): { wallet: string; amount: 
   return out;
 }
 
-/** One wallet of the "KOLs and whales" list. `label` null: a whale with no label on file. */
-export type HeldLine = { wallet: string; mark: string; label: LabelLine | null; held: string; share: string };
-/** What one holders snapshot says of labelled wallets and whales. */
+/** One wallet of the "KOLs and whales" list. `label` null: a whale with no label on file. `valued`: what the whale rule says of its reading, with the reading's time. */
+export type HeldLine = { wallet: string; mark: string; label: LabelLine | null; held: string; share: string; valued: string };
+/** What one holders snapshot says of labelled wallets and whales. `noBuy`: labelled holders with no buy on record here. */
 export type KolHeld =
   | { state: "unmeasured"; line: string }
-  | { state: "measured"; line: string; labelled: string | null; whales: string; rows: HeldLine[]; notes: string[] };
+  | { state: "measured"; line: string; labelled: string | null; whales: string; rest: string | null; rows: HeldLine[]; noBuy: { line: string; wallets: string[] } | null; notes: string[]; sourceUrl: string; sourceHost: string };
+/** One labelled wallet that bought: its first buy, its sales, what it held, and first buys by other wallets around its sales. */
+export type KolTradeLine = { wallet: string; name: string; mark: string | null; firstBuy: string; bought: string; soldShare: string; firstSale: string; lastSale: string; held: string; before: string; during: string };
+export type KolTrades = { title: string; rule: string; heldNote: string | null } & ({ state: "unmeasured"; line: string } | { state: "measured"; rows: KolTradeLine[] });
 /** The labelled wallets that bought, a second fact under the same heading. "slot": no label is on file, and the section's slot line says so. */
-export type KolBought = { title: string; rule: string } & ({ state: "slot" } | { state: "none"; line: string; read: string } | { state: "listed"; rows: LabelLine[]; read: string });
+export type KolBought = { title: string; rule: string } & ({ state: "slot" } | { state: "none"; line: string; read: string } | { state: "listed"; rows: LabelLine[]; read: string; trades: KolTrades });
 export type KolSection = { head: SectionHead } & (
   | { state: "unmeasured"; line: string }
   | { state: "read"; slot: string | null; note: string; held: KolHeld; bought: KolBought }
 );
 
 /**
+ * True when a label may have been added after the holders snapshot was taken: the snapshot then looked for it among
+ * its 100 largest only. A time that does not read counts as later: the limit is said when it cannot be ruled out.
+ */
+function labelsLate(f: ScanCoinFacts): boolean {
+  const onFile = countOk(f.labels.onFile) && f.labels.onFile > 0;
+  const newest = f.labels.newestAt ? Date.parse(f.labels.newestAt) : Number.NaN;
+  const taken = f.holders ? Date.parse(f.holders.takenAt) : Number.NaN;
+  return onFile && !(Number.isFinite(newest) && Number.isFinite(taken) && newest <= taken);
+}
+/** What the whale rule says of each stored reading (the SDK's whaleReading), with the reading's time. A reading that does not read is not one. */
+function readingsOf(f: ScanCoinFacts, x: Signals): Map<string, { whale: boolean; at: string }> {
+  const out = new Map<string, { whale: boolean; at: string }>();
+  for (const v of f.values ?? []) {
+    const at = stampText(v.checkedAt);
+    if (!at || out.has(v.address)) continue;
+    let reading: WhaleReading = "not-measured";
+    try { reading = x.whaleReading({ found: v.found, totalUsd: v.totalUsd, complete: v.complete }); } catch { reading = "not-measured"; }
+    if (reading !== "not-measured") out.set(v.address, { whale: reading === "whale", at });
+  }
+  return out;
+}
+
+/**
  * From one holders snapshot: every wallet with a live label that held more than zero (at any rank for a label that
  * was on file when the snapshot was taken, from its `labelled` list; among its 100 largest for a label added since,
- * and then the limit is a note under the table), and every holder at or above the whale rule (from the 100 largest
- * and the supply). A wallet that is both has both marks. Largest first, ties by address. A whale needs no label on
- * file. "Not measured yet." with no snapshot, or one whose lists do not read whole or disagree with each other.
+ * and then the limit is a note under the table), and every wallet of the snapshot's lists whose stored reading
+ * passes the whale rule (a data provider's valuation of the whole wallet, with the reading's time). A wallet that is
+ * both has both marks. Largest first, ties by address. A whale needs no label on file. A wallet with no reading is
+ * counted as not measured, never as "not a whale". "Not measured yet." with no snapshot, or one whose lists do not
+ * read whole or disagree with each other.
  */
-function kolHeld(f: ScanCoinFacts, labels: LabelLine[], bps: number): KolHeld {
+function kolHeld(f: ScanCoinFacts, labels: LabelLine[], x: Signals): KolHeld {
   const unmeasured: KolHeld = { state: "unmeasured", line: SCAN.notMeasured };
   const h = f.holders;
   if (!h) return unmeasured;
@@ -646,10 +949,10 @@ function kolHeld(f: ScanCoinFacts, labels: LabelLine[], bps: number): KolHeld {
   const labelled = snapshotEntries(h.labelled, LABELLED_CAP);
   if (!slot || !at || supply === null || supply === ZERO || !top || !labelled) return unmeasured;
   const byWallet = new Map(labels.map((l) => [l.wallet, l]));
-  const found = new Map<string, { amount: bigint; raw: string; whale: boolean }>();
+  const found = new Map<string, { amount: bigint; raw: string }>();
   for (const e of labelled) {
     if (found.has(e.wallet)) return unmeasured;
-    found.set(e.wallet, { amount: e.amount, raw: e.raw, whale: false });
+    found.set(e.wallet, { amount: e.amount, raw: e.raw });
   }
   const inTop = new Set<string>();
   for (const e of top) {
@@ -657,45 +960,84 @@ function kolHeld(f: ScanCoinFacts, labels: LabelLine[], bps: number): KolHeld {
     // one wallet, two amounts: the two lists were not one read
     if (inTop.has(e.wallet) || (seen && seen.amount !== e.amount)) return unmeasured;
     inTop.add(e.wallet);
-    found.set(e.wallet, { amount: e.amount, raw: e.raw, whale: isWhale(e.amount, supply, bps) });
+    found.set(e.wallet, { amount: e.amount, raw: e.raw });
   }
-  const kept = [...found].filter(([wallet, v]) => v.whale || byWallet.has(wallet));
+  const readings = readingsOf(f, x);
+  const kept = [...found].filter(([wallet]) => readings.get(wallet)?.whale === true || byWallet.has(wallet));
   kept.sort((a, b) => (a[1].amount === b[1].amount ? (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0) : a[1].amount > b[1].amount ? -1 : 1));
+  const known = knownMap(f);
   const rows: HeldLine[] = [];
+  const noBuy: string[] = [];
   let withLabel = 0;
-  let whales = 0;
   for (const [wallet, v] of kept) {
     const label = byWallet.get(wallet) ?? null;
     const held = wholeCoins(v.raw);
     if (held === null) return unmeasured;
+    const reading = readings.get(wallet);
     if (label) withLabel += 1;
-    if (v.whale) whales += 1;
-    rows.push({ wallet, mark: label && v.whale ? SCAN.markBoth : label ? SCAN.markLabel : SCAN.markWhale, label, held, share: share(v.raw, h.supply) });
+    if (label && known && (digits(known.get(wallet)?.bought) ?? ZERO) === ZERO) noBuy.push(wallet);
+    rows.push({
+      wallet, mark: label && reading?.whale ? SCAN.markBoth : label ? SCAN.markLabel : SCAN.markWhale, label, held, share: share(v.raw, h.supply),
+      valued: !reading ? SCAN.notMeasured : reading.whale ? SCAN.valuedAbove(reading.at) : SCAN.valuedNotAbove(reading.at),
+    });
   }
+  let read = 0;
+  let whales = 0;
+  for (const wallet of found.keys()) { const r = readings.get(wallet); if (r) { read += 1; if (r.whale) whales += 1; } }
   const onFile = countOk(f.labels.onFile) && f.labels.onFile > 0;
   // A snapshot lists the wallets whose label was on file when it was taken. A label added since is looked for among
   // the 100 largest only, so with one on file the page says that, and never "none" of wallets nobody looked for.
-  // A time that does not read counts as later: the limit is said when it cannot be ruled out.
-  const newest = f.labels.newestAt ? Date.parse(f.labels.newestAt) : Number.NaN;
-  const taken = Date.parse(h.takenAt);
-  const late = onFile && !(Number.isFinite(newest) && Number.isFinite(taken) && newest <= taken);
+  const late = labelsLate(f);
   const notes: string[] = [];
   if (late) notes.push(SCAN.labelsAfter);
   if (labelled.length >= LABELLED_CAP) notes.push(SCAN.labelledCut(LABELLED_CAP));
-  if (!whaleRuleFitsTop(bps, LIST_CAP)) notes.push(SCAN.whalesMayBeShort);
+  notes.push(SCAN.valueNote);
   return {
     state: "measured", line: SCAN.holdersSnapshot(slot, at),
     labelled: withLabel > 0 ? SCAN.heldLabelled(withLabel) : !onFile ? null : late ? SCAN.heldLabelledNoneFound : SCAN.heldLabelledNone,
-    whales: whales > 0 ? SCAN.heldWhales(whales) : SCAN.heldWhalesNone, rows, notes,
+    // no reading at all: nothing is said of whales but that they were not measured
+    whales: read === 0 ? SCAN.notMeasured : whales > 0 ? SCAN.heldWhales(whales) : SCAN.heldWhalesNone(read),
+    rest: read > 0 && read < found.size ? SCAN.valuesRest(found.size - read, found.size) : null,
+    rows, noBuy: noBuy.length > 0 ? { line: SCAN.heldNoBuy(noBuy.length), wallets: noBuy } : null, notes, sourceUrl: VALUES_SOURCE_URL, sourceHost: hostOf(VALUES_SOURCE_URL),
   };
+}
+
+/** What each labelled wallet that bought did with the coin, from its own row and the counts read beside it. */
+function kolTrades(f: ScanCoinFacts, bought: LabelLine[], x: Signals): KolTrades {
+  const s = snapOf(f.holders);
+  const head = { title: SCAN.kolTradesTitle, rule: SCAN.kolTradesRule, heldNote: heldNoteOf(s) };
+  const unmeasured: KolTrades = { ...head, state: "unmeasured", line: SCAN.notMeasured };
+  const known = knownMap(f);
+  if (!known || !f.labels.after) return unmeasured;
+  const after = new Map(f.labels.after.map((a) => [a.wallet, a]));
+  const late = labelsLate(f);
+  const rows: KolTradeLine[] = [];
+  for (const l of bought) {
+    const w = known.get(l.wallet);
+    const line = w ? walletLine(w) : null;
+    if (!w || !line) return unmeasured;
+    const counts = after.get(l.wallet);
+    const count = (v: number | null | undefined) => (typeof v === "number" && countOk(v) ? group(v) : w.sells === 0 ? SCAN.noSale : SCAN.notMeasured);
+    // Held nothing is said only when it is sure: every holder is listed, or the wallet is an early one and the early
+    // list is whole, or its label was on file at the snapshot and the labelled list is whole.
+    const early = (digits(w.firstBuyOffset) ?? BigInt(SNIPER_LAST_OFFSET + 1)) <= BigInt(SNIPER_LAST_OFFSET);
+    const listed = s !== null && !s.by.has(l.wallet) && !late && s.labelled.length < LABELLED_CAP;
+    rows.push({
+      wallet: l.wallet, name: l.name, mark: l.mark, firstBuy: line.offset, bought: line.bought, soldShare: soldShareText(w, x),
+      firstSale: saleOffsetText(w, f.coin, w.firstSellSlot), lastSale: saleOffsetText(w, f.coin, w.lastSellSlot),
+      held: listed ? "0" : heldText(s, l.wallet, early),
+      before: count(counts?.beforeSale), during: count(counts?.duringSales),
+    });
+  }
+  return { ...head, state: "measured", rows };
 }
 
 /**
  * The "KOLs and whales" section. With no live label on file it carries the marked slot line, never a made-up name;
  * the whales of the snapshot are listed all the same. A label row that does not read is never replaced by a guess,
- * and never by "none": the whole section then says "Not measured yet." `bps`: the whale rule's share (the tests pass others).
+ * and never by "none": the whole section then says "Not measured yet."
  */
-export function kolSection(f: ScanCoinFacts, bps: number = WHALE_SHARE_BPS): KolSection {
+export function kolSection(f: ScanCoinFacts, x: Signals): KolSection {
   const head = sectionHead("kols");
   const bought = labelLines(f.labels.rows);
   const held = labelLines(f.labels.held);
@@ -705,8 +1047,53 @@ export function kolSection(f: ScanCoinFacts, bps: number = WHALE_SHARE_BPS): Kol
   // which wallets bought is read from the trades, so both answers carry the point the trades were read up to
   const read = readAtLine(f.readAt);
   const title = { title: SCAN.kolBoughtTitle, rule: SCAN.kolBoughtRule };
+  const listed = bought.slice(0, LIST_CAP);
   return {
-    head, state: "read", slot: any ? null : SCAN.kolSlot, note: SCAN.labelNote, held: kolHeld(f, held, bps),
-    bought: bought.length > 0 ? { ...title, state: "listed", rows: bought.slice(0, LIST_CAP), read } : any ? { ...title, state: "none", line: SCAN.kolNoneBought, read } : { ...title, state: "slot" },
+    head, state: "read", slot: any ? null : SCAN.kolSlot, note: SCAN.labelNote, held: kolHeld(f, held, x),
+    bought: bought.length > 0 ? { ...title, state: "listed", rows: listed, read, trades: kolTrades(f, listed, x) } : any ? { ...title, state: "none", line: SCAN.kolNoneBought, read } : { ...title, state: "slot" },
   };
 }
+
+// ---- facts that tie a buyer to a labelled wallet ----------------------------------------------------------------------
+/** One fact about a buyer and a labelled wallet of this coin, with where to check it: a transaction, an address, or both. */
+export type LinkLine = { wallet: string; labelled: string; name: string; mark: string | null; source: string; sourceUrl: string; sourceHost: string; fact: string; tx: string | null; address: string | null };
+/** `caveats`: printed under the table whenever it has a row: what a row does not say, and whose statement a label is. */
+export type LinksSection = { head: SectionHead; read: string } & ({ state: "unmeasured"; line: string } | { state: "measured"; line: string; rows: LinkLine[]; note: string | null; limits: string; caveats: string[] });
+/**
+ * "Links to labelled wallets": the SDK's labelLinks over the buyers this view lists (the wallets that bought the
+ * most, the creation-slot buyers, the buyers of slots 1 to 9) and the wallets with a live label that bought or hold
+ * this coin. Each row is one stored fact and its evidence. With none, the section says how many wallets were looked
+ * at, never that the coin has none. "Not measured yet." when a label or a wallet row does not read.
+ */
+export function linksSection(f: ScanCoinFacts, x: Signals): LinksSection {
+  const head = sectionHead("links");
+  const read = readAtLine(f.readAt);
+  const unmeasured: LinksSection = { head, read, state: "unmeasured", line: SCAN.notMeasured };
+  const bought = labelLines(f.labels.rows);
+  const held = labelLines(f.labels.held);
+  if (!bought || !held) return unmeasured;
+  const names = new Map([...held, ...bought].map((l) => [l.wallet, l]));
+  const known = knownMap(f);
+  const buyers = new Map<string, ScanWallet>();
+  for (const w of [...f.buyers.top, ...f.launch.wallets, ...f.snipers.wallets]) {
+    if (!isAddress(w.wallet)) return unmeasured;
+    if (!buyers.has(w.wallet)) buyers.set(w.wallet, w);
+  }
+  const limits = SCAN.linksLimits;
+  if (names.size === 0) return { head, read, state: "measured", line: SCAN.linksNoLabelled, rows: [], note: null, limits, caveats: [] };
+  const part = (wallet: string, w: ScanWallet | undefined): LabelLinkWallet => ({ wallet, firstBuySignature: w?.firstBuySignature ?? null, firstBuyFeePayer: typeof w?.firstBuyFeePayer === "string" && isAddress(w.firstBuyFeePayer) ? w.firstBuyFeePayer : null });
+  const all = new Set([...buyers.keys(), ...names.keys()]);
+  const links = x.labelLinks([...buyers].map(([wallet, w]) => part(wallet, w)), [...names.keys()].map((wallet) => part(wallet, known?.get(wallet) ?? buyers.get(wallet))), funderRows(f, all).rows);
+  const rows: LinkLine[] = links.slice(0, LIST_CAP).map((l) => {
+    const label = names.get(l.labelled) as LabelLine;
+    // a label's name never stands without where it comes from (docs/SCANNER.md section 2), in this table as in the others
+    return { wallet: l.wallet, labelled: l.labelled, name: label.name, mark: label.mark, source: label.source, sourceUrl: label.sourceUrl, sourceHost: label.sourceHost, fact: SCAN.linkFacts[l.kind], tx: l.signature, address: l.address };
+  });
+  return {
+    head, read, state: "measured", line: links.length === 0 ? SCAN.linksNone(buyers.size) : SCAN.linksCount(links.length, buyers.size), rows, note: cutNote(rows.length, links.length), limits,
+    caveats: rows.length > 0 ? [SCAN.linksNote, SCAN.labelNote] : [],
+  };
+}
+
+/** "Not measured here": what this view cannot say, each with its one plain reason. */
+export const notMeasuredHere = (): { what: string; why: string }[] => SCAN.notMeasuredList.map((item) => ({ ...item }));

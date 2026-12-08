@@ -38,10 +38,20 @@
    and never widens the dialog. The line that says a table scrolls sideways sits close under it (.scroll). ---- */
 .scroll { display: grid; gap: var(--space-1); min-width: 0; }
 .box { position: relative; min-width: 0; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; border-radius: var(--radius-inner); }
+/* While columns are hidden past the box's right edge, that edge fades into the dialog's surface, so a figure cut there
+   reads as cut, not as a smaller figure (ScrollBox.tsx sets data-cut; not data-more, which a fold uses to hide its extra rows). It sits on a frame around the box, not on the
+   box, so the box's focus ring is never covered. Nothing moves: the fade is there or not. */
+.frame { position: relative; min-width: 0; }
+.frame[data-cut]::after { content: ""; position: absolute; inset-block: 0; inset-inline-end: 0; width: var(--space-7); background: linear-gradient(to right, transparent, var(--field)); pointer-events: none; }
 .box:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--step-small); font-variant-numeric: tabular-nums; }
 .table th, .table td { padding: var(--space-2) var(--space-3); font-weight: 400; text-align: left; vertical-align: middle; }
-.table thead th { color: var(--muted); font-size: var(--step-small); font-weight: 600; line-height: 1.2; vertical-align: bottom; white-space: nowrap; }
+/* A column's heading breaks into lines before its table outgrows the box, at every width; the rows never break, so a
+   figure is never split. Left on one line, the long headings of the coin view made its tables two to three times the
+   box on a wide screen, and a figure cut at the box's edge read as another figure. */
+.table thead th { color: var(--muted); font-size: var(--step-small); font-weight: 600; line-height: 1.2; vertical-align: bottom; white-space: normal; }
+/* A heading of many words keeps a least width, so it breaks into a few lines and not one word a line. */
+.table thead .long { min-width: 9rem; }
 .table tbody tr:nth-child(odd) > * { background: var(--tile); }
 .table tbody tr > :first-child { border-radius: var(--radius-inner) 0 0 var(--radius-inner); }
 .table tbody tr > :last-child { border-radius: 0 var(--radius-inner) var(--radius-inner) 0; }
@@ -116,11 +126,8 @@ strong.status { display: block; margin-top: var(--space-1); text-wrap: balance; 
 /* A phone and an upright tablet: the cells close up, so the list's five columns fit a 768px screen whole. */
 @media (max-width: 52em) {
   .table th, .table td { padding-inline: var(--space-2); }
-  /* A column's heading may break into two lines before its table outgrows the box; the rows never break, so a
-     figure is never split. Not the list's on a phone: that table scrolls either way, and its headings stay one line. */
-  .table thead th { white-space: normal; }
-  /* A heading of four words keeps to two lines: left to the column's figures alone it broke into four, one word a
-     line, and its table still scrolled by a few pixels. */
+  /* A heading of four words keeps to two lines on a phone: left to the column's figures alone it broke into four, one
+     word a line, and its table still scrolled by a few pixels. */
   .table thead .long { min-width: 6.5rem; }
 }
 @media (max-width: 40em) {

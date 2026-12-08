@@ -11,6 +11,7 @@ that has been applied anywhere: the runner compares checksums and refuses.
 | `0006_scanner.sql` | the coin scanner (`docs/SCANNER.md`): `scan_coins` (one row per pump.fun coin the scanner saw created), `scan_trades` (the columns of `trades` without `is_vault`), `scan_wallets` (one running total per coin and wallet, with the wallet's first buy), `scan_holders` (one holders picture per coin, the 100 largest in `top`), `scan_cursors` (the last slot each data source fully read, and the slot it started after), `wallet_labels` (a name for an address with its public source; ships empty). |
 
 | `0007_scanner_labels.sql` | the scanner's labelled wallets and its network (`docs/SCANNER.md` section 8): `scan_holders.labelled` (the labelled wallets that held the coin in the same read, at most 500), `scan_cursors.cluster` (the network a source reads), `'provider'` as a third `wallet_labels.source_kind`, and `scan_identity_checks` (which addresses the identity lookup was asked about, when, and yes or no). |
+| `0008_scanner_signals.sql` | the scanner's facts about how a coin was bought (`docs/SCANNER.md`): `scan_trades.tx_index` and `fee_payer` (where the transaction sat in its block, who paid its fee), `scan_coins.creator_sender` and `created_tx_index` with an index on `creator`, six columns on `scan_wallets` (the first buy's position, fee payer, amount and tip, and the slots of the first and the newest sale), `scan_holders.early` and `early_capped` (what the coin's early wallets held in the same read, at most 500), and two tables of what a provider's documented wallet lookups answered: `scan_funders` (the first funder of a wallet) and `scan_wallet_values` (what the provider values a wallet's holdings at, in US dollars). |
 
 Notes on `0005_growth_v3.sql`:
 
@@ -37,7 +38,21 @@ Notes on `0007_scanner_labels.sql`:
 - `scan_cursors.cluster` is one of `mainnet-beta`, `devnet`, `testnet`, `localnet`, or NULL on a row written before the column. Every row is meant to be one network; the scanner enforces that (it refuses to start beside a row of another network or a NULL one), the table does not.
 - The `wallet_labels_source_kind_check` CHECK is replaced inside one `DO` block, and only while it does not name `'provider'`, so piping the file in again changes nothing. This is the one constraint the file drops, and it puts it back in the same block.
 - `scan_identity_checks` holds an address, a time and a boolean. Nothing of a provider's answer is kept there, and no column anywhere holds a key.
-- "Whale" is not stored: it is a rule on `scan_holders.top` and `supply` (`WHALE_SHARE_BPS` in the SDK). `wallet_labels.kind` still refuses `'whale'`.
+- "Whale" is not stored, and `wallet_labels.kind` still refuses `'whale'`. (When this file was written the rule was a share of a coin's supply. That rule is gone: see `0008`.)
+
+Notes on `0008_scanner_signals.sql`:
+
+- It needs `0006` (it adds columns to `scan_trades`, `scan_coins`, `scan_wallets` and `scan_holders`) and is written to follow `0007`. Every column is `ADD COLUMN IF NOT EXISTS`; all are nullable but `scan_holders.early_capped`, which has a default. Every CHECK rides on the `ADD COLUMN` of its own column, so piping the file in again adds none twice. It inserts no row, drops nothing, and references no other table.
+- **NULL means not measured, never zero and never "none".** A row written before this file has NULL in every new column. `scan_wallets.first_buy_tip = 0` is a measured "the transaction moved nothing to a tip account"; NULL is "not measured". `scan_holders.early = []` is "looked for, none held the coin"; NULL is "the snapshot was taken before the column".
+- `scan_trades.tx_index`, `scan_coins.created_tx_index` and `scan_wallets.first_buy_tx_index` are one count: the position of a transaction in its block, from 0, over every transaction as the node lists the block (votes and failed ones included).
+- `scan_coins.creator` is the address pump.fun records as the creator; `creator_sender` is the wallet that sent the creation. They can differ. `scan_coins_creator_idx` is `(creator, created_slot DESC, mint)`: the other coins one creator address created, newest first.
+- The four `scan_wallets.first_buy_*` columns describe the transaction named by `first_buy_signature`. They are independent of `scan_wallets_first_buy_check` (a row written before this file has its first buy and NULL in all four), and `scan_wallets_first_buy_facts_check` only says a wallet with no first buy has none of them. `first_buy_amount` is `NUMERIC(30,0)`: it adds up every buy row of that transaction. `first_buy_tip` is lamports moved to one of the 8 tip accounts in Jito's documentation (`JITO_TIP_ACCOUNTS` in the SDK), measured as the rise of that account's balance over the transaction.
+- `scan_wallets.first_sell_slot` and `last_sell_slot`: the upsert keeps the lowest and the highest. **A wallet that sold before these columns existed (`sells > 0`, `first_sell_slot` NULL) must keep a NULL first sale**: its first sale was not measured, and a later sale is not its first. `LEAST` alone would get that wrong (it skips NULL), so the upsert is `CASE WHEN w.sells > 0 AND w.first_sell_slot IS NULL THEN NULL ELSE LEAST(w.first_sell_slot, EXCLUDED.first_sell_slot) END`, and `GREATEST` for the newest. That is why `scan_wallets_sell_slots_check` allows a newest sale with no first one, and never the other way round.
+- `scan_holders.early` has the shape of `top` and `labelled`: `{"wallet", "amount"}`, `amount` a decimal string, largest first, ties by address, at most 500. It holds the wallets whose first buy was in the coin's first 10 slots, the creator and the creation's sender, each only when it held more than zero. `early_capped` is true when more than 500 did and the list was cut: a sum over the list is then a floor.
+- `scan_funders`: `found = true` carries the funder, the slot and the signature of the wallet's first incoming SOL transfer, and the provider's own name and category for the funder when it has them. `funder_words_held = true` says the provider gave a name or a category that does not pass the rules every printed name passes: that text is not stored, the funder still counts as one the provider names, and the wallet is not asked about again. `found = false` carries nothing, and means **the provider has no funding record**, not "never funded": the provider's page says its records start at a date it does not give. The funder is the direct sender only. `scan_funders_funder_idx` is `(funder, address)` for "the wallets on file with one funder".
+- `scan_wallet_values`: `total_usd` is the sum of the values the provider puts on the wallet's holdings (SOL and tokens; a holding it does not value adds nothing). The provider's answer holds **no whole-wallet total** (its own total is per page), so the sum is built from the entries, and `complete` says whether every valued holding is in it. `complete = false` means the wallet has more valued holdings than were read and `total_usd` is a floor. This column is not in the first sketch of the table; without it a floor would be printed as the wallet's figure. `found = false` is for an answer the provider's pages name as "no data for this address"; the pages name none today, so every row the scanner writes has `found = true`.
+- "Whale" is still not stored. It is a rule on a `scan_wallet_values` row: holdings valued at more than `WHALE_MIN_USD` US dollars (`isWhale` and `whaleReading` in the SDK), printed with the time of that reading. A wallet with no row, or with a floor at or under the line, is not measured, and is never printed as "not a whale".
+- Neither new table holds anything else of a provider's answer, and no column anywhere holds a key.
 
 Queries the website needs:
 
@@ -72,7 +87,21 @@ SELECT h.slot, h.taken_at, e.value ->> 'wallet' AS wallet, e.value ->> 'amount' 
   FROM scan_holders h CROSS JOIN LATERAL jsonb_array_elements(h.labelled) WITH ORDINALITY AS e(value, at)
   JOIN wallet_labels l ON l.address = e.value ->> 'wallet' AND l.removed_at IS NULL
  WHERE h.mint = $1 ORDER BY e.at;
--- scanner: whales are the entries of scan_holders.top with amount * 10000 >= supply * WHALE_SHARE_BPS (the SDK's isWhale)
-SELECT slot, taken_at, supply, top FROM scan_holders WHERE mint = $1;
+-- scanner: a snapshot's largest holders with what the provider values each wallet at ($2 = WHALE_MIN_USD of the SDK).
+-- 'not measured' is a wallet never looked up, and a floor that does not pass the line by itself
+SELECT e.value ->> 'wallet' AS wallet, e.value ->> 'amount' AS amount, v.total_usd, v.complete, v.checked_at,
+       CASE WHEN v.total_usd > $2 THEN 'above' WHEN v.complete THEN 'not above' ELSE 'not measured' END AS reading
+  FROM scan_holders h CROSS JOIN LATERAL jsonb_array_elements(h.top) WITH ORDINALITY AS e(value, at)
+  LEFT JOIN scan_wallet_values v ON v.address = e.value ->> 'wallet' AND v.found
+ WHERE h.mint = $1 ORDER BY e.at;
+-- scanner: the other coins one creator address created, newest first
+SELECT mint, created_slot, complete_slot FROM scan_coins WHERE creator = $1 AND mint <> $2 ORDER BY created_slot DESC, mint LIMIT 50;
+-- scanner: what a coin's early wallets held in its snapshot (early IS NULL: not measured)
+SELECT h.slot, h.early_capped, e.value ->> 'wallet' AS wallet, e.value ->> 'amount' AS amount
+  FROM scan_holders h CROSS JOIN LATERAL jsonb_array_elements(h.early) AS e(value) WHERE h.mint = $1;
+-- scanner: the first funder of each of a set of wallets, and how many wallets are on file with that funder
+SELECT f.address, f.funder, f.funder_name, f.funder_type, f.funded_slot, f.funded_signature,
+       (SELECT count(*) FROM scan_funders o WHERE o.funder = f.funder) AS on_file
+  FROM scan_funders f WHERE f.address = ANY($1) AND f.found;
 ```
 

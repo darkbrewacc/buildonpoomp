@@ -21,6 +21,15 @@
 // A slot with an event that did not decode is planned and never applied: the
 // scanner holds its cursor there (scanner.ts).
 //
+// Three facts about a transaction ride on its rows (migration 0008): where it
+// sat in its block (`txIndex`, counted by the source over every transaction
+// of the block), the account that paid its network fee, and the lamports it
+// moved to an address in Jito's documented list of tip accounts (`tipPaid` of
+// @bop/sdk). `parsePumpTransaction` reads them once per transaction and they
+// are copied here onto each of its trade rows, so the wallet totals can say
+// them about a first buy. A fact the source or the node did not give is
+// stored as NULL, not measured, and never as zero.
+//
 // The figures are the SDK's (`applyTradesToWallets`): nothing is computed
 // here that the SDK does not define, and nothing is a score or a verdict.
 // Nothing here signs, sends or reads a node.
@@ -118,9 +127,14 @@ function coinRow(c: ScanCreation, readAt: Date): ScanCoinInsert {
     virtualTokenReserves: c.virtualTokenReserves,
     virtualQuoteReserves: c.virtualQuoteReserves,
     realTokenReserves: c.realTokenReserves,
+    // the event's `user` sent the creation; its `creator` is who pump.fun records as the creator. Both are stored as read.
+    creatorSender: c.user.toBase58(),
+    createdTxIndex: c.txIndex,
   };
 }
-function tradeRow(t: Omit<TradeRecord, "mint" | "quoteMint">, mint: string, readAt: Date): ScanTradeRow {
+/** The three facts of a row's transaction, as `parsePumpTransaction` read them. */
+type TxFacts = Pick<PumpTransactionEvents, "txIndex" | "feePayer" | "tip">;
+function tradeRow(t: Omit<TradeRecord, "mint" | "quoteMint">, mint: string, readAt: Date, of: TxFacts): ScanTradeRow {
   return {
     mint,
     signature: t.signature,
@@ -139,6 +153,9 @@ function tradeRow(t: Omit<TradeRecord, "mint" | "quoteMint">, mint: string, read
     feeLp: t.feeLp,
     feeBlock0: t.feeBlock0,
     feeBuyback: t.feeBuyback,
+    txIndex: of.txIndex,
+    feePayer: of.feePayer?.toBase58() ?? null,
+    tip: of.tip,
     // a curve row's price is the curve's two virtual reserves after the trade, as the event printed them
     curveReserves: t.venue === "curve" && t.priceDen > 0n ? { virtualToken: t.priceDen, virtualQuote: t.priceNum } : null,
   };
@@ -201,12 +218,12 @@ export function planSlot(source: string, slot: ScanSlot, events: readonly PumpTr
       // As a pool trade of such a coin: counted, not stored. Its wallet rows would never be listed under a coin,
       // would never be pruned, and their totals would miss every buy before the scanner started.
       if (!coins.has(mint)) skips.curveTradesWithoutCoin += 1;
-      else rows.push(tradeRow(t, mint, readAt));
+      else rows.push(tradeRow(t, mint, readAt, e));
     }
     for (const t of e.poolTrades as readonly ScanPoolTrade[]) {
       const mint = poolOf.get(t.pool.toBase58());
       if (mint === undefined) skips.poolTradesWithoutCoin += 1;
-      else rows.push(tradeRow(t, mint, readAt));
+      else rows.push(tradeRow(t, mint, readAt, e));
     }
     rows.sort((a, b) => a.eventIndex - b.eventIndex);
     plan.trades.push(...rows);
@@ -228,7 +245,14 @@ export function planSlot(source: string, slot: ScanSlot, events: readonly PumpTr
  * A first buy is written only with its slot offset. `planSlot` stores trades
  * only for coins with a creation row, so every row here has one; were a row
  * ever given without it, its wallet keeps all three first-buy fields empty,
- * because the first buy read is then not known to be the wallet's first.
+ * because the first buy read is then not known to be the wallet's first, and
+ * the four facts of that transaction stay empty with them.
+ *
+ * The facts of the first-buy transaction (its position in the block, its fee
+ * payer, the coins bought in it, its tip) come from the row that is the first
+ * buy. One that the row did not carry is null: not measured, never zero. The
+ * sale slots are the lowest and the highest slot among the wallet's sales in
+ * these rows, whether or not it has a first buy.
  */
 export function walletDeltas(rows: readonly ScanTradeRow[], createdSlots: ReadonlyMap<string, number>): ScanWalletDelta[] {
   return applyTradesToWallets(rows, createdSlots).map((t) => {
@@ -243,6 +267,12 @@ export function walletDeltas(rows: readonly ScanTradeRow[], createdSlots: Readon
       firstBuySlot: measured ? t.firstBuySlot : null,
       firstBuyOffset: measured ? t.firstBuySlotOffset : null,
       firstBuySignature: measured ? t.firstBuySignature : null,
+      firstBuyTxIndex: measured ? t.firstBuyTxIndex : null,
+      firstBuyFeePayer: measured ? t.firstBuyFeePayer : null,
+      firstBuyAmount: measured ? t.firstBuyAmount : null,
+      firstBuyTip: measured ? t.firstBuyTip : null,
+      firstSellSlot: t.firstSellSlot,
+      lastSellSlot: t.lastSellSlot,
     };
   });
 }

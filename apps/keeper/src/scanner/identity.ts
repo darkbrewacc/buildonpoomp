@@ -14,6 +14,10 @@
 // page of pump.fun, fomo or any other site: neither publishes a list of
 // wallets, and their terms forbid taking one by machine.
 //
+// The two other lookups of the same provider (funders.ts, values.ts; docs/SCANNER.md
+// section 9) make their requests through `providerGet` below, so the host, the
+// header and every rule about the key are written once, here, for all three.
+//
 // THE KEY. It travels in the `X-Api-Key` request header and nowhere else:
 // never in the address of a request, a log line, an error or a stored row.
 // The host is fixed below and is no setting. A redirect is an error, so the
@@ -53,11 +57,15 @@ export const IDENTITY_ERROR_PAUSE_SECS = 300;
 /** Seconds one address is left alone after a request about it failed, so it cannot hold the front of the queue. */
 export const IDENTITY_ADDRESS_PAUSE_SECS = 86_400;
 
-/** The lookup's address for one wallet. Only a 32-byte address ends up in the path; the key is never part of it. */
-export function identityUrl(wallet: string): string {
-  if (!isWalletAddress(wallet)) throw new Error("the identity lookup is asked about 32-byte addresses only");
-  return `https://${IDENTITY_HOST}/v1/wallet/${wallet}/identity`;
+/** The provider's documented wallet lookups this keeper asks, as the last part of their path. */
+export type WalletLookup = "identity" | "funded-by" | "balances";
+/** A lookup's address for one wallet. Only a 32-byte address ends up in the path; the key is never part of it, and there is no query. */
+export function walletApiUrl(wallet: string, lookup: WalletLookup): string {
+  if (!isWalletAddress(wallet)) throw new Error("a wallet lookup is asked about 32-byte addresses only");
+  return `https://${IDENTITY_HOST}/v1/wallet/${wallet}/${lookup}`;
 }
+/** The identity lookup's address for one wallet. */
+export const identityUrl = (wallet: string): string => walletApiUrl(wallet, "identity");
 
 /** What the task asks of `fetch`: one GET. A test passes a fake; nothing but `main.ts` ever passes the real one. */
 export interface IdentityRequest {
@@ -126,17 +134,30 @@ export function withoutKey(message: string, key: IdentityKey): string {
   return k.length > 0 ? message.split(k).join("[key]") : message;
 }
 
-/** One answer, reduced to what the task acts on. No text of the answer is in it. */
-type Outcome =
-  | { kind: "label"; displayName: string }
-  | { kind: "none"; why: "no_entry" | "not_kol" | "name_not_printable"; detail?: string }
-  | { kind: "pause"; reason: IdentityPauseReason; secs: number; status: number | null; detail: string };
+/** A request that stored nothing and rests the task. Fixed words: nothing of an answer. */
+export interface ProviderPause {
+  kind: "pause";
+  reason: IdentityPauseReason;
+  secs: number;
+  status: number | null;
+  detail: string;
+}
+/** What one request came to: the JSON of a 200, a 404 where the lookup documents one, or a rest. */
+export type ProviderAnswer = { kind: "json"; body: unknown } | { kind: "no_entry" } | ProviderPause;
 
-async function ask(deps: ScanIdentityDeps, address: string): Promise<Outcome> {
+/**
+ * One GET to the provider, for every lookup of the keeper. The key goes into
+ * the `X-Api-Key` header and nowhere else, a redirect is an error, and only
+ * the body of a 200 is ever read. `notFound`: whether the lookup's pages
+ * document 404 as an answer ("no entry"); where they do not, a 404 is an
+ * answer of an undocumented shape. An answer that repeats the key, is longer
+ * than `maxBody` characters or is not JSON is refused whole.
+ */
+export async function providerGet(deps: { fetch: IdentityFetch; key: IdentityKey }, url: string, opts: { maxBody: number; notFound: boolean }): Promise<ProviderAnswer> {
   let status: number;
   let body: string | null = null;
   try {
-    const res = await deps.fetch(identityUrl(address), {
+    const res = await deps.fetch(url, {
       method: "GET",
       headers: { [IDENTITY_KEY_HEADER]: deps.key.reveal(), accept: "application/json" },
       redirect: "error",
@@ -148,27 +169,39 @@ async function ask(deps: ScanIdentityDeps, address: string): Promise<Outcome> {
   } catch (e) {
     return { kind: "pause", reason: "error", secs: IDENTITY_ERROR_PAUSE_SECS, status: null, detail: withoutKey(errorMessage(e), deps.key) };
   }
-  if (status === 404) return { kind: "none", why: "no_entry" };
+  if (status === 404 && opts.notFound) return { kind: "no_entry" };
+  if (status === 404) return { kind: "pause", reason: "shape", secs: IDENTITY_SHAPE_PAUSE_SECS, status, detail: "the provider answered 404, which its pages do not document for this lookup" };
   if (status === 401 || status === 403) return { kind: "pause", reason: "auth", secs: IDENTITY_AUTH_PAUSE_SECS, status, detail: status === 401 ? "the provider refused the key" : "the provider's plan does not include the lookup" };
   if (status === 429) return { kind: "pause", reason: "rate", secs: IDENTITY_RATE_PAUSE_SECS, status, detail: "the provider answered too many requests" };
   if (status !== 200 || body === null) return { kind: "pause", reason: "error", secs: IDENTITY_ERROR_PAUSE_SECS, status, detail: "the provider answered with a status the lookup does not document as an answer" };
   // The key is never part of a documented answer. An answer that repeats it (as a name, say) is refused whole,
   // before it is read: nothing of it may reach a stored row.
   if (body.includes(deps.key.reveal())) return { kind: "pause", reason: "shape", secs: IDENTITY_SHAPE_PAUSE_SECS, status, detail: "the answer repeats the key it was sent" };
-  if (body.length > IDENTITY_MAX_BODY) return { kind: "pause", reason: "shape", secs: IDENTITY_SHAPE_PAUSE_SECS, status, detail: "the answer is longer than any documented answer" };
-  let parsed: unknown;
+  if (body.length > opts.maxBody) return { kind: "pause", reason: "shape", secs: IDENTITY_SHAPE_PAUSE_SECS, status, detail: "the answer is longer than any documented answer" };
   try {
-    parsed = JSON.parse(body);
+    return { kind: "json", body: JSON.parse(body) as unknown };
   } catch {
     return { kind: "pause", reason: "shape", secs: IDENTITY_SHAPE_PAUSE_SECS, status, detail: "the answer is not JSON" };
   }
+}
+
+/** One answer, reduced to what the task acts on. No text of the answer is in it. */
+type Outcome =
+  | { kind: "label"; displayName: string }
+  | { kind: "none"; why: "no_entry" | "not_kol" | "name_not_printable"; detail?: string }
+  | ProviderPause;
+
+async function ask(deps: ScanIdentityDeps, address: string): Promise<Outcome> {
+  const got = await providerGet(deps, identityUrl(address), { maxBody: IDENTITY_MAX_BODY, notFound: true });
+  if (got.kind === "no_entry") return { kind: "none", why: "no_entry" };
+  if (got.kind === "pause") return got;
   try {
-    const made = heliusKolLabel(parseHeliusIdentity(parsed, address), IDENTITY_SOURCE_URL);
+    const made = heliusKolLabel(parseHeliusIdentity(got.body, address), IDENTITY_SOURCE_URL);
     if (made.label) return { kind: "label", displayName: made.label.displayName };
     return made.problem ? { kind: "none", why: "name_not_printable", detail: made.problem } : { kind: "none", why: "not_kol" };
   } catch (e) {
     // HeliusIdentityShapeError says which rule failed and never what the answer held
-    return { kind: "pause", reason: "shape", secs: IDENTITY_SHAPE_PAUSE_SECS, status, detail: withoutKey(errorMessage(e), deps.key) };
+    return { kind: "pause", reason: "shape", secs: IDENTITY_SHAPE_PAUSE_SECS, status: 200, detail: withoutKey(errorMessage(e), deps.key) };
   }
 }
 

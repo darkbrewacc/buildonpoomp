@@ -11,6 +11,26 @@
 // live label addresses are read from the database once per pass, and the
 // snapshot costs no further read of the node for it.
 //
+// And they say what the coin's early wallets hold now (`scan_holders.early`,
+// migration 0008): the wallets whose first buy was in the coin's first
+// `SNIPER_DISPLAY_SLOTS` slots, its creator and the wallet that sent its
+// creation. Which wallets those are is one query of the scanner's own tables
+// per coin (`ScanRepo.earlyWallets`); their balances are among the rows
+// already read, so this costs no further read of the node either. When the
+// scanner has not read through the coin's first slots yet, the list could be
+// short, and the snapshot stores NULL for it: not measured, never a short
+// list and never "none". Such a coin is measured once more as soon as one
+// source has read its first slots whole, whether or not it trades again
+// (`ScanRepo.holdersDue`): most coins stop trading within minutes, and their
+// early wallets would otherwise never be measured.
+//
+// `taken_at` is the time the pass read the label set, just before its first
+// read of the node, and not the time each coin's row was saved (the row's
+// `slot` says which state of the chain it is). The site compares it with the
+// time the newest label was added, to say which labels a snapshot could not
+// have looked for: a label added while the pass ran must count as added after
+// every snapshot of that pass. The two are at most one task budget apart.
+//
 // The read is the heaviest one the scanner makes, so it is never made for
 // every coin: only coins that traded since their last snapshot, at most
 // SCANNER_HOLDERS_MAX_COINS_PER_TICK per pass, inside the task's time budget.
@@ -20,7 +40,7 @@
 // so it cannot hold the front of the queue.
 import { PublicKey, type Connection } from "@solana/web3.js";
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { SCAN_LABELLED_MAX, holdersTop, labelledHolders, scanExcludedOwners } from "@bop/sdk";
+import { SCAN_LABELLED_MAX, SNIPER_DISPLAY_SLOTS, holdersTop, labelledHolders, scanExcludedOwners } from "@bop/sdk";
 import { errorMessage, type Logger } from "../log.js";
 import type { ScanHoldersDue, ScanRepo } from "../repo-scan.js";
 import { fetchTokenAccounts } from "../snapshot.js";
@@ -29,6 +49,10 @@ import { fetchTokenAccounts } from "../snapshot.js";
 export const SCAN_HOLDERS_FAILED_PAUSE_SECS = 600;
 /** The largest holders one snapshot keeps (`scan_holders_top_check` allows no more). */
 export const SCAN_HOLDERS_TOP = 100;
+/** A wallet is one of a coin's early wallets when its first buy was fewer than this many slots after the creation slot: the creation slot itself and the slots the site lists snipers for. */
+export const SCAN_EARLY_SLOTS = SNIPER_DISPLAY_SLOTS;
+/** The early wallets one snapshot keeps (`scan_holders_early_check` allows no more). */
+export const SCAN_EARLY_MAX = 500;
 
 export interface ScanHoldersDeps {
   connection: Connection;
@@ -78,10 +102,12 @@ export async function scanHolders(deps: ScanHoldersDeps): Promise<ScanHoldersRes
   if (!deps.repo.writable) return out;
   const at = deps.now();
   for (const [mint, until] of deps.paused) if (until <= at) deps.paused.delete(mint);
-  const picked = await deps.repo.holdersDue(deps.maxCoinsPerTick, [...deps.paused.keys()]);
+  const picked = await deps.repo.holdersDue(deps.maxCoinsPerTick, [...deps.paused.keys()], SCAN_EARLY_SLOTS);
   out.picked = picked.length;
   if (picked.length === 0) return out;
-  // once per pass: a label added while the pass runs is in the next snapshot
+  // Once per pass: a label added while the pass runs is in the next snapshot. The time is taken BEFORE the labels
+  // are read and stamps every snapshot of the pass, so such a label is always newer than the snapshots it is not in.
+  const takenAt = new Date(deps.now() * 1000);
   const labelled = new Set(await deps.repo.liveLabelAddresses());
   for (let i = 0; i < picked.length; i++) {
     const coin = picked[i]!;
@@ -102,10 +128,26 @@ export async function scanHolders(deps: ScanHoldersDeps): Promise<ScanHoldersRes
       // the labelled wallets among the same rows, at any rank; what is not a holder is not a labelled holder either
       const named = labelledHolders(balances, labelled, excluded, SCAN_LABELLED_MAX);
       const amounts = (list: readonly { wallet: string; tokens: bigint }[]) => list.map((t) => ({ wallet: t.wallet, amount: t.tokens.toString() }));
-      await deps.repo.saveHolders({ mint: coin.mint, slot: snap.slot, takenAt: new Date(deps.now() * 1000), supply, holders: figures.holders, top: amounts(figures.top), labelled: amounts(named.holders) });
+      // The coin's early wallets among the same rows, at any rank. Asked after the node read, so the list is as the
+      // scanner has it now. Null: the scanner has not read through the coin's first slots, and nothing is stored
+      // for them (an empty list would say "none of them holds", which was not measured).
+      const earlyWallets = await deps.repo.earlyWallets(coin.mint, SCAN_EARLY_SLOTS);
+      const early = earlyWallets === null ? null : labelledHolders(balances, new Set(earlyWallets), excluded, SCAN_EARLY_MAX);
+      await deps.repo.saveHolders({
+        mint: coin.mint,
+        slot: snap.slot,
+        takenAt,
+        supply,
+        holders: figures.holders,
+        top: amounts(figures.top),
+        labelled: amounts(named.holders),
+        early: early === null ? null : amounts(early.holders),
+        earlyCapped: early !== null && early.total > early.holders.length,
+      });
       out.written += 1;
       if (named.total > named.holders.length) deps.log.warn("more labelled wallets hold the coin than one snapshot keeps; the largest are stored", { mint: coin.mint, labelledHolders: named.total, kept: named.holders.length });
-      deps.log.debug("holders snapshot written", { mint: coin.mint, slot: snap.slot, holders: figures.holders, labelledHolders: named.holders.length, tokenAccounts: snap.rows.length, lastTradeSlot: coin.lastTradeSlot });
+      if (early !== null && early.total > early.holders.length) deps.log.warn("more early wallets hold the coin than one snapshot keeps; the largest are stored", { mint: coin.mint, earlyHolders: early.total, kept: early.holders.length });
+      deps.log.debug("holders snapshot written", { mint: coin.mint, slot: snap.slot, holders: figures.holders, labelledHolders: named.holders.length, earlyHolders: early === null ? null : early.holders.length, tokenAccounts: snap.rows.length, lastTradeSlot: coin.lastTradeSlot });
     } catch (e) {
       out.failed += 1;
       deps.paused.set(coin.mint, deps.now() + SCAN_HOLDERS_FAILED_PAUSE_SECS);

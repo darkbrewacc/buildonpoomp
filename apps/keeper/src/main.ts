@@ -3,7 +3,7 @@ import { getPlatformState } from "@bop/sdk";
 import { instanceLockName, startupVerdict } from "./guards.js";
 import { lockClient, takeInstanceLock, type InstanceLock } from "./instance-lock.js";
 import { Chain } from "./chain.js";
-import { describeConfig, hostOf, loadConfig } from "./config.js";
+import { describeConfig, hostOf, loadConfig, scannerWantsKey } from "./config.js";
 import { healthSnapshot, startHealthServer } from "./health.js";
 import { Keeper } from "./keeper.js";
 import { createLogger, errorMessage } from "./log.js";
@@ -83,11 +83,13 @@ async function main(): Promise<void> {
           // One database, one network: a cursor row of another cluster means these tables hold another network's coins.
           const mixed = clusterRefusal(scanCluster, await scanRepo.claimCluster(scanCluster));
           if (mixed !== null) throw new Error(mixed);
-          // The identity lookups: only with the switch, a key, and mainnet-beta. Node's own fetch and nothing else.
+          // The provider lookups (identity, funding, wallet value): each only with its switch, a key, and mainnet-beta.
+          // Node's own fetch and nothing else.
           const identityFetch: IdentityFetch = (url, init) => fetch(url, init);
-          const identity = cfg.scanner.identity.enabled && cfg.scannerIdentityKey ? { fetch: identityFetch, key: cfg.scannerIdentityKey } : null;
-          if (cfg.scanner.identity.enabled && !cfg.scannerIdentityKey) slog.warn("SCANNER_IDENTITY_ENABLED is set and HELIUS_API_KEY is not: no identity lookup is made");
-          else if (identity && scanCluster !== "mainnet-beta") slog.warn("identity lookups are for mainnet-beta wallets: none is made on this cluster", { cluster: scanCluster });
+          const wanted = scannerWantsKey(cfg.scanner);
+          const identity = wanted && cfg.scannerIdentityKey ? { fetch: identityFetch, key: cfg.scannerIdentityKey } : null;
+          if (wanted && !cfg.scannerIdentityKey) slog.warn("a provider lookup is switched on (SCANNER_IDENTITY_ENABLED, SCANNER_FUNDERS_ENABLED or SCANNER_VALUES_ENABLED) and HELIUS_API_KEY is not set: no lookup is made");
+          else if (identity && scanCluster !== "mainnet-beta") slog.warn("the provider lookups are for mainnet-beta wallets: none is made on this cluster", { cluster: scanCluster });
           scanner = new Scanner({ cfg: cfg.scanner, source: new BlockFollower(scanConnection, { commitment: cfg.scanner.commitment, concurrency: cfg.scanner.blockConcurrency }), repo: scanRepo, log: slog, connection: scanConnection, cluster: scanCluster, identity });
           slog.info("scanner on", { cluster: sv.cluster, rpcHost: hostOf(cfg.scannerRpcUrl ?? cfg.rpcUrl), ownNode: own, ...cfg.scanner });
           if (!own && sv.cluster !== "local") slog.warn("the scanner reads through the keeper's own RPC_URL and shares its rate limit with the cranks; on a public cluster give it SCANNER_RPC_URL, or run it as a service of its own (src/scanner/main.ts)");

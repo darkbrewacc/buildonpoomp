@@ -33,7 +33,12 @@ import type { Finality, PublicKey } from "@solana/web3.js";
 import { MAX_SUPPORTED_TRANSACTION_VERSION, PUMP_AMM_PROGRAM_ID, PUMP_PROGRAM_ID, isUnsupportedTransactionVersion, type ScanTransaction } from "@bop/sdk";
 import { errorMessage } from "../log.js";
 
-/** One transaction as `parsePumpTransaction` of @bop/sdk takes it, with its signature. */
+/**
+ * One transaction as `parsePumpTransaction` of @bop/sdk takes it, with its
+ * signature. A source that read the whole block sets `tx.txIndex`, the
+ * transaction's position in the block (migration 0008); one that cannot know
+ * it leaves it out, and the position is then stored as not measured.
+ */
 export interface ScanSlotTransaction {
   signature: string;
   tx: ScanTransaction;
@@ -224,13 +229,17 @@ export class BlockFollower implements ScanSource {
         if (g.block.parentSlot > last) return { ...out, stopped: "gap", stoppedAt: slot, why: `the block at slot ${slot} names slot ${g.block.parentSlot} as its parent, and the node did not list a block there` };
         if (g.block.parentSlot < last) return { ...out, stopped: "fork", stoppedAt: slot, why: `the block at slot ${slot} names slot ${g.block.parentSlot} as its parent, not slot ${last}, the last one read: the block read at slot ${last} is not on this chain` };
         const transactions: ScanSlotTransaction[] = [];
-        for (const t of g.block.transactions) {
+        // txIndex is the transaction's place in the block as the node lists it, counted over EVERY transaction (votes,
+        // failed ones and the ones that name no pump.fun program included) and before anything is left out below: two
+        // pump.fun transactions with other transactions between them must not read as side by side.
+        for (let txIndex = 0; txIndex < g.block.transactions.length; txIndex++) {
+          const t = g.block.transactions[txIndex]!;
           const why = unreadable(t);
           if (why) return { ...out, stopped: "no_metadata", stoppedAt: slot, why };
           const signature = t.transaction.signatures[0];
           // a failed transaction changed nothing and emitted nothing
           if (!signature || !t.meta || t.meta.err || !namesPump(t)) continue;
-          transactions.push({ signature, tx: { slot, blockTime: g.block.blockTime, meta: t.meta, transaction: t.transaction } });
+          transactions.push({ signature, tx: { slot, blockTime: g.block.blockTime, txIndex, meta: t.meta, transaction: t.transaction } });
         }
         await deliver({ slot, blockTime: g.block.blockTime, transactions });
         last = slot;

@@ -41,8 +41,8 @@ export function Head({ head, id }: { head: SectionHead; id: string }) {
   );
 }
 
-/** `mark`: a short word under a name, on a line of its own (label, whale, or both; a label whose name is not printed). `wraps`: text that stands in a source's column and wraps as a source does. */
-export type Cell = { text: string; num?: boolean; name?: boolean; wraps?: boolean; mark?: string | null } | { address: string } | { tx: string | null } | { source: { text: string; url: string; host: string } };
+/** `evidence`: where a fact can be checked, a transaction, an address (said to be one: "the address"), or both. `mark`: a short word under a name, on a line of its own (label, whale, or both; a label whose name is not printed). `wraps`: text that stands in a source's column and wraps as a source does. */
+export type Cell = { text: string; num?: boolean; name?: boolean; wraps?: boolean; mark?: string | null } | { address: string } | { tx: string | null } | { source: { text: string; url: string; host: string } } | { evidence: { tx: string | null; address: string | null } };
 /** `long`: a heading of several words, which keeps a least width so it breaks into two lines on a phone, not four. */
 export type Column = { label: string; num?: boolean; long?: boolean };
 
@@ -67,6 +67,7 @@ export function Table({ caption, columns, rows, links, head = 0 }: { caption: st
   const cell = (value: Cell) => {
     if ("address" in value) return <KeyLink address={value.address} links={links} />;
     if ("tx" in value) return value.tx ? <TxLink signature={value.tx} links={links} /> : SCAN.notMeasured;
+    if ("evidence" in value) return <span className={c.keys}>{value.evidence.tx ? <TxLink signature={value.evidence.tx} links={links}>{SCAN.groupTx}</TxLink> : null}{value.evidence.address ? <span>{SCAN.evidenceAddress} <KeyLink address={value.evidence.address} links={links} /></span> : null}{value.evidence.tx || value.evidence.address ? null : SCAN.notMeasured}</span>;
     if ("source" in value) return <>{value.source.text}: <a className={c.textLink} href={value.source.url} target="_blank" rel="noopener noreferrer nofollow">{value.source.host}<span className="sr-only">{SCAN.newTab}</span></a></>;
     // the mark is drawn on a line of its own; the hidden comma keeps the two apart where no line is drawn (a screen reader, a copy)
     return value.mark ? <>{value.text}<span className="sr-only">, </span><span className={c.mark}>{value.mark}</span></> : value.text;
@@ -109,6 +110,11 @@ export function Fold({ items, className, itemClassName }: { items: { key: string
       {items.length > FIRST_ROWS ? <More count={items.length} /> : null}
     </div>
   );
+}
+
+/** A sentence that ends in a link to a public page: where a stored answer of a provider's lookup comes from. */
+export function PageLink({ text, url, host }: { text: string; url: string; host: string }) {
+  return <p className={c.faint}>{text}: <a className={c.textLink} href={url} target="_blank" rel="noopener noreferrer nofollow">{host}<span className="sr-only">{SCAN.newTab}</span></a></p>;
 }
 
 /**

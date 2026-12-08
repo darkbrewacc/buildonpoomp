@@ -18,13 +18,13 @@ import pg from "pg";
 import { Keypair, PublicKey, type Connection } from "@solana/web3.js";
 import { BorshCoder } from "@coral-xyz/anchor";
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { BURN_ADDRESSES, MAX_SUPPORTED_TRANSACTION_VERSION, PUMP_AMM_PROGRAM_ID, PUMP_PROGRAM_ID, WSOL_MINT, bondingCurvePda, canonicalPoolPda, launchFigures, pumpPoolAuthorityPda, topBuyers } from "@bop/sdk";
+import { BURN_ADDRESSES, JITO_TIP_ACCOUNTS, MAX_SUPPORTED_TRANSACTION_VERSION, PUMP_AMM_PROGRAM_ID, PUMP_PROGRAM_ID, WSOL_MINT, blockRuns, bondingCurvePda, canonicalPoolPda, launchFigures, pumpPoolAuthorityPda, sharedFeePayers, topBuyers } from "@bop/sdk";
 import { loadScannerConfig, type ScannerConfig } from "../src/config.js";
 import { createLogger } from "../src/log.js";
 import type { PoolLike } from "../src/repo.js";
-import { IDENTITY_RETIRED_WHY, IDENTITY_RETIRE_REASONS, IDENTITY_UNPRINTABLE_WHY, PgScanRepo, tradeKey, type ScanCluster, type ScanClusterClaim, type ScanCoinInsert, type ScanCoinRef, type ScanCoinTouch, type ScanHoldersDue, type ScanHoldersRow, type ScanIdentityAnswer, type ScanIdentityDueQuery, type ScanRepo, type ScanTradeRow, type ScanTx, type ScanWalletDelta } from "../src/repo-scan.js";
+import { IDENTITY_RETIRED_WHY, IDENTITY_RETIRE_REASONS, IDENTITY_UNPRINTABLE_WHY, PgScanRepo, tradeKey, type ScanCluster, type ScanClusterClaim, type ScanCoinInsert, type ScanCoinRef, type ScanCoinTouch, type ScanFunderAnswer, type ScanFundersDueQuery, type ScanHoldersDue, type ScanHoldersRow, type ScanIdentityAnswer, type ScanIdentityDueQuery, type ScanRepo, type ScanTradeRow, type ScanTx, type ScanValuesDueQuery, type ScanWalletDelta, type ScanWalletValueAnswer } from "../src/repo-scan.js";
 import { clusterRefusal, scanClusterOf } from "../src/scanner/guards.js";
-import { SCAN_HOLDERS_FAILED_PAUSE_SECS, scanHolders } from "../src/scanner/holders.js";
+import { SCAN_EARLY_MAX, SCAN_EARLY_SLOTS, SCAN_HOLDERS_FAILED_PAUSE_SECS, scanHolders } from "../src/scanner/holders.js";
 import { applySlot, parseSlot, planSlot, slotRefs, walletDeltas } from "../src/scanner/ingest.js";
 import { SCAN_STALL_ALERT_AFTER, Scanner } from "../src/scanner/scanner.js";
 import { BLOCK_LIST_SPAN, BlockFollower, namesPump, unreadable, type BlockConnection, type FetchedBlock, type ScanSlot } from "../src/scanner/source.js";
@@ -94,14 +94,36 @@ const cutIx = (file: "pump.json" | "pump_amm.json", event: string): Ix => ({
 // ---- a fake node -------------------------------------------------------------------------------
 type BlockTx = FetchedBlock["transactions"][number];
 const KEYS = [PUMP_PROGRAM_ID, PUMP_AMM_PROGRAM_ID, TOKEN_2022_PROGRAM_ID];
-/** A transaction of a block holding the given inner instructions (account 0 is pump, 1 is PumpSwap, 2 is neither). */
-function blockTx(signature: string, instructions: Ix[], over: { keys?: PublicKey[]; err?: unknown; loaded?: PublicKey[] } = {}): BlockTx {
-  const keys = over.keys ?? KEYS;
+/**
+ * A transaction of a block holding the given inner instructions (account 0 is pump, 1 is PumpSwap, 2 is neither).
+ *
+ * With `payer`, the transaction has that wallet as its first account, the one that pays the network fee, as on chain
+ * (the programs follow it), and it carries balances before and after: nothing moved to a tip account unless `tip`
+ * is given, which moves that many lamports to one of the accounts in Jito's documentation. Without `payer` there are
+ * no balances at all, as from a node that left them out: the tip is then not measured.
+ */
+function blockTx(signature: string, instructions: Ix[], over: { keys?: PublicKey[]; err?: unknown; loaded?: PublicKey[]; payer?: PublicKey; tip?: number } = {}): BlockTx {
+  const meta = { err: over.err ?? null, loadedAddresses: { writable: [], readonly: over.loaded ?? [] } };
+  if (!over.payer) {
+    const keys = over.keys ?? KEYS;
+    return {
+      transaction: { signatures: [signature], message: { staticAccountKeys: keys, getAccountKeys: () => ({ get: (i: number) => KEYS[i] }) } },
+      meta: { ...meta, innerInstructions: [{ index: 0, instructions }] },
+    } as unknown as BlockTx;
+  }
+  const tipAccount = new PublicKey(JITO_TIP_ACCOUNTS[signature.length % JITO_TIP_ACCOUNTS.length]!);
+  const all = [over.payer, ...KEYS, ...(over.tip ? [tipAccount] : [])];
+  const preBalances = all.map(() => 1_000_000);
+  const postBalances = [...preBalances];
+  postBalances[0] = 1_000_000 - 5_000 - (over.tip ?? 0);
+  if (over.tip) postBalances[all.length - 1] = 1_000_000 + over.tip;
   return {
-    transaction: { signatures: [signature], message: { staticAccountKeys: keys, getAccountKeys: () => ({ get: (i: number) => KEYS[i] }) } },
-    meta: { err: over.err ?? null, innerInstructions: [{ index: 0, instructions }], loadedAddresses: { writable: [], readonly: over.loaded ?? [] } },
+    transaction: { signatures: [signature], message: { staticAccountKeys: all, getAccountKeys: () => ({ get: (i: number) => all[i] }) } },
+    meta: { ...meta, preBalances, postBalances, innerInstructions: [{ index: 0, instructions: instructions.map((ix) => ({ ...ix, programIdIndex: ix.programIdIndex + 1 })) }] },
   } as unknown as BlockTx;
 }
+/** The fee payer a `blockTx` without `payer` reads as: its first account is the program. */
+const FAKE_PAYER = PUMP_PROGRAM_ID.toBase58();
 class FakeChain {
   blocks = new Map<number, FetchedBlock>();
   tip = 0;
@@ -162,6 +184,9 @@ interface MemState {
   labels: Map<string, MemLabel>;
   /** scan_identity_checks, by address. */
   checks: Map<string, { checkedAt: Date; found: boolean }>;
+  /** scan_funders and scan_wallet_values, by address. */
+  funders: Map<string, ScanFunderAnswer>;
+  values: Map<string, ScanWalletValueAnswer>;
 }
 interface MemLabel {
   address: string;
@@ -180,13 +205,26 @@ interface Dump {
   wallets: Record<string, string | null>[];
   cursors: Record<string, string>;
 }
-type TestRepo = ScanRepo & { dump(): Promise<Dump>; forceCursor(source: string, slot: number): Promise<void>; txs: number };
+type TestRepo = ScanRepo & { dump(): Promise<Dump>; forceCursor(source: string, slot: number): Promise<void>; txs: number; lookupRows(): Promise<LookupRows> };
+/** Every column of the two tables the funding and the wallet value lookups write, as text, by address. */
+interface LookupRows {
+  funders: Record<string, string | boolean | null>[];
+  values: Record<string, string | boolean | null>[];
+}
 const str = (v: bigint | number | null): string | null => (v === null ? null : v.toString());
+/** The 0008 fields of a `ScanWalletDelta`, a `ScanTradeRow` and a `ScanHoldersRow` when nothing of them was measured. */
+const NO_FACTS = { firstBuyTxIndex: null, firstBuyFeePayer: null, firstBuyAmount: null, firstBuyTip: null, firstSellSlot: null, lastSellSlot: null };
+const NO_TX = { txIndex: null, feePayer: null, tip: null };
+const NO_EARLY = { early: null, earlyCapped: false };
+/** The 0008 columns of a dumped `scan_wallets` row: NULL (not measured) unless given. */
+const facts = (over: Partial<Record<"first_buy_tx_index" | "first_buy_fee_payer" | "first_buy_amount" | "first_buy_tip" | "first_sell_slot" | "last_sell_slot", string | null>> = {}) => ({
+  first_buy_tx_index: null, first_buy_fee_payer: null, first_buy_amount: null, first_buy_tip: null, first_sell_slot: null, last_sell_slot: null, ...over,
+});
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 class MemScanRepo implements TestRepo {
   writable = true;
-  s: MemState = { coins: new Map(), trades: new Map(), wallets: new Map(), holders: new Map(), cursors: new Map(), starts: new Map(), clusters: new Map(), labels: new Map(), checks: new Map() };
+  s: MemState = { coins: new Map(), trades: new Map(), wallets: new Map(), holders: new Map(), cursors: new Map(), starts: new Map(), clusters: new Map(), labels: new Map(), checks: new Map(), funders: new Map(), values: new Map() };
   /** As PgScanRepo's: what a cursor row written here says. The scenarios run as a scanner on a local validator that has claimed the tables. */
   cluster: ScanCluster | null = "localnet";
   txs = 0;
@@ -285,17 +323,31 @@ class MemScanRepo implements TestRepo {
           const set = [d.firstBuySlot, d.firstBuyOffset, d.firstBuySignature].filter((v) => v !== null).length;
           assert.ok(set === 0 || set === 3, "the three first-buy fields are written together");
           assert.ok(d.firstBuyOffset === null || d.firstBuyOffset >= 0);
+          // scan_wallets_first_buy_facts_check and scan_wallets_sell_slots_check
+          assert.ok(d.firstBuySlot !== null || [d.firstBuyTxIndex, d.firstBuyFeePayer, d.firstBuyAmount, d.firstBuyTip].every((v) => v === null), "a wallet with no first buy has none of its four facts");
+          assert.ok(d.firstSellSlot === null || (d.lastSellSlot !== null && d.firstSellSlot <= d.lastSellSlot), "a first sale is never stored without the newest one");
           const id = `${d.mint} ${d.wallet}`;
           const w = s.wallets.get(id);
           if (!w) {
             s.wallets.set(id, { ...d });
             continue;
           }
+          // as the SQL: a position that is NULL on either side does not compare, and the stored first buy stays
+          const earlier = d.firstBuySlot !== null && (w.firstBuySlot === null || d.firstBuySlot < w.firstBuySlot || (d.firstBuySlot === w.firstBuySlot && d.firstBuyTxIndex !== null && w.firstBuyTxIndex !== null && d.firstBuyTxIndex < w.firstBuyTxIndex));
+          const same = !earlier && d.firstBuySlot !== null && d.firstBuySlot === w.firstBuySlot && d.firstBuySignature === w.firstBuySignature;
+          // LEAST and GREATEST of PostgreSQL skip NULL
+          const pick = (a: number | null, b: number | null, f: (x: number, y: number) => number) => (a === null ? b : b === null ? a : f(a, b));
+          // a wallet that sold before the sale slots were recorded keeps an unmeasured first sale (its count before this delta)
+          const firstSaleUnmeasured = w.sells > 0 && w.firstSellSlot === null;
+          w.firstSellSlot = firstSaleUnmeasured ? null : pick(w.firstSellSlot, d.firstSellSlot, Math.min);
+          w.lastSellSlot = pick(w.lastSellSlot, d.lastSellSlot, Math.max);
           w.bought += d.bought;
           w.sold += d.sold;
           w.buys += d.buys;
           w.sells += d.sells;
-          if (d.firstBuySlot !== null && (w.firstBuySlot === null || d.firstBuySlot < w.firstBuySlot)) Object.assign(w, { firstBuySlot: d.firstBuySlot, firstBuyOffset: d.firstBuyOffset, firstBuySignature: d.firstBuySignature });
+          if (earlier) Object.assign(w, { firstBuySlot: d.firstBuySlot, firstBuyOffset: d.firstBuyOffset, firstBuySignature: d.firstBuySignature, firstBuyTxIndex: d.firstBuyTxIndex, firstBuyFeePayer: d.firstBuyFeePayer, firstBuyAmount: d.firstBuyAmount, firstBuyTip: d.firstBuyTip });
+          // NULL plus anything is NULL: an amount that was not measured stays so
+          else if (same) w.firstBuyAmount = w.firstBuyAmount === null || d.firstBuyAmount === null ? null : w.firstBuyAmount + d.firstBuyAmount;
         }
       },
       touchCoins: async (rows: readonly ScanCoinTouch[]) => {
@@ -315,14 +367,36 @@ class MemScanRepo implements TestRepo {
       },
     };
   }
-  holdersDue = async (limit: number, skip: readonly string[]): Promise<ScanHoldersDue[]> =>
+  /** One source read the coin's first `slots` slots whole: it started below the creation slot and its cursor is at or past the last of them. */
+  private firstSlotsRead(createdSlot: number, slots: number): boolean {
+    return [...this.s.cursors].some(([source, at]) => this.s.starts.get(source)! < createdSlot && at >= createdSlot + slots - 1);
+  }
+  holdersDue = async (limit: number, skip: readonly string[], earlySlots: number): Promise<ScanHoldersDue[]> =>
     [...this.s.coins.values()]
-      .filter((c) => c.lastTradeSlot !== null && !skip.includes(c.mint) && (!this.s.holders.has(c.mint) || c.lastTradeSlot > this.s.holders.get(c.mint)!.slot))
+      .filter((c) => {
+        if (c.lastTradeSlot === null || skip.includes(c.mint)) return false;
+        const h = this.s.holders.get(c.mint);
+        return !h || c.lastTradeSlot > h.slot || (h.early === null && this.firstSlotsRead(c.createdSlot, earlySlots));
+      })
       // no snapshot first, then the oldest snapshot; ties by the newest trade, then by address
       .sort((a, b) => (this.s.holders.get(a.mint)?.slot ?? -1) - (this.s.holders.get(b.mint)?.slot ?? -1) || b.lastTradeSlot! - a.lastTradeSlot! || byText(a.mint, b.mint))
       .slice(0, limit)
       .map((c) => ({ mint: c.mint, tokenProgram: c.tokenProgram, pool: c.pool, lastTradeSlot: c.lastTradeSlot! }));
-  saveHolders = async (row: ScanHoldersRow) => void this.s.holders.set(row.mint, row);
+  saveHolders = async (row: ScanHoldersRow) => {
+    // scan_holders_early_check
+    assert.ok(row.early === null || row.early.length <= 500, "a snapshot keeps at most 500 early wallets");
+    this.s.holders.set(row.mint, row);
+  };
+  earlyReads: string[] = [];
+  earlyWallets = async (mint: string, slots: number): Promise<string[] | null> => {
+    this.earlyReads.push(mint);
+    const coin = this.s.coins.get(mint);
+    if (!coin || !this.firstSlotsRead(coin.createdSlot, slots)) return null;
+    const out = new Set([...this.s.wallets.values()].filter((w) => w.mint === mint && w.firstBuyOffset !== null && w.firstBuyOffset < slots).map((w) => w.wallet));
+    out.add(coin.creator);
+    if (coin.creatorSender !== null) out.add(coin.creatorSender);
+    return [...out];
+  };
   labelReads = 0;
   liveLabelAddresses = async () => {
     this.labelReads += 1;
@@ -372,6 +446,69 @@ class MemScanRepo implements TestRepo {
     had.removedWhy = a.found ? IDENTITY_UNPRINTABLE_WHY : IDENTITY_RETIRED_WHY;
     return { labelWritten: false, labelRetired: true };
   };
+  /** The newest `coins` snapshots of coins that have a row, as both due queries start. */
+  private newestSnapshots(coins: number, needCoin: boolean): ScanHoldersRow[] {
+    return [...this.s.holders.values()].filter((h) => !needCoin || this.s.coins.has(h.mint)).sort((a, b) => b.slot - a.slot || byText(a.mint, b.mint)).slice(0, Math.max(0, coins));
+  }
+  private liveKols(): Set<string> {
+    return new Set([...this.s.labels.values()].filter((l) => l.kind === "kol" && l.removedAt === null).map((l) => l.address));
+  }
+  fundersDue = async (q: ScanFundersDueQuery): Promise<string[]> => {
+    if (q.limit <= 0) return [];
+    const kols = this.liveKols();
+    const newest = new Map<string, number>();
+    for (const h of this.newestSnapshots(q.coins, true)) {
+      const coin = this.s.coins.get(h.mint)!;
+      const wallets = [...this.s.wallets.values()].filter((w) => w.mint === h.mint);
+      const cand = [
+        coin.creator,
+        ...(coin.creatorSender !== null ? [coin.creatorSender] : []),
+        ...wallets.filter((w) => w.firstBuyOffset !== null && w.firstBuyOffset < q.earlySlots).map((w) => w.wallet),
+        ...wallets.filter((w) => w.buys > 0 && kols.has(w.wallet)).map((w) => w.wallet),
+        ...h.labelled.map((l) => l.wallet).filter((w) => kols.has(w)),
+      ];
+      for (const address of cand) newest.set(address, Math.max(newest.get(address) ?? h.slot, h.slot));
+    }
+    return [...newest]
+      .filter(([address]) => {
+        const f = this.s.funders.get(address);
+        return !q.skip.includes(address) && (!f || (!f.found && f.checkedAt < q.before));
+      })
+      .sort((a, b) => b[1] - a[1] || byText(a[0], b[0]))
+      .slice(0, q.limit)
+      .map(([address]) => address);
+  };
+  saveFunder = async (a: ScanFunderAnswer) => {
+    // scan_funders_found_check
+    if (a.found) assert.ok(a.funder !== null && a.fundedSlot !== null && a.fundedSignature !== null, "a record holds its funder, slot and signature");
+    else assert.deepEqual([a.funder, a.funderName, a.funderType, a.fundedSlot, a.fundedSignature, a.funderWordsHeld], [null, null, null, null, null, false], "no record holds nothing else");
+    const had = this.s.funders.get(a.address);
+    if (had && had.found && !a.found) return;
+    this.s.funders.set(a.address, { ...a });
+  };
+  valuesDue = async (q: ScanValuesDueQuery): Promise<string[]> => {
+    if (q.limit <= 0) return [];
+    const newest = new Map<string, number>();
+    for (const h of this.newestSnapshots(q.coins, false)) for (const address of [...h.top, ...h.labelled].map((e) => e.wallet)) newest.set(address, Math.max(newest.get(address) ?? h.slot, h.slot));
+    return [...newest]
+      .filter(([address]) => {
+        const v = this.s.values.get(address);
+        return !q.skip.includes(address) && (!v || v.checkedAt < q.before);
+      })
+      .sort((a, b) => b[1] - a[1] || byText(a[0], b[0]))
+      .slice(0, q.limit)
+      .map(([address]) => address);
+  };
+  saveWalletValue = async (a: ScanWalletValueAnswer) => {
+    assert.match(a.totalUsd, /^\d{1,18}\.\d{2}$/, "NUMERIC(20,2), zero or more");
+    this.s.values.set(a.address, { ...a });
+  };
+  lookupRows = async (): Promise<LookupRows> => ({
+    funders: [...this.s.funders.values()].sort((a, b) => byText(a.address, b.address)).map((f) => ({
+      address: f.address, at: String(Math.floor(f.checkedAt.getTime() / 1000)), found: f.found, funder: f.funder, funder_name: f.funderName, funder_type: f.funderType, funded_slot: str(f.fundedSlot), funded_signature: f.fundedSignature, funder_words_held: f.funderWordsHeld,
+    })),
+    values: [...this.s.values.values()].sort((a, b) => byText(a.address, b.address)).map((v) => ({ address: v.address, at: String(Math.floor(v.checkedAt.getTime() / 1000)), found: true, total_usd: v.totalUsd, complete: v.complete })),
+  });
   pruneTrades = async (before: Date, limit: number) => {
     this.pruned.push({ before, limit });
     const old = [...this.s.trades.entries()].filter(([, r]) => r.blockTime < before).sort((a, b) => a[1].blockTime.getTime() - b[1].blockTime.getTime()).slice(0, limit);
@@ -385,15 +522,19 @@ class MemScanRepo implements TestRepo {
         mint: c.mint, name: c.name, symbol: c.symbol, uri: c.uri, creator: c.creator, bonding_curve: c.bondingCurve, token_program: c.tokenProgram, quote_mint: c.quoteMint,
         created_slot: str(c.createdSlot), created_at: c.createdAt.toISOString(), created_signature: c.createdSignature, complete_slot: str(c.completeSlot), pool: c.pool, last_trade_slot: str(c.lastTradeSlot),
         virtual_token_reserves: str(c.virtualTokenReserves), virtual_quote_reserves: str(c.virtualQuoteReserves), real_token_reserves: str(c.realTokenReserves), real_quote_reserves: null, reserves_slot: str(c.reservesSlot),
+        creator_sender: c.creatorSender, created_tx_index: str(c.createdTxIndex),
       })),
       trades: [...this.s.trades.values()].sort((a, b) => byText(tradeKey(a), tradeKey(b))).map((t) => ({
         mint: t.mint, signature: t.signature, event_index: str(t.eventIndex), slot: str(t.slot), block_time: t.blockTime.toISOString(), venue: t.venue, side: t.side, trader: t.trader,
         token_amount: str(t.tokenAmount), quote_amount: str(t.quoteAmount), price: t.price, market_cap_after: str(t.marketCapAfter),
         fee_protocol: str(t.feeProtocol), fee_creator: str(t.feeCreator), fee_lp: str(t.feeLp), fee_block0: str(t.feeBlock0), fee_buyback: str(t.feeBuyback),
+        tx_index: str(t.txIndex), fee_payer: t.feePayer,
       })),
       wallets: [...this.s.wallets.values()].sort((a, b) => byText(a.mint, b.mint) || byText(a.wallet, b.wallet)).map((w) => ({
         mint: w.mint, wallet: w.wallet, bought: str(w.bought), sold: str(w.sold), buys: str(w.buys), sells: str(w.sells),
         first_buy_slot: str(w.firstBuySlot), first_buy_offset: str(w.firstBuyOffset), first_buy_signature: w.firstBuySignature,
+        first_buy_tx_index: str(w.firstBuyTxIndex), first_buy_fee_payer: w.firstBuyFeePayer, first_buy_amount: str(w.firstBuyAmount), first_buy_tip: str(w.firstBuyTip),
+        first_sell_slot: str(w.firstSellSlot), last_sell_slot: str(w.lastSellSlot),
       })),
       cursors: Object.fromEntries([...this.s.cursors].map(([k, v]) => [k, v.toString()])),
     };
@@ -413,7 +554,7 @@ const walletOf = (d: Dump, mint: PublicKey, wallet: PublicKey) => d.wallets.find
 // ============================================================================================
 /** A creation with buys in its own slot, two of them in one transaction, then a buy three slots on and one twenty slots on. */
 async function launchScenario(repo: TestRepo): Promise<void> {
-  const [mint, creator, dev, a, b, sniper, late, seller, stranger] = [pk(), pk(), pk(), pk(), pk(), pk(), pk(), pk(), pk()];
+  const [mint, creator, dev, a, b, sniper, late, seller, stranger, feeWallet] = [pk(), pk(), pk(), pk(), pk(), pk(), pk(), pk(), pk(), pk()];
   const M = mint.toBase58();
   const chain = new FakeChain().add(99);
   const scanner = scannerOn(repo, chain);
@@ -425,14 +566,17 @@ async function launchScenario(repo: TestRepo): Promise<void> {
   assert.deepEqual(chain.calls.getBlock, [], "the starting slot itself is not read");
 
   chain.add(100, [
-    blockTx("sigCreate", [createIx(mint, { name: "br\u0000ick", creator, user: dev, token_total_supply: new BN("1000000000000000"), virtual_token_reserves: new BN(1_073), virtual_quote_reserves: new BN(30), real_token_reserves: new BN(793) }), buyIx(mint, dev, 500)]),
-    blockTx("sigBundle", [buyIx(mint, a, 300), buyIx(mint, b, 200)]),
-    // a transaction that names no pump.fun program is never handed to the parser, and a failed one emitted nothing
+    // a transaction that names no pump.fun program is never handed to the parser, and a failed one emitted nothing.
+    // Both have a place in the block all the same: the creation is the block's second transaction, not its first.
     blockTx("sigOther", [buyIx(mint, stranger, 9_999)], { keys: [pk(), pk(), TOKEN_2022_PROGRAM_ID] }),
+    // the node gave no balances for this one (no `payer` in the fake): its tip is not measured, which is not "no tip"
+    blockTx("sigCreate", [createIx(mint, { name: "br\u0000ick", creator, user: dev, token_total_supply: new BN("1000000000000000"), virtual_token_reserves: new BN(1_073), virtual_quote_reserves: new BN(30), real_token_reserves: new BN(793) }), buyIx(mint, dev, 500)]),
+    // wallet a pays the fee of the transaction that wallet b buys in as well; balances are there, and none rose on a tip account
+    blockTx("sigBundle", [buyIx(mint, a, 300), buyIx(mint, b, 200)], { payer: a }),
     blockTx("sigFailed", [buyIx(mint, stranger, 9_999)], { err: { InstructionError: [0, "Custom"] } }),
   ]);
   // slots 101 and 102 were skipped by the cluster
-  chain.add(103, [blockTx("sigSnipe", [buyIx(mint, sniper, 50)]), blockTx("sigSell", [sellIx(mint, a, 100)]), blockTx("sigGift", [sellIx(mint, seller, 10)])]);
+  chain.add(103, [blockTx("sigSnipe", [buyIx(mint, sniper, 50)], { payer: feeWallet, tip: 7_500 }), blockTx("sigSell", [sellIx(mint, a, 100)]), blockTx("sigGift", [sellIx(mint, seller, 10)])]);
   chain.add(120, [blockTx("sigLate", [buyIx(mint, late, 70)]), blockTx("sigAgain", [buyIx(mint, a, 5, 77, 880)])]);
 
   const tick = await scanner.scan();
@@ -444,26 +588,37 @@ async function launchScenario(repo: TestRepo): Promise<void> {
     created_slot: "100", created_at: new Date((1_764_000_000 + 100) * 1000).toISOString(), created_signature: "sigCreate", complete_slot: null, pool: null, last_trade_slot: "120",
     // the newest curve trade's two virtual reserves; a trade row does not carry the real ones
     virtual_token_reserves: "880", virtual_quote_reserves: "77", real_token_reserves: null, real_quote_reserves: null, reserves_slot: "120",
+    // the wallet that sent the creation (the event's `user`) is not the address pump.fun records as the creator; both are stored
+    creator_sender: dev.toBase58(), created_tx_index: "1",
   }]);
   assert.equal(d.trades.length, 8);
   assert.deepEqual(d.trades.filter((t) => t.trader === stranger.toBase58()), []);
   assert.deepEqual(d.trades.find((t) => t.signature === "sigCreate"), {
     mint: M, signature: "sigCreate", event_index: "1", slot: "100", block_time: new Date((1_764_000_000 + 100) * 1000).toISOString(), venue: "curve", side: "buy", trader: dev.toBase58(),
     token_amount: "500", quote_amount: "539", price: "756097.560975609756", market_cap_after: "756097560975609", fee_protocol: "30", fee_creator: "9", fee_lp: "0", fee_block0: "0", fee_buyback: "0",
+    tx_index: "1", fee_payer: FAKE_PAYER,
   });
-  const row = (wallet: PublicKey, bought: number, sold: number, buys: number, sells: number, firstBuy: [number, number, string] | null) => ({
+  // every trade row carries its transaction's place in the block and its fee payer
+  assert.deepEqual(
+    d.trades.map((t) => [t.signature, t.slot, t.tx_index, t.fee_payer]).sort((x, y) => byText(x[0]!, y[0]!)).filter((t, i, all) => i === 0 || all[i - 1]![0] !== t[0]),
+    [["sigAgain", "120", "1", FAKE_PAYER], ["sigBundle", "100", "2", a.toBase58()], ["sigCreate", "100", "1", FAKE_PAYER], ["sigGift", "103", "2", FAKE_PAYER], ["sigLate", "120", "0", FAKE_PAYER], ["sigSell", "103", "1", FAKE_PAYER], ["sigSnipe", "103", "0", feeWallet.toBase58()]],
+  );
+  const row = (wallet: PublicKey, bought: number, sold: number, buys: number, sells: number, firstBuy: [number, number, string] | null, more: Parameters<typeof facts>[0] = {}) => ({
     mint: M, wallet: wallet.toBase58(), bought: String(bought), sold: String(sold), buys: String(buys), sells: String(sells),
     first_buy_slot: firstBuy ? String(firstBuy[0]) : null, first_buy_offset: firstBuy ? String(firstBuy[1]) : null, first_buy_signature: firstBuy ? firstBuy[2] : null,
+    ...facts(more),
   });
   const expected = [
-    row(dev, 500, 0, 1, 0, [100, 0, "sigCreate"]),
-    // the second buy, twenty slots on, adds to the total and leaves the first buy where it was
-    row(a, 305, 100, 2, 1, [100, 0, "sigBundle"]),
-    row(b, 200, 0, 1, 0, [100, 0, "sigBundle"]),
-    row(sniper, 50, 0, 1, 0, [103, 3, "sigSnipe"]),
-    row(late, 70, 0, 1, 0, [120, 20, "sigLate"]),
-    // a wallet that only sold: its coins came some other way, and it has no first buy
-    row(seller, 0, 10, 0, 1, null),
+    // its tip was not measured (the node gave no balances): NULL, never "0"
+    row(dev, 500, 0, 1, 0, [100, 0, "sigCreate"], { first_buy_tx_index: "1", first_buy_fee_payer: FAKE_PAYER, first_buy_amount: "500" }),
+    // the second buy, twenty slots on, adds to the total and leaves the first buy, its amount and its facts where they were
+    row(a, 305, 100, 2, 1, [100, 0, "sigBundle"], { first_buy_tx_index: "2", first_buy_fee_payer: a.toBase58(), first_buy_amount: "300", first_buy_tip: "0", first_sell_slot: "103", last_sell_slot: "103" }),
+    // its fee was paid by wallet a; a measured tip of nothing is "0"
+    row(b, 200, 0, 1, 0, [100, 0, "sigBundle"], { first_buy_tx_index: "2", first_buy_fee_payer: a.toBase58(), first_buy_amount: "200", first_buy_tip: "0" }),
+    row(sniper, 50, 0, 1, 0, [103, 3, "sigSnipe"], { first_buy_tx_index: "0", first_buy_fee_payer: feeWallet.toBase58(), first_buy_amount: "50", first_buy_tip: "7500" }),
+    row(late, 70, 0, 1, 0, [120, 20, "sigLate"], { first_buy_tx_index: "0", first_buy_fee_payer: FAKE_PAYER, first_buy_amount: "70" }),
+    // a wallet that only sold: its coins came some other way, and it has no first buy and none of a first buy's facts
+    row(seller, 0, 10, 0, 1, null, { first_sell_slot: "103", last_sell_slot: "103" }),
   ].sort((x, y) => byText(x.wallet, y.wallet));
   assert.deepEqual(d.wallets, expected);
 
@@ -505,7 +660,7 @@ async function launchScenario(repo: TestRepo): Promise<void> {
   assert.deepEqual((await repo.dump()).coins, d.coins);
 }
 
-const d0Row = (mint: string, trader: string): ScanTradeRow => ({ mint, signature: "loose", eventIndex: 0, slot: 110, blockTime: new Date(0), venue: "curve", side: "buy", trader, tokenAmount: 12n, quoteAmount: 1n, price: "1.000000000000", marketCapAfter: 1n, feeProtocol: 0n, feeCreator: 0n, feeLp: 0n, feeBlock0: 0n, feeBuyback: 0n, curveReserves: null });
+const d0Row = (mint: string, trader: string): ScanTradeRow => ({ mint, signature: "loose", eventIndex: 0, slot: 110, blockTime: new Date(0), venue: "curve", side: "buy", trader, tokenAmount: 12n, quoteAmount: 1n, price: "1.000000000000", marketCapAfter: 1n, feeProtocol: 0n, feeCreator: 0n, feeLp: 0n, feeBlock0: 0n, feeBuyback: 0n, ...NO_TX, curveReserves: null });
 
 /**
  * A slot read by one source, its trade rows pruned, then the same slot handed over by a second source with a cursor
@@ -520,7 +675,7 @@ async function prunedRereadScenario(repo: TestRepo): Promise<void> {
   chain.add(11, [blockTx("rCreate", [createIx(mint)])]).add(12, [blockTx("rBuys", [buyIx(mint, w1, 4), buyIx(mint, w1, 6)])]);
   await scanner.scan();
   const before = await repo.dump();
-  assert.deepEqual(walletOf(before, mint, w1), { mint: mint.toBase58(), wallet: w1.toBase58(), bought: "10", sold: "0", buys: "2", sells: "0", first_buy_slot: "12", first_buy_offset: "1", first_buy_signature: "rBuys" });
+  assert.deepEqual(walletOf(before, mint, w1), { mint: mint.toBase58(), wallet: w1.toBase58(), bought: "10", sold: "0", buys: "2", sells: "0", first_buy_slot: "12", first_buy_offset: "1", first_buy_signature: "rBuys", ...facts({ first_buy_tx_index: "0", first_buy_fee_payer: FAKE_PAYER, first_buy_amount: "10" }) }, "both buy rows of the first-buy transaction are in its amount");
   // the retention period passes: every trade row goes, the totals stay
   assert.equal(await repo.pruneTrades(new Date(Date.UTC(2100, 0, 1)), 100), 2);
   const pruned = await repo.dump();
@@ -546,7 +701,7 @@ async function prunedRereadScenario(repo: TestRepo): Promise<void> {
   const oldTx = blockTx("rOld", [createIx(older), buyIx(older, w2, 3)]);
   const old: ScanSlot = { slot: 4, blockTime: 1_764_000_004, transactions: [{ signature: "rOld", tx: { slot: 4, blockTime: 1_764_000_004, meta: oldTx.meta, transaction: oldTx.transaction } }] };
   assert.deepEqual(await apply("backfill", old), { applied: true, coins: 1, trades: 1, wallets: 1 });
-  assert.deepEqual(walletOf(await repo.dump(), older, w2), { mint: older.toBase58(), wallet: w2.toBase58(), bought: "3", sold: "0", buys: "1", sells: "0", first_buy_slot: "4", first_buy_offset: "0", first_buy_signature: "rOld" });
+  assert.deepEqual(walletOf(await repo.dump(), older, w2), { mint: older.toBase58(), wallet: w2.toBase58(), bought: "3", sold: "0", buys: "1", sells: "0", first_buy_slot: "4", first_buy_offset: "0", first_buy_signature: "rOld", ...facts({ first_buy_fee_payer: FAKE_PAYER, first_buy_amount: "3" }) }, "a source that does not say where a transaction sat stores no position: NULL, never 0");
   // and a slot above every cursor is stored once, by whichever source hands it over first
   chain.add(13, [blockTx("rNew", [buyIx(mint, w2, 7)])]);
   assert.deepEqual(await apply("stream", slotOf(13)), { applied: true, coins: 0, trades: 1, wallets: 1 });
@@ -609,13 +764,15 @@ async function poolScenario(repo: TestRepo): Promise<void> {
     ],
     "nothing of the stranger pool is stored, and nothing of the coin the scanner never saw created",
   );
-  assert.deepEqual(walletOf(d, mint, w5), { mint: M, wallet: w5.toBase58(), bought: "10", sold: "10", buys: "1", sells: "1", first_buy_slot: "110", first_buy_offset: "10", first_buy_signature: "pMove" });
+  assert.deepEqual(walletOf(d, mint, w5), { mint: M, wallet: w5.toBase58(), bought: "10", sold: "10", buys: "1", sells: "1", first_buy_slot: "110", first_buy_offset: "10", first_buy_signature: "pMove", ...facts({ first_buy_tx_index: "0", first_buy_fee_payer: FAKE_PAYER, first_buy_amount: "10", first_sell_slot: "111", last_sell_slot: "111" }) });
   // no wallet row for a coin with no row: nothing could list it, it would never be pruned, and its total would be partial
   assert.equal(walletOf(d, unlisted, w7), undefined);
   assert.equal(d.wallets.length, 1, "a boost burn has no trader and adds no wallet row");
   // were such a row ever folded, its wallet would still get no first buy: the first buy read is not known to be the first
-  const loose = walletDeltas([{ ...d0Row(unlisted.toBase58(), w7.toBase58()) }], new Map());
+  // ... and none of that transaction's facts (scan_wallets_first_buy_facts_check), though the row carried all of them
+  const loose = walletDeltas([{ ...d0Row(unlisted.toBase58(), w7.toBase58()), txIndex: 3, feePayer: w7.toBase58(), tip: 0n }], new Map());
   assert.deepEqual([loose[0]!.bought, loose[0]!.firstBuySlot, loose[0]!.firstBuyOffset, loose[0]!.firstBuySignature], [12n, null, null, null]);
+  assert.deepEqual([loose[0]!.firstBuyTxIndex, loose[0]!.firstBuyFeePayer, loose[0]!.firstBuyAmount, loose[0]!.firstBuyTip], [null, null, null, null]);
 }
 
 // ============================================================================================
@@ -666,6 +823,8 @@ test("the block follower: commitment, the SDK's transaction version, skipped slo
   assert.equal(follower.deliveredThrough(), 15);
   assert.deepEqual(got.map((s) => [s.slot, s.blockTime, s.transactions.map((t) => t.signature)]), [[11, 1_764_000_011, ["pump", "viaLookup"]], [15, 1_764_000_015, []]]);
   assert.deepEqual(got[0]!.transactions[0]!.tx.slot, 11);
+  // the position in the block is counted over every transaction, the ones that are left out included: "none" is 1 and "failed" is 3
+  assert.deepEqual(got[0]!.transactions.map((t) => t.tx.txIndex), [0, 2]);
   assert.deepEqual(chain.calls.getBlocks, [[11, 15, "finalized"]]);
   assert.deepEqual(chain.calls.getBlock, [11, 15], "slots 12 to 14 have no block and are not asked for");
   assert.deepEqual(chain.calls.configs[0], { commitment: "finalized", maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION, transactionDetails: "full", rewards: false });
@@ -1010,7 +1169,7 @@ function holdersNode(accounts: Map<string, TokenAccount[]>, supply: Map<string, 
 function memCoin(repo: MemScanRepo, mint: PublicKey, lastTradeSlot: number | null, over: Partial<MemCoin> = {}): void {
   repo.s.coins.set(mint.toBase58(), {
     mint: mint.toBase58(), name: "", symbol: "", uri: "", creator: pk().toBase58(), bondingCurve: bondingCurvePda(mint).toBase58(), tokenProgram: TOKEN_2022_PROGRAM_ID.toBase58(), quoteMint: WSOL_MINT.toBase58(),
-    createdSlot: 100, createdAt: new Date(0), createdSignature: "sig", virtualTokenReserves: null, virtualQuoteReserves: null, realTokenReserves: null, reservesSlot: null, completeSlot: null, pool: null, lastTradeSlot, ...over,
+    createdSlot: 100, createdAt: new Date(0), createdSignature: "sig", creatorSender: null, createdTxIndex: null, virtualTokenReserves: null, virtualQuoteReserves: null, realTokenReserves: null, reservesSlot: null, completeSlot: null, pool: null, lastTradeSlot, ...over,
   });
 }
 
@@ -1025,9 +1184,9 @@ test("the holders task picks coins that traded since their last snapshot, most r
   memCoin(repo, classic, 700, { tokenProgram: TOKEN_PROGRAM_ID.toBase58() });
   memCoin(repo, unnamed, 600, { tokenProgram: "" });
   // a snapshot newer than the coin's last trade: not due
-  repo.s.holders.set(fresh.toBase58(), { mint: fresh.toBase58(), slot: 800, takenAt: new Date(0), supply: 1n, holders: 0, top: [], labelled: [] });
+  repo.s.holders.set(fresh.toBase58(), { mint: fresh.toBase58(), slot: 800, takenAt: new Date(0), supply: 1n, holders: 0, top: [], labelled: [], ...NO_EARLY });
   // a snapshot older than the coin's last trade: due
-  repo.s.holders.set(quiet1.toBase58(), { mint: quiet1.toBase58(), slot: 499, takenAt: new Date(0), supply: 1n, holders: 3, top: [], labelled: [] });
+  repo.s.holders.set(quiet1.toBase58(), { mint: quiet1.toBase58(), slot: 499, takenAt: new Date(0), supply: 1n, holders: 3, top: [], labelled: [], ...NO_EARLY });
 
   const [h1, h2, h3] = [pk(), pk(), pk()];
   const accounts = new Map<string, TokenAccount[]>([
@@ -1057,6 +1216,8 @@ test("the holders task picks coins that traded since their last snapshot, most r
     mint: busy.toBase58(), slot: 7_777, takenAt: 1_800_000_000_000, supply: 1_000_000n, holders: 3,
     top: [h1, h2].map((k) => k.toBase58()).sort(byText).map((wallet) => ({ wallet, amount: "100" })).concat([{ wallet: h3.toBase58(), amount: "7" }]),
     labelled: [], // wallet_labels ships empty: no labelled wallet, and never a made-up one
+    // no source has read through this coin's first slots (the fake has no cursor): not measured, and never an empty list
+    early: null, earlyCapped: false,
   });
   // each coin is read on its own token program; the classic program is asked with its account size
   assert.deepEqual(node.calls.programAccounts.map((c) => [c.program, c.filters, c.dataSize]), [[TOKEN_2022_PROGRAM_ID.toBase58(), 1, null], [TOKEN_PROGRAM_ID.toBase58(), 2, 165]]);
@@ -1116,9 +1277,9 @@ test("pruning is bounded: one batch per pass, oldest first, only rows past the r
   const repo = new MemScanRepo();
   const NOW = 1_800_000_000;
   const day = 86_400;
-  const trade = (signature: string, ageDays: number): ScanTradeRow => ({ mint: "M", signature, eventIndex: 0, slot: 1, blockTime: new Date((NOW - ageDays * day) * 1000), venue: "curve", side: "buy", trader: "W", tokenAmount: 1n, quoteAmount: 1n, price: "1.000000000000", marketCapAfter: 1n, feeProtocol: 0n, feeCreator: 0n, feeLp: 0n, feeBlock0: 0n, feeBuyback: 0n, curveReserves: null });
+  const trade = (signature: string, ageDays: number): ScanTradeRow => ({ mint: "M", signature, eventIndex: 0, slot: 1, blockTime: new Date((NOW - ageDays * day) * 1000), venue: "curve", side: "buy", trader: "W", tokenAmount: 1n, quoteAmount: 1n, price: "1.000000000000", marketCapAfter: 1n, feeProtocol: 0n, feeCreator: 0n, feeLp: 0n, feeBlock0: 0n, feeBuyback: 0n, ...NO_TX, curveReserves: null });
   for (const [sig, age] of [["d30", 30], ["d20", 20], ["d10", 10], ["d8", 8], ["d6", 6], ["d1", 1]] as const) repo.s.trades.set(`${sig}/0`, trade(sig, age));
-  repo.s.wallets.set("M W", { mint: "M", wallet: "W", bought: 6n, sold: 0n, buys: 6, sells: 0, firstBuySlot: 1, firstBuyOffset: 0, firstBuySignature: "d30" });
+  repo.s.wallets.set("M W", { mint: "M", wallet: "W", bought: 6n, sold: 0n, buys: 6, sells: 0, firstBuySlot: 1, firstBuyOffset: 0, firstBuySignature: "d30", ...NO_FACTS });
   const scanner = scannerOn(repo, new FakeChain(), { tradeDays: 7, pruneBatch: 3 }, { now: () => NOW });
   assert.equal(await scanner.scanPrune(), 3);
   assert.deepEqual(repo.pruned, [{ before: new Date((NOW - 7 * day) * 1000), limit: 3 }]);
@@ -1126,7 +1287,7 @@ test("pruning is bounded: one batch per pass, oldest first, only rows past the r
   assert.equal(await scanner.scanPrune(), 1);
   assert.equal(await scanner.scanPrune(), 0);
   assert.deepEqual([...repo.s.trades.keys()].sort(), ["d1/0", "d6/0"]);
-  assert.deepEqual(repo.s.wallets.get("M W"), { mint: "M", wallet: "W", bought: 6n, sold: 0n, buys: 6, sells: 0, firstBuySlot: 1, firstBuyOffset: 0, firstBuySignature: "d30" });
+  assert.deepEqual(repo.s.wallets.get("M W"), { mint: "M", wallet: "W", bought: 6n, sold: 0n, buys: 6, sells: 0, firstBuySlot: 1, firstBuyOffset: 0, firstBuySignature: "d30", ...NO_FACTS });
   assert.equal(scanner.report().totals.prunedTrades, 4);
 });
 
@@ -1169,19 +1330,28 @@ class PgTestRepo extends PgScanRepo implements TestRepo {
     return super.tx(fn);
   }
   forceCursor = async (source: string, slot: number) => void (await this.db.query("UPDATE scan_cursors SET slot = $2 WHERE source = $1", [source, slot]));
+  lookupRows = async (): Promise<LookupRows> => ({
+    funders: (await this.db.query(`SELECT address, extract(epoch FROM checked_at)::bigint::text AS at, found, funder, funder_name, funder_type, funded_slot::text, funded_signature, funder_words_held FROM scan_funders ORDER BY address COLLATE "C"`)).rows,
+    values: (await this.db.query(`SELECT address, extract(epoch FROM checked_at)::bigint::text AS at, found, total_usd::text, complete FROM scan_wallet_values ORDER BY address COLLATE "C"`)).rows,
+  });
   async dump(): Promise<Dump> {
     const iso = (col: string) => `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS ${col}`;
     const coins = await this.db.query(
       `SELECT mint, name, symbol, uri, creator, bonding_curve, token_program, quote_mint, created_slot::text, ${iso("created_at")}, created_signature, complete_slot::text, pool, last_trade_slot::text,
-              virtual_token_reserves::text, virtual_quote_reserves::text, real_token_reserves::text, real_quote_reserves::text, reserves_slot::text
+              virtual_token_reserves::text, virtual_quote_reserves::text, real_token_reserves::text, real_quote_reserves::text, reserves_slot::text,
+              creator_sender, created_tx_index::text
        FROM scan_coins ORDER BY mint COLLATE "C"`,
     );
     const trades = await this.db.query(
       `SELECT mint, signature, event_index::text, slot::text, ${iso("block_time")}, venue, side, trader, token_amount::text, quote_amount::text, price::text, market_cap_after::text,
-              fee_protocol::text, fee_creator::text, fee_lp::text, fee_block0::text, fee_buyback::text
+              fee_protocol::text, fee_creator::text, fee_lp::text, fee_block0::text, fee_buyback::text, tx_index::text, fee_payer
        FROM scan_trades ORDER BY (signature || '/' || event_index) COLLATE "C"`,
     );
-    const wallets = await this.db.query(`SELECT mint, wallet, bought::text, sold::text, buys::text, sells::text, first_buy_slot::text, first_buy_offset::text, first_buy_signature FROM scan_wallets ORDER BY mint COLLATE "C", wallet COLLATE "C"`);
+    const wallets = await this.db.query(
+      `SELECT mint, wallet, bought::text, sold::text, buys::text, sells::text, first_buy_slot::text, first_buy_offset::text, first_buy_signature,
+              first_buy_tx_index::text, first_buy_fee_payer, first_buy_amount::text, first_buy_tip::text, first_sell_slot::text, last_sell_slot::text
+       FROM scan_wallets ORDER BY mint COLLATE "C", wallet COLLATE "C"`,
+    );
     const cursors = await this.db.query("SELECT source, slot::text FROM scan_cursors");
     return { coins: coins.rows, trades: trades.rows, wallets: wallets.rows, cursors: Object.fromEntries(cursors.rows.map((r) => [r.source, r.slot])) };
   }
@@ -1278,7 +1448,7 @@ test("SQL: the wallet upsert keeps a stored first buy unless the new one is in a
   await withDb(async (db) => {
     const repo = new PgTestRepo(db);
     const U64 = 18_446_744_073_709_551_615n;
-    const delta = (wallet: string, over: Partial<ScanWalletDelta>): ScanWalletDelta => ({ mint: "m", wallet, bought: 0n, sold: 0n, buys: 0, sells: 0, firstBuySlot: null, firstBuyOffset: null, firstBuySignature: null, ...over });
+    const delta = (wallet: string, over: Partial<ScanWalletDelta>): ScanWalletDelta => ({ mint: "m", wallet, bought: 0n, sold: 0n, buys: 0, sells: 0, firstBuySlot: null, firstBuyOffset: null, firstBuySignature: null, ...NO_FACTS, ...over });
     const add = (rows: ScanWalletDelta[]) => repo.tx((t) => t.addWallets(rows));
     await add([delta("w", { bought: U64, buys: 1, firstBuySlot: 150, firstBuyOffset: 50, firstBuySignature: "s150" }), delta("seller", { sold: 9n, sells: 1 })]);
     await add([delta("w", { bought: U64, buys: 1, firstBuySlot: 150, firstBuyOffset: 50, firstBuySignature: "sameSlotLater" })]); // a tie: the stored one stays
@@ -1287,11 +1457,11 @@ test("SQL: the wallet upsert keeps a stored first buy unless the new one is in a
     await add([delta("seller", { bought: 3n, buys: 1, firstBuySlot: 170, firstBuyOffset: 70, firstBuySignature: "s170" })]); // a wallet that had only sold now buys
     const read = async () => (await repo.dump()).wallets;
     assert.deepEqual(await read(), [
-      { mint: "m", wallet: "seller", bought: "3", sold: "9", buys: "1", sells: "1", first_buy_slot: "170", first_buy_offset: "70", first_buy_signature: "s170" },
-      { mint: "m", wallet: "w", bought: (U64 * 2n + 1n).toString(), sold: "4", buys: "3", sells: "1", first_buy_slot: "150", first_buy_offset: "50", first_buy_signature: "s150" },
+      { mint: "m", wallet: "seller", bought: "3", sold: "9", buys: "1", sells: "1", first_buy_slot: "170", first_buy_offset: "70", first_buy_signature: "s170", ...facts() },
+      { mint: "m", wallet: "w", bought: (U64 * 2n + 1n).toString(), sold: "4", buys: "3", sells: "1", first_buy_slot: "150", first_buy_offset: "50", first_buy_signature: "s150", ...facts() },
     ]);
     await add([delta("w", { bought: 1n, buys: 1, firstBuySlot: 140, firstBuyOffset: 40, firstBuySignature: "s140" })]); // strictly lower: all three move together
-    assert.deepEqual((await read())[1], { mint: "m", wallet: "w", bought: (U64 * 2n + 2n).toString(), sold: "4", buys: "4", sells: "1", first_buy_slot: "140", first_buy_offset: "40", first_buy_signature: "s140" });
+    assert.deepEqual((await read())[1], { mint: "m", wallet: "w", bought: (U64 * 2n + 2n).toString(), sold: "4", buys: "4", sells: "1", first_buy_slot: "140", first_buy_offset: "40", first_buy_signature: "s140", ...facts() });
     // the cursor never moves backwards, and a source with no row starts where it is told once
     assert.equal(await repo.startCursor("blocks", 500), 500);
     assert.equal(await repo.startCursor("blocks", 900), 500, "a cursor that is there wins");
@@ -1318,41 +1488,41 @@ test("SQL: holders due, no snapshot first and then the oldest snapshot, ties by 
     await coin("c", 800, null, "");
     await coin("d", 700);
     await coin("never", null);
-    await repo.saveHolders({ mint: "c", slot: 800, takenAt: new Date(1_800_000_000_000), supply: 5n, holders: 1, top: [{ wallet: "w", amount: "5" }], labelled: [] }); // as new as its last trade: not due
-    await repo.saveHolders({ mint: "d", slot: 650, takenAt: new Date(1_800_000_000_000), supply: 5n, holders: 1, top: [], labelled: [] }); // older than its last trade: due
-    assert.deepEqual(await repo.holdersDue(10, []), [
+    await repo.saveHolders({ mint: "c", slot: 800, takenAt: new Date(1_800_000_000_000), supply: 5n, holders: 1, top: [{ wallet: "w", amount: "5" }], labelled: [], ...NO_EARLY }); // as new as its last trade: not due
+    await repo.saveHolders({ mint: "d", slot: 650, takenAt: new Date(1_800_000_000_000), supply: 5n, holders: 1, top: [], labelled: [], ...NO_EARLY }); // older than its last trade: due
+    assert.deepEqual(await repo.holdersDue(10, [], 10), [
       { mint: "B", tokenProgram: "TP", pool: "poolB", lastTradeSlot: 900 },
       { mint: "a", tokenProgram: "TP", pool: null, lastTradeSlot: 900 },
       { mint: "d", tokenProgram: "TP", pool: null, lastTradeSlot: 700 },
     ]);
-    assert.deepEqual((await repo.holdersDue(1, [])).map((c) => c.mint), ["B"]);
-    assert.deepEqual((await repo.holdersDue(10, ["B", "d"])).map((c) => c.mint), ["a"]);
-    assert.deepEqual(await repo.holdersDue(0, []), []);
+    assert.deepEqual((await repo.holdersDue(1, [], 10)).map((c) => c.mint), ["B"]);
+    assert.deepEqual((await repo.holdersDue(10, ["B", "d"], 10)).map((c) => c.mint), ["a"]);
+    assert.deepEqual(await repo.holdersDue(0, [], 10), []);
     // one row per coin, overwritten
     const top = Array.from({ length: 100 }, (_x, i) => ({ wallet: `w${String(i).padStart(3, "0")}`, amount: String(1000 - i) }));
-    await repo.saveHolders({ mint: "d", slot: 701, takenAt: new Date(1_800_000_100_000), supply: 18_446_744_073_709_551_615n, holders: 250, top, labelled: top.slice(0, 2) });
+    await repo.saveHolders({ mint: "d", slot: 701, takenAt: new Date(1_800_000_100_000), supply: 18_446_744_073_709_551_615n, holders: 250, top, labelled: top.slice(0, 2), ...NO_EARLY });
     const row = (await db.query("SELECT slot::text, extract(epoch FROM taken_at)::bigint::text AS at, supply::text, holders, jsonb_array_length(top) AS n, top -> 0 AS first FROM scan_holders WHERE mint = 'd'")).rows;
     assert.deepEqual(row, [{ slot: "701", at: "1800000100", supply: "18446744073709551615", holders: 250, n: 100, first: { wallet: "w000", amount: "1000" } }]);
     assert.deepEqual((await db.query("SELECT labelled FROM scan_holders WHERE mint = 'd'")).rows[0]!.labelled, top.slice(0, 2), "the labelled holders are overwritten with the rest of the row");
-    assert.deepEqual((await repo.holdersDue(10, [])).map((c) => c.mint), ["B", "a"]);
+    assert.deepEqual((await repo.holdersDue(10, [], 10)).map((c) => c.mint), ["B", "a"]);
     // a coin that was measured goes behind the ones that were not, however lately it traded; among measured coins the oldest snapshot is first
     await db.query("UPDATE scan_coins SET last_trade_slot = 99999 WHERE mint = 'd'");
-    assert.deepEqual((await repo.holdersDue(10, [])).map((c) => c.mint), ["B", "a", "d"]);
-    assert.deepEqual((await repo.holdersDue(2, [])).map((c) => c.mint), ["B", "a"], "the coin that trades all the time does not take a place from a coin with no snapshot");
-    await repo.saveHolders({ mint: "a", slot: 600, takenAt: new Date(1_800_000_000_000), supply: 5n, holders: 1, top: [], labelled: [] });
-    assert.deepEqual((await repo.holdersDue(10, [])).map((c) => c.mint), ["B", "a", "d"], "600 is older than 701");
-    await repo.saveHolders({ mint: "a", slot: 702, takenAt: new Date(1_800_000_000_000), supply: 5n, holders: 1, top: [], labelled: [] });
-    assert.deepEqual((await repo.holdersDue(10, [])).map((c) => c.mint), ["B", "d", "a"]);
+    assert.deepEqual((await repo.holdersDue(10, [], 10)).map((c) => c.mint), ["B", "a", "d"]);
+    assert.deepEqual((await repo.holdersDue(2, [], 10)).map((c) => c.mint), ["B", "a"], "the coin that trades all the time does not take a place from a coin with no snapshot");
+    await repo.saveHolders({ mint: "a", slot: 600, takenAt: new Date(1_800_000_000_000), supply: 5n, holders: 1, top: [], labelled: [], ...NO_EARLY });
+    assert.deepEqual((await repo.holdersDue(10, [], 10)).map((c) => c.mint), ["B", "a", "d"], "600 is older than 701");
+    await repo.saveHolders({ mint: "a", slot: 702, takenAt: new Date(1_800_000_000_000), supply: 5n, holders: 1, top: [], labelled: [], ...NO_EARLY });
+    assert.deepEqual((await repo.holdersDue(10, [], 10)).map((c) => c.mint), ["B", "d", "a"]);
     await db.query("DELETE FROM scan_holders WHERE mint = 'a'");
     await db.query("UPDATE scan_coins SET last_trade_slot = 700 WHERE mint = 'd'");
-    assert.deepEqual((await repo.holdersDue(10, [])).map((c) => c.mint), ["B", "a"]);
+    assert.deepEqual((await repo.holdersDue(10, [], 10)).map((c) => c.mint), ["B", "a"]);
 
     // pruning: a bounded batch, oldest first, only rows before the cut
     const t0 = 1_800_000_000;
-    const rows: ScanTradeRow[] = [30, 20, 10, 8, 6, 1].map((age) => ({ mint: "a", signature: `d${age}`, eventIndex: 0, slot: 1, blockTime: new Date((t0 - age * 86_400) * 1000), venue: "curve", side: "buy", trader: "W", tokenAmount: 1n, quoteAmount: 1n, price: "0.000000000001", marketCapAfter: 1n, feeProtocol: 0n, feeCreator: 0n, feeLp: 0n, feeBlock0: 0n, feeBuyback: 0n, curveReserves: null }));
+    const rows: ScanTradeRow[] = [30, 20, 10, 8, 6, 1].map((age) => ({ mint: "a", signature: `d${age}`, eventIndex: 0, slot: 1, blockTime: new Date((t0 - age * 86_400) * 1000), venue: "curve", side: "buy", trader: "W", tokenAmount: 1n, quoteAmount: 1n, price: "0.000000000001", marketCapAfter: 1n, feeProtocol: 0n, feeCreator: 0n, feeLp: 0n, feeBlock0: 0n, feeBuyback: 0n, ...NO_TX, curveReserves: null }));
     assert.equal((await repo.tx((t) => t.insertTrades(rows))).size, 6);
     assert.equal((await repo.tx((t) => t.insertTrades(rows))).size, 0, "a trade is stored once");
-    await repo.tx((t) => t.addWallets([{ mint: "a", wallet: "W", bought: 6n, sold: 0n, buys: 6, sells: 0, firstBuySlot: 1, firstBuyOffset: 0, firstBuySignature: "d30" }]));
+    await repo.tx((t) => t.addWallets([{ mint: "a", wallet: "W", bought: 6n, sold: 0n, buys: 6, sells: 0, firstBuySlot: 1, firstBuyOffset: 0, firstBuySignature: "d30", ...NO_FACTS }]));
     const left = async () => (await db.query(`SELECT signature FROM scan_trades ORDER BY block_time`)).rows.map((r) => r.signature);
     const cut = new Date((t0 - 7 * 86_400) * 1000);
     assert.equal(await repo.pruneTrades(cut, 3), 3);
@@ -1361,7 +1531,7 @@ test("SQL: holders due, no snapshot first and then the oldest snapshot, ties by 
     assert.equal(await repo.pruneTrades(cut, 3), 0);
     assert.equal(await repo.pruneTrades(cut, 0), 0);
     assert.deepEqual(await left(), ["d6", "d1"]);
-    assert.deepEqual((await repo.dump()).wallets, [{ mint: "a", wallet: "W", bought: "6", sold: "0", buys: "6", sells: "0", first_buy_slot: "1", first_buy_offset: "0", first_buy_signature: "d30" }]);
+    assert.deepEqual((await repo.dump()).wallets, [{ mint: "a", wallet: "W", bought: "6", sold: "0", buys: "6", sells: "0", first_buy_slot: "1", first_buy_offset: "0", first_buy_signature: "d30", ...facts() }]);
     // a slot at or below the cursor is not applied again even after its trade rows were pruned
     await repo.startCursor("blocks", 50);
     const pruned: ScanSlot = { slot: 1, blockTime: null, transactions: [] };
@@ -1541,7 +1711,7 @@ test("SQL: which wallets the identity lookup may be asked about, what an answer 
     const SOURCE = "https://docs.example.test/identity";
     const at = (day: number) => new Date((1_800_000_000 + day * 86_400) * 1000);
     const wallet = (mint: string, w: string, bought: number, buys = 1) => db.query("INSERT INTO scan_wallets (mint, wallet, bought, sold, buys, sells, first_buy_slot, first_buy_offset, first_buy_signature) VALUES ($1, $2, $3, 0, $4, 0, $5, $6, $7)", [mint, w, bought, buys, buys > 0 ? 1 : null, buys > 0 ? 0 : null, buys > 0 ? "s" : null]);
-    const holders = (mint: string, slot: number, top: string[]) => repo.saveHolders({ mint, slot, takenAt: at(0), supply: 1_000n, holders: top.length, top: top.map((w, i) => ({ wallet: w, amount: String(100 - i) })), labelled: [] });
+    const holders = (mint: string, slot: number, top: string[]) => repo.saveHolders({ mint, slot, takenAt: at(0), supply: 1_000n, holders: top.length, ...NO_EARLY, top: top.map((w, i) => ({ wallet: w, amount: String(100 - i) })), labelled: [], ...NO_EARLY });
     const due = (over: Partial<ScanIdentityDueQuery> = {}) => repo.identityDue({ limit: 100, coins: 10, before: at(0), skip: [], ...over });
     const labels = async () => (await db.query(`SELECT address, kind, display_name, source_url, source_kind, added_by, removed_at IS NOT NULL AS removed, removed_why FROM wallet_labels ORDER BY address COLLATE "C", kind`)).rows;
     const checks = async () => (await db.query(`SELECT address, extract(epoch FROM checked_at)::bigint::text AS at, found FROM scan_identity_checks ORDER BY address COLLATE "C"`)).rows;
@@ -1642,5 +1812,486 @@ test("SQL: which wallets the identity lookup may be asked about, what an answer 
     // no column anywhere could hold a key: the two tables the lookup writes have these columns and no other
     const cols = (await db.query("SELECT table_name || '.' || column_name AS c FROM information_schema.columns WHERE table_name IN ('scan_identity_checks', 'wallet_labels') ORDER BY 1")).rows.map((r) => r.c);
     assert.deepEqual(cols, ["scan_identity_checks.address", "scan_identity_checks.checked_at", "scan_identity_checks.found", "wallet_labels.added_at", "wallet_labels.added_by", "wallet_labels.address", "wallet_labels.display_name", "wallet_labels.kind", "wallet_labels.removed_at", "wallet_labels.removed_why", "wallet_labels.source_kind", "wallet_labels.source_url"]);
+  });
+});
+
+// ============================================================================================
+// 0008: where a transaction sat, who paid for it, the first buy in full, the sales, the early wallets
+// ============================================================================================
+/**
+ * A creation block read through the scanner, with transactions the scanner leaves out between the ones it stores:
+ * what is stored about each first buy (its place in the block, its fee payer, its coins, its tip), about the sales,
+ * and that the SDK's figures can be made of the stored rows alone.
+ */
+async function signalsScenario(repo: TestRepo): Promise<void> {
+  const [mint, dev, x, y, z, shared, twice] = [pk(), pk(), pk(), pk(), pk(), pk(), pk()];
+  const M = mint.toBase58();
+  const chain = new FakeChain().add(49);
+  const scanner = scannerOn(repo, chain);
+  await scanner.scan();
+  chain.add(50, [
+    blockTx("gVote", [], { keys: [pk()] }), // 0: names no pump.fun program
+    blockTx("gCreate", [createIx(mint, { creator: dev, user: dev }), buyIx(mint, dev, 100)], { payer: dev }), // 1
+    blockTx("gX", [buyIx(mint, x, 40)], { payer: x }), // 2
+    blockTx("gY", [buyIx(mint, y, 30)], { payer: shared, tip: 9_000 }), // 3
+    blockTx("gZ", [buyIx(mint, z, 20)], { payer: shared }), // 4
+    blockTx("gFailed", [buyIx(mint, pk(), 1)], { err: "x", payer: pk() }), // 5: failed, and still a place in the block
+    blockTx("gTwice1", [buyIx(mint, twice, 7), buyIx(mint, twice, 3)], { payer: twice }), // 6: two buy rows of one transaction
+    blockTx("gTwice2", [buyIx(mint, twice, 50)], { payer: shared }), // 7: the same wallet again, later in the block
+  ]);
+  chain.add(51, [blockTx("gSellX", [sellIx(mint, x, 10)], { payer: x })]);
+  chain.add(60, [blockTx("gSellX2", [sellIx(mint, x, 5)], { payer: x }), blockTx("gSellY", [sellIx(mint, y, 30)], { payer: y })]);
+  const tick = await scanner.scan();
+  assert.deepEqual([tick.blocks, tick.coins, tick.trades, tick.wallets, tick.stopped], [3, 1, 10, 8, null]);
+
+  const d = await repo.dump();
+  assert.deepEqual([d.coins[0]!.creator, d.coins[0]!.creator_sender, d.coins[0]!.created_tx_index], [dev.toBase58(), dev.toBase58(), "1"]);
+  assert.deepEqual(
+    d.trades.map((t) => `${t.signature}/${t.event_index} ${t.tx_index} ${t.fee_payer === shared.toBase58() ? "shared" : t.fee_payer === t.trader ? "self" : "?"}`).sort(byText),
+    ["gCreate/1 1 self", "gSellX/0 0 self", "gSellX2/0 0 self", "gSellY/0 1 self", "gTwice1/0 6 self", "gTwice1/1 6 self", "gTwice2/0 7 shared", "gX/0 2 self", "gY/0 3 shared", "gZ/0 4 shared"],
+  );
+  const row = (wallet: PublicKey, bought: number, sold: number, buys: number, sells: number, signature: string, more: Parameters<typeof facts>[0]) => ({
+    mint: M, wallet: wallet.toBase58(), bought: String(bought), sold: String(sold), buys: String(buys), sells: String(sells), first_buy_slot: "50", first_buy_offset: "0", first_buy_signature: signature, ...facts(more),
+  });
+  assert.deepEqual(d.wallets, [
+    row(dev, 100, 0, 1, 0, "gCreate", { first_buy_tx_index: "1", first_buy_fee_payer: dev.toBase58(), first_buy_amount: "100", first_buy_tip: "0" }),
+    // the first sale is the lowest slot and the newest sale the highest
+    row(x, 40, 15, 1, 2, "gX", { first_buy_tx_index: "2", first_buy_fee_payer: x.toBase58(), first_buy_amount: "40", first_buy_tip: "0", first_sell_slot: "51", last_sell_slot: "60" }),
+    row(y, 30, 30, 1, 1, "gY", { first_buy_tx_index: "3", first_buy_fee_payer: shared.toBase58(), first_buy_amount: "30", first_buy_tip: "9000", first_sell_slot: "60", last_sell_slot: "60" }),
+    row(z, 20, 0, 1, 0, "gZ", { first_buy_tx_index: "4", first_buy_fee_payer: shared.toBase58(), first_buy_amount: "20", first_buy_tip: "0" }),
+    // the first buy is the transaction lower in the block; its amount is both of its rows and nothing of the later transaction
+    row(twice, 60, 0, 3, 0, "gTwice1", { first_buy_tx_index: "6", first_buy_fee_payer: twice.toBase58(), first_buy_amount: "10", first_buy_tip: "0" }),
+  ].sort((a, b) => byText(a.wallet, b.wallet)));
+
+  // the SDK's figures over the stored rows, and nothing else
+  const rows = d.wallets.map((w) => ({
+    wallet: w.wallet!, firstBuySlotOffset: w.first_buy_offset === null ? null : Number(w.first_buy_offset), firstBuySignature: w.first_buy_signature,
+    firstBuyTxIndex: w.first_buy_tx_index === null ? null : Number(w.first_buy_tx_index), firstBuyTip: w.first_buy_tip, firstBuyFeePayer: w.first_buy_fee_payer,
+  }));
+  const runs = blockRuns(rows, Number(d.coins[0]!.created_tx_index));
+  // positions 2, 3 and 4 follow the creation at 1 with no gap; the failed transaction at 5 ends the run, so the buy at 6 is not in it
+  assert.deepEqual(runs.map((r) => [r.createdTxIndex, r.positions.map((p) => [p.txIndex, p.signature, p.wallets, p.tip]), r.tipped, r.tipUnmeasured]), [
+    [1, [[2, "gX", [x.toBase58()], 0n], [3, "gY", [y.toBase58()], 9_000n], [4, "gZ", [z.toBase58()], 0n]], [3], 0],
+  ]);
+  // one address paid the fee of the first buys of two other wallets (the second buy of `twice` is not a first buy)
+  assert.deepEqual(sharedFeePayers(rows).map((g) => [g.feePayer, g.wallets.map((w) => w.wallet), g.signatures]), [[shared.toBase58(), [y, z].map((k) => k.toBase58()).sort(byText), ["gY", "gZ"]]]);
+
+  // reading it all again changes nothing: no amount is added twice, no sale slot moves
+  await repo.forceCursor("blocks", 49);
+  const again = await scannerOn(repo, chain).scan();
+  assert.deepEqual([again.blocks, again.trades, again.wallets], [3, 0, 0]);
+  assert.deepEqual(await repo.dump(), d);
+}
+
+/** The wallet upsert on its own: which first buy stays, what moves with it, and the sale slots. The same calls for the fake and for PostgreSQL. */
+async function walletFactsScenario(repo: TestRepo): Promise<void> {
+  const delta = (wallet: string, over: Partial<ScanWalletDelta>): ScanWalletDelta => ({ mint: "m", wallet, bought: 0n, sold: 0n, buys: 0, sells: 0, firstBuySlot: null, firstBuyOffset: null, firstBuySignature: null, ...NO_FACTS, ...over });
+  const buy = (wallet: string, slot: number, signature: string, tokens: bigint, more: Partial<ScanWalletDelta> = {}) =>
+    delta(wallet, { bought: tokens, buys: 1, firstBuySlot: slot, firstBuyOffset: slot - 100, firstBuySignature: signature, firstBuyAmount: tokens, ...more });
+  const add = (...rows: ScanWalletDelta[]) => repo.tx((t) => t.addWallets(rows));
+  const read = async (wallet: string) => {
+    const w = (await repo.dump()).wallets.find((r) => r.wallet === wallet)!;
+    return [w.first_buy_slot, w.first_buy_signature, w.first_buy_tx_index, w.first_buy_fee_payer, w.first_buy_amount, w.first_buy_tip, w.first_sell_slot, w.last_sell_slot];
+  };
+
+  // ---- the first buy ----
+  await add(buy("w", 150, "s7", 10n, { firstBuyTxIndex: 7, firstBuyFeePayer: "P1", firstBuyTip: 0n }));
+  assert.deepEqual(await read("w"), ["150", "s7", "7", "P1", "10", "0", null, null]);
+  // the same slot, later in the block: the stored one stays, with every fact of it
+  await add(buy("w", 150, "s9", 1n, { firstBuyTxIndex: 9, firstBuyFeePayer: "P9", firstBuyTip: 5n }));
+  assert.deepEqual(await read("w"), ["150", "s7", "7", "P1", "10", "0", null, null]);
+  // the same slot, with no position: it cannot be compared, so the stored one stays
+  await add(buy("w", 150, "sNoIndex", 1n, { firstBuyFeePayer: "PX" }));
+  assert.deepEqual(await read("w"), ["150", "s7", "7", "P1", "10", "0", null, null]);
+  // the same slot, earlier in the block: all of it moves together, and a tip that was not measured there becomes NULL, not the older 0
+  await add(buy("w", 150, "s3", 4n, { firstBuyTxIndex: 3, firstBuyFeePayer: "P2", firstBuyTip: null }));
+  assert.deepEqual(await read("w"), ["150", "s3", "3", "P2", "4", null, null, null]);
+  // more buy rows of the stored first-buy transaction add to its amount and change nothing else
+  await add(buy("w", 150, "s3", 6n, { firstBuyTxIndex: 3, firstBuyFeePayer: "P2", firstBuyTip: null }));
+  assert.deepEqual(await read("w"), ["150", "s3", "3", "P2", "10", null, null, null]);
+  // a later slot: stays
+  await add(buy("w", 160, "s160", 1n, { firstBuyTxIndex: 0, firstBuyFeePayer: "P3", firstBuyTip: 1n }));
+  assert.deepEqual(await read("w"), ["150", "s3", "3", "P2", "10", null, null, null]);
+  // a strictly lower slot from a source that does not say positions: it is the first buy, and its unmeasured facts are NULL
+  await add(buy("w", 140, "s140", 2n));
+  assert.deepEqual(await read("w"), ["140", "s140", null, null, "2", null, null, null]);
+  // a stored first buy with no position (a row written before 0008) is not displaced by one in the same slot that has a position
+  await add(buy("w", 140, "s140b", 1n, { firstBuyTxIndex: 0, firstBuyFeePayer: "P4", firstBuyTip: 0n }));
+  assert.deepEqual(await read("w"), ["140", "s140", null, null, "2", null, null, null]);
+  assert.deepEqual((await repo.dump()).wallets.filter((r) => r.wallet === "w").map((r) => [r.bought, r.buys]), [["26", "8"]], "every delta was added to the totals, whichever first buy stayed");
+
+  // an amount that was not measured (a row written before 0008) stays not measured when rows of its transaction are added
+  await add(buy("old", 150, "sOld", 5n, { firstBuyAmount: null }));
+  await add(buy("old", 150, "sOld", 5n, { firstBuyTxIndex: 2, firstBuyFeePayer: "P5", firstBuyTip: 0n }));
+  assert.deepEqual(await read("old"), ["150", "sOld", null, null, null, null, null, null]);
+
+  // ---- the sales ----
+  await add(delta("s", { sold: 1n, sells: 1, firstSellSlot: 200, lastSellSlot: 200 }));
+  assert.deepEqual((await read("s")).slice(6), ["200", "200"]);
+  // an older source hands over an earlier sale and a newer one in one block's worth of rows
+  await add(delta("s", { sold: 2n, sells: 2, firstSellSlot: 180, lastSellSlot: 250 }));
+  assert.deepEqual((await read("s")).slice(6), ["180", "250"]);
+  // a buy says nothing about the sales, and a sale nothing about the first buy
+  await add(buy("s", 300, "s300", 9n, { firstBuyTxIndex: 1, firstBuyFeePayer: "s", firstBuyTip: 0n }));
+  await add(delta("s", { sold: 1n, sells: 1, firstSellSlot: 220, lastSellSlot: 220 }));
+  assert.deepEqual(await read("s"), ["300", "s300", "1", "s", "9", "0", "180", "250"]);
+  // a wallet that had sold before the sale slots were recorded: its first sale was not measured, and a later sale is not its first
+  await add(delta("before", { sold: 5n, sells: 2 }));
+  assert.deepEqual((await read("before")).slice(6), [null, null]);
+  await add(delta("before", { sold: 1n, sells: 1, firstSellSlot: 400, lastSellSlot: 400 }));
+  assert.deepEqual((await read("before")).slice(6), [null, "400"]);
+  // not even a sale in a lower slot is taken for its first: what it sold before is not known to be later
+  await add(delta("before", { sold: 1n, sells: 1, firstSellSlot: 90, lastSellSlot: 90 }));
+  assert.deepEqual((await read("before")).slice(6), [null, "400"]);
+  // a wallet that bought first and then sells for the first time gets both
+  await add(buy("fresh", 150, "sF", 3n));
+  await add(delta("fresh", { sold: 3n, sells: 1, firstSellSlot: 151, lastSellSlot: 151 }));
+  assert.deepEqual((await read("fresh")).slice(6), ["151", "151"]);
+}
+
+test("what the ingest stores about a creation block: positions counted over every transaction, fee payers, tips, first-buy amounts and sale slots", async () => {
+  await signalsScenario(new MemScanRepo());
+});
+test("the wallet totals keep the earliest first buy by slot and then by position in the block, with its facts, and the first and newest sale", async () => {
+  await walletFactsScenario(new MemScanRepo());
+});
+test("SQL: what the ingest stores about a creation block is the same rows in PostgreSQL", { skip }, async () => {
+  await withDb(async (db) => signalsScenario(new PgTestRepo(db)));
+});
+test("SQL: the wallet upsert keeps the earliest first buy by slot and then by position, with its facts, and the first and newest sale", { skip }, async () => {
+  await withDb(async (db) => {
+    const repo = new PgTestRepo(db);
+    await walletFactsScenario(repo);
+    // what the database itself refuses, so no other writer can store it either
+    const one = (over: Partial<ScanWalletDelta>): ScanWalletDelta[] => [{ mint: "m", wallet: "bad", bought: 0n, sold: 0n, buys: 0, sells: 0, firstBuySlot: null, firstBuyOffset: null, firstBuySignature: null, ...NO_FACTS, ...over }];
+    await assert.rejects(repo.tx((t) => t.addWallets(one({ firstBuyTip: 0n }))), /scan_wallets_first_buy_facts_check/);
+    await assert.rejects(repo.tx((t) => t.addWallets(one({ sold: 1n, sells: 1, firstSellSlot: 5 }))), /scan_wallets_sell_slots_check/);
+    assert.equal((await repo.dump()).wallets.some((w) => w.wallet === "bad"), false);
+  });
+});
+
+test("a planned slot carries the three facts of each transaction on its trade rows, and a source that gives no position stores none", () => {
+  const [mint, dev, buyer] = [pk(), pk(), pk()];
+  const tx = blockTx("fBuy", [createIx(mint, { creator: pk(), user: dev }), buyIx(mint, buyer, 9)], { payer: dev, tip: 1_234 });
+  const slotOf = (txIndex?: number | null): ScanSlot => ({ slot: 7, blockTime: 1_764_000_007, transactions: [{ signature: "fBuy", tx: { slot: 7, blockTime: 1_764_000_007, ...(txIndex === undefined ? {} : { txIndex }), meta: tx.meta, transaction: tx.transaction } }] });
+  const planOf = (s: ScanSlot) => planSlot("blocks", s, parseSlot(s), []);
+  const known = planOf(slotOf(12));
+  assert.deepEqual([known.coins[0]!.creatorSender, known.coins[0]!.createdTxIndex], [dev.toBase58(), 12]);
+  assert.notEqual(known.coins[0]!.creator, known.coins[0]!.creatorSender);
+  assert.deepEqual(known.trades.map((t) => [t.txIndex, t.feePayer, t.tip]), [[12, dev.toBase58(), 1_234n]]);
+  assert.deepEqual(walletDeltas(known.trades, known.createdSlots).map((w) => [w.firstBuyTxIndex, w.firstBuyFeePayer, w.firstBuyAmount, w.firstBuyTip, w.firstSellSlot, w.lastSellSlot]), [[12, dev.toBase58(), 9n, 1_234n, null, null]]);
+  // position 0 is a position: the first transaction of a block is not "unknown"
+  assert.deepEqual(planOf(slotOf(0)).trades.map((t) => t.txIndex), [0]);
+  // no position given, or one that is not a whole number from 0 up: stored as not measured, never as 0
+  for (const none of [undefined, null, -1, 1.5]) {
+    const plan = planOf(slotOf(none));
+    assert.deepEqual([plan.coins[0]!.createdTxIndex, plan.trades[0]!.txIndex], [null, null], `txIndex ${String(none)}`);
+    assert.deepEqual(walletDeltas(plan.trades, plan.createdSlots).map((w) => [w.firstBuyTxIndex, w.firstBuyFeePayer, w.firstBuyTip]), [[null, dev.toBase58(), 1_234n]]);
+  }
+  // a transaction with no balances: the tip is not measured, and the row says null, not 0
+  const bare = blockTx("fBare", [createIx(mint), buyIx(mint, buyer, 9)]);
+  const s: ScanSlot = { slot: 7, blockTime: null, transactions: [{ signature: "fBare", tx: { slot: 7, txIndex: 3, meta: bare.meta, transaction: bare.transaction } }] };
+  assert.deepEqual(planOf(s).trades.map((t) => [t.txIndex, t.tip]), [[3, null]]);
+});
+
+// ---- the early wallets in a holders snapshot -----------------------------------------------------
+const memWallet = (repo: MemScanRepo, mint: PublicKey, wallet: PublicKey, firstBuyOffset: number | null): void => {
+  const first = firstBuyOffset === null ? { firstBuySlot: null, firstBuyOffset: null, firstBuySignature: null } : { firstBuySlot: 100 + firstBuyOffset, firstBuyOffset, firstBuySignature: `first${firstBuyOffset}` };
+  repo.s.wallets.set(`${mint.toBase58()} ${wallet.toBase58()}`, { mint: mint.toBase58(), wallet: wallet.toBase58(), bought: firstBuyOffset === null ? 0n : 1n, sold: 0n, buys: firstBuyOffset === null ? 0 : 1, sells: 0, ...first, ...NO_FACTS });
+};
+
+test("a holders snapshot stores what the coin's early wallets hold, at any rank and from the same read; not measured while the scanner has not read the coin's first slots", async () => {
+  assert.equal(SCAN_EARLY_SLOTS, 10);
+  assert.equal(SCAN_EARLY_MAX, 500);
+  const repo = new MemScanRepo();
+  const [coin, quietCoin, young, other] = [pk(), pk(), pk(), pk()];
+  const [creator, sender, launch, sniper9, slot10, soldOut, onlySold, gifted] = [pk(), pk(), pk(), pk(), pk(), pk(), pk(), pk()];
+  memCoin(repo, coin, 900, { creator: creator.toBase58(), creatorSender: sender.toBase58() });
+  memCoin(repo, quietCoin, 800);
+  memCoin(repo, young, 700, { createdSlot: 995 });
+  repo.s.starts.set("blocks", 50); // the one source started below every coin here
+  repo.s.cursors.set("blocks", 1_000); // read through slot 1000: past slot 109 of the first two coins, short of slot 1004 of the young one
+  memWallet(repo, coin, launch, 0);
+  memWallet(repo, coin, sniper9, 9);
+  memWallet(repo, coin, slot10, 10); // one slot too late to be an early wallet
+  memWallet(repo, coin, soldOut, 3); // early, and holds nothing now
+  memWallet(repo, coin, onlySold, null); // no first buy on record
+  memWallet(repo, coin, bondingCurvePda(coin), 0); // whatever the rows say, the curve is no holder
+  memWallet(repo, other, gifted, 0); // an early wallet of another coin
+  memWallet(repo, young, launch, 0);
+  const crowd = Array.from({ length: 120 }, (_x, i) => ({ owner: pk(), amount: BigInt(1_000 + i) }));
+  const accounts = new Map<string, TokenAccount[]>([
+    [coin.toBase58(), [
+      ...crowd,
+      { owner: launch, amount: 30n },
+      { owner: launch, amount: 20n }, // two accounts of one wallet are one balance
+      { owner: sniper9, amount: 7n }, // far outside the 100 largest, and stored all the same
+      { owner: slot10, amount: 600n },
+      { owner: soldOut, amount: 0n },
+      { owner: onlySold, amount: 900n },
+      { owner: gifted, amount: 800n },
+      { owner: creator, amount: 9_000n }, // the creator has no buy on record and is looked for all the same
+      { owner: sender, amount: 50n }, // and so is the wallet that sent the creation
+      { owner: bondingCurvePda(coin), amount: 5_000_000n },
+    ]],
+    [quietCoin.toBase58(), [{ owner: pk(), amount: 5n }]],
+    [young.toBase58(), [{ owner: launch, amount: 5n }]],
+  ]);
+  const node = holdersNode(accounts, new Map([[coin.toBase58(), 10_000_000n]]));
+  node.state.slot = 4_242;
+  const lines: string[] = [];
+  const scanner = scannerOn(repo, new FakeChain(), {}, { connection: node.connection, now: () => 1_800_000_000, lines });
+  assert.deepEqual(await scanner.scanHolders(), { picked: 3, written: 3, failed: 0, outOfBudget: false });
+  assert.deepEqual(repo.earlyReads.slice().sort(byText), [coin, quietCoin, young].map((k) => k.toBase58()).sort(byText), "one query per coin");
+  assert.equal(node.calls.programAccounts.length, 3, "and no further read of the node for it");
+  const saved = repo.s.holders.get(coin.toBase58())!;
+  assert.equal(saved.slot, 4_242);
+  assert.deepEqual(saved.early, [
+    { wallet: creator.toBase58(), amount: "9000" },
+    { wallet: launch.toBase58(), amount: "50" },
+    { wallet: sender.toBase58(), amount: "50" },
+    { wallet: sniper9.toBase58(), amount: "7" },
+  ].sort((a, b) => Number(b.amount) - Number(a.amount) || byText(a.wallet, b.wallet)));
+  assert.equal(saved.earlyCapped, false);
+  assert.equal(saved.top.some((t) => t.wallet === sniper9.toBase58()), false);
+  // looked for and none holds: an empty list, which is a measurement
+  assert.deepEqual([repo.s.holders.get(quietCoin.toBase58())!.early, repo.s.holders.get(quietCoin.toBase58())!.earlyCapped], [[], false]);
+  // the scanner has read 6 of the young coin's first 10 slots: a wallet may still turn up, so nothing is said. The rest of its snapshot is written.
+  const y = repo.s.holders.get(young.toBase58())!;
+  assert.deepEqual([y.early, y.earlyCapped, y.holders, y.top], [null, false, 1, [{ wallet: launch.toBase58(), amount: "5" }]]);
+  // nothing is due while the scanner is short of them: the coin did not trade again
+  assert.deepEqual(await scanner.scanHolders(), { picked: 0, written: 0, failed: 0, outOfBudget: false });
+  repo.s.cursors.set("blocks", 1_003);
+  assert.deepEqual(await scanner.scanHolders(), { picked: 0, written: 0, failed: 0, outOfBudget: false });
+  // A second source far ahead does not make them read: it started above the coin's creation slot.
+  repo.s.starts.set("stream", 2_000);
+  repo.s.cursors.set("stream", 9_000);
+  assert.deepEqual(await scanner.scanHolders(), { picked: 0, written: 0, failed: 0, outOfBudget: false });
+  // Once one source is past them the coin is measured once more, WITHOUT having traded again (most coins never
+  // do), and that snapshot has the list.
+  repo.s.cursors.set("blocks", 1_004);
+  node.state.slot = 5_100;
+  assert.deepEqual(await scanner.scanHolders(), { picked: 1, written: 1, failed: 0, outOfBudget: false });
+  assert.deepEqual([repo.s.holders.get(young.toBase58())!.slot, repo.s.holders.get(young.toBase58())!.early], [5_100, [{ wallet: launch.toBase58(), amount: "5" }]]);
+  // and it is not due for that reason again
+  assert.deepEqual(await scanner.scanHolders(), { picked: 0, written: 0, failed: 0, outOfBudget: false });
+
+  // more early wallets hold the coin than a snapshot keeps: the largest 500 are stored, the row says the list was cut, and the log says it
+  const many = pk();
+  memCoin(repo, many, 9_999);
+  const holders = Array.from({ length: SCAN_EARLY_MAX + 2 }, (_x, i) => ({ owner: pk(), amount: BigInt(10 + i) }));
+  holders.forEach((h, i) => memWallet(repo, many, h.owner, i % SCAN_EARLY_SLOTS));
+  accounts.set(many.toBase58(), holders);
+  assert.equal(lines.some((l) => l.includes("more early wallets hold the coin")), false);
+  assert.deepEqual(await scanner.scanHolders(), { picked: 1, written: 1, failed: 0, outOfBudget: false });
+  const cut = repo.s.holders.get(many.toBase58())!;
+  assert.deepEqual([cut.early!.length, cut.earlyCapped, cut.early![0], cut.early![SCAN_EARLY_MAX - 1]!.amount], [SCAN_EARLY_MAX, true, { wallet: holders[SCAN_EARLY_MAX + 1]!.owner.toBase58(), amount: String(10 + SCAN_EARLY_MAX + 1) }, "12"]);
+  assert.equal(lines.filter((l) => l.includes("more early wallets hold the coin")).length, 1);
+});
+
+test("SQL: a coin's early wallets in one query, not answered before its first slots were read, and the early list of a snapshot stored as NULL, empty or filled", { skip }, async () => {
+  await withDb(async (db) => {
+    const repo = new PgTestRepo(db);
+    const coin = (mint: string, created: number, creator: string, sender: string | null) =>
+      db.query(
+        `INSERT INTO scan_coins (mint, name, symbol, uri, creator, bonding_curve, token_program, quote_mint, created_slot, created_at, created_signature, creator_sender)
+         VALUES ($1, '', '', '', $3, 'b', 'TP', 'q', $2, now(), 's', $4)`,
+        [mint, created, creator, sender],
+      );
+    const wallet = (mint: string, w: string, offset: number | null, created = 100) =>
+      db.query("INSERT INTO scan_wallets (mint, wallet, bought, buys, first_buy_slot, first_buy_offset, first_buy_signature) VALUES ($1, $2, 1, 1, $3, $4, $5)", [mint, w, offset === null ? null : created + offset, offset, offset === null ? null : "sig"]);
+    await coin("M", 100, "creator", "sender");
+    await coin("old", 100, "oldCreator", null); // a coin row written before 0008: the wallet that sent its creation is not on file
+    await coin("same", 100, "both", "both");
+    await coin("young", 995, "yc", "ys");
+    await wallet("M", "w0", 0);
+    await wallet("M", "w9", 9);
+    await wallet("M", "w10", 10);
+    await wallet("M", "creator", 0); // the creator bought in its own creation slot: one address, once
+    await wallet("M", "noBuy", null);
+    await wallet("old", "w0", 2);
+    await wallet("young", "y0", 0, 995);
+    const early = async (mint: string, slots = SCAN_EARLY_SLOTS) => (await repo.earlyWallets(mint, slots))?.sort(byText) ?? null;
+    // no source has a cursor: nothing was read, so nothing is answered
+    assert.equal(await early("M"), null);
+    await repo.startCursor("blocks", 99);
+    await repo.tx((t) => t.moveCursor("blocks", 108));
+    assert.equal(await early("M"), null, "slot 109, the last of the coin's first 10, is not read yet");
+    assert.deepEqual((await repo.holdersDue(10, [], SCAN_EARLY_SLOTS)).map((c) => c.mint), [], "no coin here has traded");
+    await repo.tx((t) => t.moveCursor("blocks", 109));
+    assert.deepEqual(await early("M"), ["creator", "sender", "w0", "w9"]);
+    assert.deepEqual(await early("M", 1), ["creator", "sender", "w0"], "the span is the caller's");
+    assert.deepEqual(await early("old"), ["oldCreator", "w0"]);
+    assert.deepEqual(await early("same"), ["both"]);
+    assert.equal(await early("young"), null);
+    assert.equal(await early("unknown"), null, "a coin with no row");
+    // A source far ahead that started above the coin's creation slot did not read the coin's first slots: the
+    // furthest cursor of any source is not the test. One source must have read them whole.
+    await repo.startCursor("stream", 1_004);
+    assert.equal(await early("young"), null);
+    await repo.tx((t) => t.moveCursor("blocks", 1_003));
+    assert.equal(await early("young"), null);
+    await repo.tx((t) => t.moveCursor("blocks", 1_004));
+    assert.deepEqual(await early("young"), ["yc", "ys", "y0"].sort(byText));
+    const plan = (await db.query("EXPLAIN SELECT w.wallet FROM scan_wallets w WHERE w.mint = 'M' AND w.first_buy_offset < 10")).rows.map((r) => r["QUERY PLAN"]).join("\n");
+    assert.match(plan, /scan_wallets_(first_buy_idx|pkey)/, "the early wallets are found through an index on the coin");
+
+    // the snapshot row: NULL is "not measured", [] is "none holds", and each snapshot overwrites the last
+    const snap = (over: Partial<ScanHoldersRow>) => repo.saveHolders({ mint: "M", slot: 500, takenAt: new Date(1_800_000_000_000), supply: 5n, holders: 1, top: [], labelled: [], ...NO_EARLY, ...over });
+    const stored = async () => (await db.query("SELECT early, early IS NULL AS unmeasured, early_capped FROM scan_holders WHERE mint = 'M'")).rows[0];
+    await snap({});
+    assert.deepEqual(await stored(), { early: null, unmeasured: true, early_capped: false });
+    await snap({ early: [] });
+    assert.deepEqual(await stored(), { early: [], unmeasured: false, early_capped: false });
+    const list = Array.from({ length: 500 }, (_x, i) => ({ wallet: `e${String(i).padStart(3, "0")}`, amount: String(18_446_744_073_709_551_615n - BigInt(i)) }));
+    await snap({ early: list, earlyCapped: true });
+    const full = await stored();
+    assert.deepEqual([full.early.length, full.early[0], full.early_capped], [500, { wallet: "e000", amount: "18446744073709551615" }, true]);
+    await assert.rejects(snap({ early: [...list, { wallet: "one too many", amount: "1" }] }), /scan_holders_early_check/);
+    await snap({ slot: 600 });
+    assert.deepEqual(await stored(), { early: null, unmeasured: true, early_capped: false }, "a later snapshot that could not measure them does not keep the older list");
+
+    // A snapshot with no early list is taken once more when one source has read the coin's first slots whole,
+    // though the coin did not trade after the snapshot; one that stored the list is not.
+    const due = async () => (await repo.holdersDue(10, [], SCAN_EARLY_SLOTS)).map((c) => c.mint);
+    await db.query("UPDATE scan_coins SET last_trade_slot = 105 WHERE mint IN ('M', 'old')");
+    await db.query("UPDATE scan_coins SET last_trade_slot = 996 WHERE mint = 'young'");
+    await db.query("DELETE FROM scan_cursors WHERE source = 'stream'");
+    await db.query("UPDATE scan_cursors SET slot = 1003 WHERE source = 'blocks'");
+    await repo.saveHolders({ mint: "old", slot: 600, takenAt: new Date(1_800_000_000_000), supply: 5n, holders: 1, top: [], labelled: [], early: [], earlyCapped: false });
+    await repo.saveHolders({ mint: "young", slot: 1_500, takenAt: new Date(1_800_000_000_000), supply: 5n, holders: 1, top: [], labelled: [], ...NO_EARLY });
+    assert.deepEqual(await due(), ["M"], "M: no early list and its first slots are read. old: its list is stored. young: slot 1004 is not read yet");
+    await db.query("INSERT INTO scan_cursors (source, slot, start_slot, cluster) SELECT 'stream', 9000, 2000, cluster FROM scan_cursors WHERE source = 'blocks'");
+    assert.deepEqual(await due(), ["M"], "a source that started above the coin's creation slot did not read its first slots");
+    await db.query("UPDATE scan_cursors SET slot = 1004 WHERE source = 'blocks'");
+    assert.deepEqual(await due(), ["M", "young"], "oldest snapshot first");
+    assert.deepEqual((await repo.holdersDue(10, [], 11)).map((c) => c.mint), ["M"], "the span is the caller's");
+    await repo.saveHolders({ mint: "young", slot: 1_600, takenAt: new Date(1_800_000_000_000), supply: 5n, holders: 1, top: [], labelled: [], early: [], earlyCapped: false });
+    await snap({ slot: 700, early: [] });
+    assert.deepEqual(await due(), [], "each was taken once more, and is not due for this reason again");
+  });
+});
+
+// ============================================================================================
+// 0008: which wallets the funding and the wallet value lookups may be asked about, and what they store
+// ============================================================================================
+/**
+ * Both due queries and both writes, through the repo's own calls only, so the fake and PostgreSQL are held to one
+ * and the same answers. Addresses are short made-up text: nothing here is sent anywhere.
+ */
+async function lookupQueueScenario(repo: TestRepo): Promise<void> {
+  const at = (day: number, secs = 0) => new Date((1_800_000_000 + day * 86_400 + secs) * 1000);
+  const coin = (mint: string, creator: string, creatorSender: string | null): ScanCoinInsert => ({
+    mint, name: "", symbol: "", uri: "", creator, bondingCurve: `curve-${mint}`, tokenProgram: "", quoteMint: "q", createdSlot: 100, createdAt: at(0), createdSignature: `created-${mint}`,
+    virtualTokenReserves: 1n, virtualQuoteReserves: 1n, realTokenReserves: 1n, creatorSender, createdTxIndex: null,
+  });
+  /** A wallet's totals: `offset` null = it never bought (it only sold). */
+  const wallet = (mint: string, w: string, offset: number | null): ScanWalletDelta =>
+    offset === null
+      ? { mint, wallet: w, bought: 0n, sold: 1n, buys: 0, sells: 1, firstBuySlot: null, firstBuyOffset: null, firstBuySignature: null, ...NO_FACTS, firstSellSlot: 150, lastSellSlot: 150 }
+      : { mint, wallet: w, bought: 1n, sold: 0n, buys: 1, sells: 0, firstBuySlot: 100 + offset, firstBuyOffset: offset, firstBuySignature: `first-${mint}-${w}`, ...NO_FACTS };
+  const holders = (mint: string, slot: number, top: string[], labelled: string[]) =>
+    repo.saveHolders({ mint, slot, takenAt: at(0), supply: 1_000n, holders: top.length, top: top.map((w, i) => ({ wallet: w, amount: String(100 - i) })), labelled: labelled.map((w) => ({ wallet: w, amount: "1" })), ...NO_EARLY });
+  const kol = (address: string) => repo.saveIdentity({ address, checkedAt: at(0), found: true, label: { displayName: "Test name", sourceUrl: "https://docs.example.test/identity" } });
+  const funders = (over: Partial<ScanFundersDueQuery> = {}) => repo.fundersDue({ limit: 100, coins: 10, before: at(0), skip: [], earlySlots: 10, ...over });
+  const values = (over: Partial<ScanValuesDueQuery> = {}) => repo.valuesDue({ limit: 100, coins: 10, before: at(0), skip: [], ...over });
+
+  // nothing measured: nothing to ask about
+  assert.deepEqual([await funders(), await values()], [[], []]);
+  await repo.tx((t) => t.insertCoins([coin("new", "C1", "S1"), coin("old", "C2", null), coin("nosnap", "C3", "S3")]));
+  await repo.tx((t) => t.addWallets([
+    wallet("new", "E0", 0), wallet("new", "E9", 9), wallet("new", "L10", 10), wallet("new", "K1", 50), wallet("new", "K4", null), wallet("new", "KR", 60),
+    wallet("old", "E0", 3), wallet("old", "O1", 2), wallet("old", "L99", 99),
+    wallet("nosnap", "N1", 0),
+  ]));
+  for (const k of ["K1", "K2", "K3", "K4", "KR"]) await kol(k);
+  // KR's label is retired: no longer a live label
+  await repo.saveIdentity({ address: "KR", checkedAt: at(0), found: false, label: null });
+  assert.deepEqual([await funders(), await values()], [[], []], "a coin nobody measured is no coin view: its wallets are not asked about");
+  await holders("old", 100, ["T2", "T3"], []);
+  // X1 is in the snapshot's labelled list under a label that is not a live kol label today
+  await holders("new", 900, ["T1", "T2"], ["K2", "X1"]);
+  // a snapshot with no coin row: nothing says who created it, so the funding lookup has no candidate of it
+  await holders("ghost", 950, ["G1"], ["K3"]);
+
+  // ---- funding: early buyers, the creator, the sender of the creation, live kol labels that bought or hold ----
+  // newest snapshot first, ties by address; E0 is in both coins and is one candidate. L10 (slot 10) is not early,
+  // K4 only sold, KR's label is retired, X1 has no live kol label, N1's coin has no snapshot.
+  assert.deepEqual(await funders(), ["C1", "E0", "E9", "K1", "K2", "S1", "C2", "O1"]);
+  assert.deepEqual(await funders({ limit: 2 }), ["C1", "E0"]);
+  assert.deepEqual(await funders({ coins: 1 }), ["C1", "E0", "E9", "K1", "K2", "S1"], "only the coin with the newest snapshot that has a row");
+  assert.deepEqual(await funders({ skip: ["C1", "K2"] }), ["E0", "E9", "K1", "S1", "C2", "O1"]);
+  assert.deepEqual(await funders({ earlySlots: 3 }), ["C1", "E0", "K1", "K2", "S1", "C2", "O1"], "the early wallets are the ones the query is asked for");
+  assert.deepEqual([await funders({ limit: 0 }), await funders({ coins: 0 })], [[], []]);
+  // a record: never due again. No record: due again once its check is older than `before`
+  const record = { found: true, funder: "F1", funderName: null, funderType: null, funderWordsHeld: false, fundedSlot: 5, fundedSignature: "sig-c1" };
+  const none = { found: false, funder: null, funderName: null, funderType: null, funderWordsHeld: false, fundedSlot: null, fundedSignature: null };
+  await repo.saveFunder({ address: "C1", checkedAt: at(0), ...record });
+  await repo.saveFunder({ address: "E0", checkedAt: at(0), ...none });
+  await repo.saveFunder({ address: "E9", checkedAt: at(0), ...record, funder: "F1", funderName: "An exchange", funderType: "exchange", fundedSignature: "sig-e9" });
+  assert.deepEqual(await funders(), ["K1", "K2", "S1", "C2", "O1"], "checked at the edge of the period: not yet due");
+  assert.deepEqual(await funders({ before: at(0, 1) }), ["E0", "K1", "K2", "S1", "C2", "O1"], "after it, the wallet with no record is asked about again; the ones with a record never");
+  assert.deepEqual(await funders({ before: at(9999) }), ["E0", "K1", "K2", "S1", "C2", "O1"]);
+  // the answer for E0 after the period: a record now; and "no record" never replaces a record
+  await repo.saveFunder({ address: "E0", checkedAt: at(31), ...record, funder: "F2", fundedSlot: 7, fundedSignature: "sig-e0" });
+  await repo.saveFunder({ address: "E0", checkedAt: at(40), ...none });
+  await repo.saveFunder({ address: "O1", checkedAt: at(31), ...none });
+  await repo.saveFunder({ address: "O1", checkedAt: at(32), ...none });
+  // A funder the provider names in words that may not be printed: the record is stored without them and says so,
+  // and its wallet is never due again, like any wallet with a record.
+  await repo.saveFunder({ address: "K1", checkedAt: at(32), ...record, funder: "F3", funderType: "exchange", funderWordsHeld: true, fundedSignature: "sig-k1" });
+  assert.deepEqual(await funders({ before: at(9999) }), ["K2", "S1", "C2", "O1"], "K1 has a record now");
+  assert.deepEqual((await repo.lookupRows()).funders, [
+    { address: "C1", at: "1800000000", found: true, funder: "F1", funder_name: null, funder_type: null, funded_slot: "5", funded_signature: "sig-c1", funder_words_held: false },
+    { address: "E0", at: String(1_800_000_000 + 31 * 86_400), found: true, funder: "F2", funder_name: null, funder_type: null, funded_slot: "7", funded_signature: "sig-e0", funder_words_held: false },
+    { address: "E9", at: "1800000000", found: true, funder: "F1", funder_name: "An exchange", funder_type: "exchange", funded_slot: "5", funded_signature: "sig-e9", funder_words_held: false },
+    { address: "K1", at: String(1_800_000_000 + 32 * 86_400), found: true, funder: "F3", funder_name: null, funder_type: "exchange", funded_slot: "5", funded_signature: "sig-k1", funder_words_held: true },
+    { address: "O1", at: String(1_800_000_000 + 32 * 86_400), found: false, funder: null, funder_name: null, funder_type: null, funded_slot: null, funded_signature: null, funder_words_held: false },
+  ]);
+
+  // ---- wallet value: the largest holders and the labelled holders of the newest snapshots ----
+  assert.deepEqual(await values(), ["G1", "K3", "K2", "T1", "T2", "X1", "T3"]);
+  assert.deepEqual(await values({ limit: 3 }), ["G1", "K3", "K2"]);
+  assert.deepEqual(await values({ coins: 2 }), ["G1", "K3", "K2", "T1", "T2", "X1"]);
+  assert.deepEqual(await values({ skip: ["G1", "T2"] }), ["K3", "K2", "T1", "X1", "T3"]);
+  assert.deepEqual([await values({ limit: 0 }), await values({ coins: 0 })], [[], []]);
+  await repo.saveWalletValue({ address: "T1", checkedAt: at(0), totalUsd: "10000.01", complete: true });
+  await repo.saveWalletValue({ address: "G1", checkedAt: at(0), totalUsd: "0.00", complete: true });
+  assert.deepEqual(await values(), ["K3", "K2", "T2", "X1", "T3"], "checked at the edge of the period: not yet due");
+  assert.deepEqual(await values({ before: at(0, 1) }), ["G1", "K3", "K2", "T1", "T2", "X1", "T3"], "after the period every wallet is due again");
+  // a recheck overwrites the one row: the newest figure, and whether it is whole
+  await repo.saveWalletValue({ address: "T1", checkedAt: at(2), totalUsd: "123456789012345678.90", complete: false });
+  assert.deepEqual((await repo.lookupRows()).values, [
+    { address: "G1", at: "1800000000", found: true, total_usd: "0.00", complete: true },
+    { address: "T1", at: String(1_800_000_000 + 2 * 86_400), found: true, total_usd: "123456789012345678.90", complete: false },
+  ]);
+}
+
+test("which wallets the funding and the wallet value lookups may be asked about, and what an answer stores", async () => {
+  await lookupQueueScenario(new MemScanRepo());
+});
+
+test("SQL: the funding and the wallet value queues and rows are the same in PostgreSQL, the checks refuse a half-written row, and no column could hold a key", { skip }, async () => {
+  await withDb(async (db) => {
+    const repo = new PgTestRepo(db);
+    await lookupQueueScenario(repo);
+    const at = new Date(1_800_000_000_000);
+    // a record without its funder, and "no record" with one, are refused by the table itself
+    await assert.rejects(repo.saveFunder({ address: "BAD", checkedAt: at, found: true, funder: null, funderName: null, funderType: null, funderWordsHeld: false, fundedSlot: 1, fundedSignature: "s" }), /scan_funders_found_check/);
+    await assert.rejects(repo.saveFunder({ address: "BAD", checkedAt: at, found: false, funder: "F", funderName: null, funderType: null, funderWordsHeld: false, fundedSlot: null, fundedSignature: null }), /scan_funders_found_check/);
+    await assert.rejects(repo.saveFunder({ address: "BAD", checkedAt: at, found: false, funder: null, funderName: "A name", funderType: null, funderWordsHeld: false, fundedSlot: null, fundedSignature: null }), /scan_funders_found_check/);
+    await assert.rejects(repo.saveFunder({ address: "BAD", checkedAt: at, found: false, funder: null, funderName: null, funderType: null, funderWordsHeld: true, fundedSlot: null, fundedSignature: null }), /scan_funders_found_check/);
+    await assert.rejects(repo.saveWalletValue({ address: "BAD", checkedAt: at, totalUsd: "-1.00", complete: true }), /scan_wallet_values_total_usd_check/);
+    await assert.rejects(repo.saveWalletValue({ address: "BAD", checkedAt: at, totalUsd: "1234567890123456789.00", complete: true }), /numeric field overflow/);
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM (SELECT address FROM scan_funders WHERE address = 'BAD' UNION ALL SELECT address FROM scan_wallet_values WHERE address = 'BAD') x")).rows[0].n, 0);
+    // the two tables the lookups write have these columns and no other
+    const cols = (await db.query("SELECT table_name || '.' || column_name AS c FROM information_schema.columns WHERE table_name IN ('scan_funders', 'scan_wallet_values') ORDER BY 1")).rows.map((r) => r.c);
+    assert.deepEqual(cols, [
+      "scan_funders.address", "scan_funders.checked_at", "scan_funders.found", "scan_funders.funded_signature", "scan_funders.funded_slot", "scan_funders.funder", "scan_funders.funder_name", "scan_funders.funder_type", "scan_funders.funder_words_held",
+      "scan_wallet_values.address", "scan_wallet_values.checked_at", "scan_wallet_values.complete", "scan_wallet_values.found", "scan_wallet_values.total_usd",
+    ]);
+    // the early wallets are found through the index made for them
+    const plan = (await db.query("EXPLAIN SELECT w.wallet FROM scan_wallets w WHERE w.mint = 'new' AND w.first_buy_offset < 10")).rows.map((r) => r["QUERY PLAN"]).join("\n");
+    assert.match(plan, /scan_wallets_first_buy_idx|scan_wallets_pkey/);
   });
 });

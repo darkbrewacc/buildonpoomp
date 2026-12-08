@@ -14,6 +14,9 @@ const skip = url ? false : "TEST_DATABASE_URL not set";
 const all = loadMigrations(path.resolve(here, ".."));
 const LABELS = "0007_scanner_labels";
 const file = all.find((m) => m.version === LABELS)!;
+/** The file after it (test/scanner-signals.test.ts). The tests of 0007 on its own stop here. */
+const SIGNALS = "0008_scanner_signals";
+const upTo7 = all.filter((m) => m.version !== SIGNALS);
 
 /** A fresh database for one test, dropped afterwards. */
 async function withDb(fn: (c: pg.Client) => Promise<void>): Promise<void> {
@@ -41,8 +44,8 @@ const snapshot = async (c: pg.Client) => [
   (await c.query("SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1")).rows,
 ];
 
-test("0007 is the last migration file", () => {
-  assert.equal(all.at(-1)!.version, LABELS);
+test("0007 is followed by 0008 and nothing else", () => {
+  assert.deepEqual(all.slice(-2).map((m) => m.version), [LABELS, SIGNALS]);
 });
 
 test("0007 text: additive, inserts no row, references no other table, and names nothing that was ruled out", () => {
@@ -68,7 +71,7 @@ test("0007 text: additive, inserts no row, references no other table, and names 
 test("0007 applies after 0006, twice in a row, can be piped in again by hand, and touches no row that was there", { skip }, async () => {
   await withDb(async (c) => {
     // a database that stopped at 0006, with rows in the three tables 0007 changes
-    await migrate(c, all.filter((m) => m.version !== LABELS));
+    await migrate(c, upTo7.filter((m) => m.version !== LABELS));
     await c.query("INSERT INTO scan_holders (mint, slot, taken_at, supply, holders, top) VALUES ('old', 5, now(), 10, 1, '[{\"wallet\":\"w\",\"amount\":\"10\"}]')");
     await c.query("INSERT INTO scan_cursors (source, slot, start_slot) VALUES ('blocks', 9, 3)");
     await c.query(LABEL, ["A1", "kol", "Test label one", "https://example.test/one", "self", "tester"]);
@@ -77,7 +80,7 @@ test("0007 applies after 0006, twice in a row, can be piped in again by hand, an
     const others = async () => (await c.query("SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name NOT IN ('scan_holders', 'scan_cursors', 'scan_identity_checks', 'schema_migrations') ORDER BY 1, 2")).rows;
     const had = await others();
 
-    const r = await migrate(c, all);
+    const r = await migrate(c, upTo7);
     assert.deepEqual(r.applied, [LABELS]);
     assert.deepEqual(await others(), had, "no other table gained or lost a column");
     // the rows that were there read as "nothing was looked for" and "nothing says which network"
@@ -86,7 +89,7 @@ test("0007 applies after 0006, twice in a row, can be piped in again by hand, an
     assert.deepEqual((await c.query("SELECT address, source_kind FROM wallet_labels ORDER BY 1")).rows, [{ address: "A1", source_kind: "self" }, { address: "A2", source_kind: "list" }]);
     assert.equal((await c.query("SELECT count(*)::int AS n FROM scan_identity_checks")).rows[0]!.n, 0, "the new table ships empty");
 
-    assert.deepEqual((await migrate(c, all)).applied, []);
+    assert.deepEqual((await migrate(c, upTo7)).applied, []);
     const before = await snapshot(c);
     await c.query(file.sql);
     await c.query(file.sql);

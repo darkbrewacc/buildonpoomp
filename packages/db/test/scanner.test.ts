@@ -15,6 +15,8 @@ const all = loadMigrations(path.resolve(here, ".."));
 const SCAN = "0006_scanner";
 /** The file after it (test/scanner-labels.test.ts): it adds columns to three of these tables, so it cannot be applied without 0006. */
 const AFTER = "0007_scanner_labels";
+/** And the one after that (test/scanner-signals.test.ts): it adds columns to four of these tables and two tables of its own. */
+const SIGNALS = "0008_scanner_signals";
 const TABLES = ["scan_coins", "scan_trades", "scan_wallets", "scan_holders", "scan_cursors", "wallet_labels"];
 const U64 = "18446744073709551615";
 
@@ -61,8 +63,8 @@ const col = (type: string, nullable = false, def: string | null = null): Col => 
 const indexDef = async (c: pg.Client, name: string) => String((await c.query("SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname = $1", [name])).rows[0]?.indexdef);
 const plan = async (c: pg.Client, sql: string, params: unknown[] = []) => (await c.query(`EXPLAIN ${sql}`, params)).rows.map((r) => r["QUERY PLAN"]).join(" ");
 
-test("0006 is followed by 0007 and nothing else", () => {
-  assert.deepEqual(all.slice(-2).map((m) => m.version), [SCAN, AFTER]);
+test("0006 is followed by 0007 and 0008 and nothing else", () => {
+  assert.deepEqual(all.slice(-3).map((m) => m.version), [SCAN, AFTER, SIGNALS]);
 });
 
 test("0006 text: additive, inserts no row, references no other table, and names nothing that was ruled out", () => {
@@ -111,14 +113,14 @@ test("0006 needs nothing but itself, and applies on top of a database that stopp
     assert.deepEqual(tables, [...TABLES].sort());
   });
   await withDb(async (c) => {
-    await migrate(c, all.filter((m) => m.version !== SCAN && m.version !== AFTER));
+    await migrate(c, all.filter((m) => m.version !== SCAN && m.version !== AFTER && m.version !== SIGNALS));
     await c.query(`INSERT INTO coins (mint, vault, inbox, launcher, creator_wallet, platform_fee_bps, buyback_bps, holders_bps, creator_bps, buyback_max_spend_lamports, buyback_min_interval_secs, buyback_max_slippage_bps, created_at)
       VALUES ('old', 'oldv', 'oldi', 'L', 'C', 100, 5000, 3000, 2000, 1000, 60, 300, now())`);
     await c.query("INSERT INTO trades (mint, signature, event_index, slot, block_time, venue, side, trader, token_amount, quote_amount, price, market_cap_after) VALUES ('old', 'oldsig', 0, 5, now(), 'curve', 'buy', 'W', 1000, 1, 1, 1)");
-    const shape = async () => (await c.query("SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name NOT IN ('scan_coins', 'scan_trades', 'scan_wallets', 'scan_holders', 'scan_cursors', 'wallet_labels', 'scan_identity_checks', 'schema_migrations') ORDER BY 1, 2")).rows;
+    const shape = async () => (await c.query("SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name NOT IN ('scan_coins', 'scan_trades', 'scan_wallets', 'scan_holders', 'scan_cursors', 'wallet_labels', 'scan_identity_checks', 'scan_funders', 'scan_wallet_values', 'schema_migrations') ORDER BY 1, 2")).rows;
     const had = await shape();
     const r = await migrate(c, all);
-    assert.deepEqual(r.applied, [SCAN, AFTER]);
+    assert.deepEqual(r.applied, [SCAN, AFTER, SIGNALS]);
     assert.deepEqual(await shape(), had, "no table that existed gained or lost a column");
     assert.deepEqual((await c.query("SELECT (SELECT count(*) FROM coins)::int AS coins, (SELECT count(*) FROM trades)::int AS trades")).rows[0], { coins: 1, trades: 1 });
   });
@@ -142,6 +144,7 @@ test("column shapes: every column, its type, whether it may be NULL, its default
       complete_slot: col("bigint", true), pool: col("text", true), last_trade_slot: col("bigint", true),
       virtual_token_reserves: col("numeric(20,0)", true), virtual_quote_reserves: col("numeric(20,0)", true), real_token_reserves: col("numeric(20,0)", true), real_quote_reserves: col("numeric(20,0)", true),
       reserves_slot: col("bigint", true), inserted_at: col("timestamp with time zone", false, "now()"), updated_at: col("timestamp with time zone", false, "now()"),
+      creator_sender: col("text", true), created_tx_index: col("integer", true), // 0008
     });
     const scanTrades = await columns(c, "scan_trades");
     assert.deepEqual(scanTrades, {
@@ -149,18 +152,25 @@ test("column shapes: every column, its type, whether it may be NULL, its default
       token_amount: col("numeric(20,0)"), quote_amount: col("numeric(20,0)"), price: col("numeric(40,12)"), market_cap_after: col("numeric(30,0)"),
       fee_protocol: col("numeric(20,0)", false, "0"), fee_creator: col("numeric(20,0)", false, "0"), fee_lp: col("numeric(20,0)", false, "0"), fee_block0: col("numeric(20,0)", false, "0"), fee_buyback: col("numeric(20,0)", false, "0"),
       inserted_at: col("timestamp with time zone", false, "now()"),
+      tx_index: col("integer", true), fee_payer: col("text", true), // 0008
     });
-    // "as trades, without the vault columns": the same columns with the same shapes, minus is_vault
+    // "as trades, without the vault columns": the same columns with the same shapes, minus is_vault, plus the two
+    // columns 0008 gave the scanner's rows only (where the transaction sat in its block, and who paid its fee)
     const trades = await columns(c, "trades");
     delete trades.is_vault;
-    assert.deepEqual(Object.fromEntries(Object.entries(scanTrades).sort()), Object.fromEntries(Object.entries(trades).sort()));
+    const { tx_index: _txIndex, fee_payer: _feePayer, ...asTrades } = scanTrades;
+    assert.deepEqual(Object.fromEntries(Object.entries(asTrades).sort()), Object.fromEntries(Object.entries(trades).sort()));
     assert.deepEqual(await columns(c, "scan_wallets"), {
       mint: col("text"), wallet: col("text"), bought: col("numeric(30,0)", false, "0"), sold: col("numeric(30,0)", false, "0"), buys: col("integer", false, "0"), sells: col("integer", false, "0"),
       first_buy_slot: col("bigint", true), first_buy_offset: col("bigint", true), first_buy_signature: col("text", true),
+      // 0008
+      first_buy_tx_index: col("integer", true), first_buy_fee_payer: col("text", true), first_buy_amount: col("numeric(30,0)", true), first_buy_tip: col("numeric(20,0)", true),
+      first_sell_slot: col("bigint", true), last_sell_slot: col("bigint", true),
     });
     assert.deepEqual(await columns(c, "scan_holders"), {
       mint: col("text"), slot: col("bigint"), taken_at: col("timestamp with time zone"), supply: col("numeric(20,0)"), holders: col("integer"), top: col("jsonb"),
       labelled: col("jsonb", false, "'[]'::jsonb"), // 0007
+      early: col("jsonb", true), early_capped: col("boolean", false, "false"), // 0008
     });
     assert.deepEqual(await columns(c, "scan_cursors"), { source: col("text"), slot: col("bigint"), start_slot: col("bigint"), updated_at: col("timestamp with time zone", false, "now()"), cluster: col("text", true) /* 0007 */ });
     assert.deepEqual(await columns(c, "wallet_labels"), {
@@ -189,7 +199,7 @@ test("column shapes: every column, its type, whether it may be NULL, its default
     assert.match(await indexDef(c, "scan_wallets_first_buy_idx"), /\(mint, first_buy_offset\) WHERE \(first_buy_offset IS NOT NULL\)$/);
     const names = (await c.query("SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = ANY($1) ORDER BY 1", [TABLES])).rows.map((r) => r.indexname);
     assert.deepEqual(names, [
-      "scan_coins_created_idx", "scan_coins_last_trade_idx", "scan_coins_pkey", "scan_coins_pool_idx", "scan_cursors_pkey", "scan_holders_pkey",
+      "scan_coins_created_idx", "scan_coins_creator_idx" /* 0008 */, "scan_coins_last_trade_idx", "scan_coins_pkey", "scan_coins_pool_idx", "scan_cursors_pkey", "scan_holders_pkey",
       "scan_trades_mint_slot_idx", "scan_trades_pkey", "scan_trades_time_idx", "scan_wallets_bought_idx", "scan_wallets_first_buy_idx", "scan_wallets_pkey", "wallet_labels_pkey",
     ]);
   });
@@ -316,8 +326,12 @@ test("scan_wallets: one row per coin and wallet, the first buy is all there or a
     await c.query("SET enable_seqscan = off");
     await c.query("SET enable_bitmapscan = off");
     assert.match(await plan(c, top, ["m"]), /scan_wallets_bought_idx/);
-    assert.match(await plan(c, slot0, ["m"]), /scan_wallets_first_buy_idx/);
-    assert.match(await plan(c, after, ["m"]), /scan_wallets_first_buy_idx/);
+    // Planned without the ORDER BY: on a table of a few rows the primary key, which is already in wallet order, costs
+    // the planner the same as this index plus a sort, and which one it picks moved when 0008 made the rows wider.
+    // What is checked is that the index answers the two conditions.
+    const unordered = (sql: string) => sql.replace(" ORDER BY wallet", "");
+    assert.match(await plan(c, unordered(slot0), ["m"]), /scan_wallets_first_buy_idx/);
+    assert.match(await plan(c, unordered(after), ["m"]), /scan_wallets_first_buy_idx/);
   });
 });
 

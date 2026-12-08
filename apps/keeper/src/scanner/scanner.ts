@@ -3,7 +3,7 @@
 // whether or not it was launched here, and writes the `scan_*` tables the
 // site reads.
 //
-// Four tasks, each on its own interval, never two at once:
+// Six tasks, each on its own interval, never two at once:
 //   scan         asks the source for the slots after the cursor and stores
 //                each one in its own database transaction (ingest.ts)
 //   scanHolders  holders snapshots for a few coins that traded (holders.ts)
@@ -11,6 +11,14 @@
 //                wallets the scanner already holds (identity.ts). Off unless
 //                SCANNER_IDENTITY_ENABLED=true, a key is set and the scanner
 //                reads mainnet-beta; it then does nothing at all
+//   scanFunders  asks the same provider's documented funding lookup who sent a
+//                few early buyers, creators and labelled wallets their first
+//                SOL (funders.ts). Off unless SCANNER_FUNDERS_ENABLED=true, a
+//                key is set and the scanner reads mainnet-beta
+//   scanValues   asks the same provider's documented balances lookup what it
+//                values a few holders' holdings at (values.ts). Off unless
+//                SCANNER_VALUES_ENABLED=true, a key is set and the scanner
+//                reads mainnet-beta
 //   scanPrune    deletes `scan_trades` rows older than SCANNER_TRADE_DAYS, a
 //                bounded batch per pass; `scan_wallets` is never touched
 //
@@ -29,7 +37,7 @@
 //
 // It is OFF unless SCANNER_ENABLED=true. It holds no signing key and is
 // handed none: its dependencies are a read-only connection, a source and its
-// own SQL (and, for the identity lookups alone, a provider's API key that
+// own SQL (and, for the three provider lookups alone, a provider's API key that
 // only identity.ts ever reads). It signs nothing and sends nothing. It runs in a loop of its own, so a failure
 // here, or a long pass, never holds up or stops a keeper task.
 import type { Connection } from "@solana/web3.js";
@@ -39,13 +47,15 @@ import type { TaskReport } from "../health.js";
 import { errorMessage, type Logger } from "../log.js";
 import type { ScanCluster, ScanCoinRef, ScanRepo } from "../repo-scan.js";
 import { clusterRefusal } from "./guards.js";
+import { scanFunders, type ScanFundersResult } from "./funders.js";
 import { scanHolders, type ScanHoldersResult } from "./holders.js";
-import { newIdentityState, scanIdentity, type IdentityFetch, type IdentityKey, type IdentityPauseReason, type ScanIdentityResult } from "./identity.js";
+import { newIdentityState, scanIdentity, type IdentityFetch, type IdentityKey, type IdentityPauseReason, type IdentityState, type ScanIdentityResult } from "./identity.js";
 import { addSkips, applySlot, noSkips, parseSlot, planSlot, slotRefs, type SlotSkips, type SlotUndecoded } from "./ingest.js";
 import type { ScanPumpResult, ScanSlot, ScanSource, ScanStop } from "./source.js";
+import { scanValues, type ScanValuesResult } from "./values.js";
 
 /** In the order one pass runs them. */
-export const SCANNER_TASKS = ["scan", "scanHolders", "scanIdentity", "scanPrune"] as const;
+export const SCANNER_TASKS = ["scan", "scanHolders", "scanIdentity", "scanFunders", "scanValues", "scanPrune"] as const;
 export type ScannerTask = (typeof SCANNER_TASKS)[number];
 
 /** Coins and pools the scanner remembers between slots. Past this many it forgets them all and asks the database again. */
@@ -75,8 +85,9 @@ export interface ScannerDeps {
   /** The cluster the node really is, from the genesis hash the guard checked (`scanClusterOf`). Written on the cursor row. */
   cluster: ScanCluster;
   /**
-   * What the identity lookups need: the request function and the provider's key. Left out or null: no lookup is
-   * ever made, whatever the settings say. Only `scanner/identity.ts` reads the key.
+   * What the provider lookups (identity, funding, wallet value) need: the request function and the provider's key.
+   * Left out or null: no lookup of any kind is ever made, whatever the settings say. Only `scanner/identity.ts`
+   * reads the key.
    */
   identity?: { fetch: IdentityFetch; key: IdentityKey } | null;
   /** Unix seconds; a test passes its own clock. */
@@ -101,6 +112,9 @@ export interface ScannerReport {
   commitment: string;
   /** The identity lookups: whether they run at all, and the fixed word for why they rest (null when they do not). */
   identity: { on: boolean; paused: IdentityPauseReason | null };
+  /** The funding lookups and the wallet value lookups, said the same way. */
+  funders: { on: boolean; paused: IdentityPauseReason | null };
+  values: { on: boolean; paused: IdentityPauseReason | null };
   /** The last slot fully read; null before the first pass. */
   cursorSlot: number | null;
   /** The source's newest slot at the last pass. */
@@ -113,9 +127,12 @@ export interface ScannerReport {
   stalledPasses: number;
   /** The slot the scanner is held at by an event it does not decode (it needs an SDK update); null when there is none. */
   undecodedSlot: number | null;
-  totals: { slots: number; transactions: number; events: number; coins: number; trades: number; holdersSnapshots: number; identityRequests: number; identityLabels: number; prunedTrades: number } & SlotSkips;
+  totals: { slots: number; transactions: number; events: number; coins: number; trades: number; holdersSnapshots: number; identityRequests: number; identityLabels: number; fundersRequests: number; fundersStored: number; valuesRequests: number; valuesStored: number; prunedTrades: number } & SlotSkips;
   tasks: Record<ScannerTask, TaskReport>;
 }
+
+/** The fixed word for why a lookup task rests at `at`; null when it does not. */
+const pausedWord = (state: IdentityState, at: number): IdentityPauseReason | null => (state.pause && state.pause.until > at ? state.pause.reason : null);
 
 export class Scanner {
   readonly status: Record<ScannerTask, TaskReport>;
@@ -125,6 +142,8 @@ export class Scanner {
   private pools = new Map<string, string>();
   private holdersPaused = new Map<string, number>();
   private readonly identityState = newIdentityState();
+  private readonly fundersState = newIdentityState();
+  private readonly valuesState = newIdentityState();
   /** True once `scan_cursors` was found to be of this scanner's cluster and nothing else. */
   private clusterClaimed = false;
   private clusterRefusals = 0;
@@ -133,7 +152,7 @@ export class Scanner {
   private lastStop: ScanStop = null;
   private stall: { slot: number; passes: number } | null = null;
   private undecodedSlot: number | null = null;
-  private readonly totals = { slots: 0, transactions: 0, events: 0, coins: 0, trades: 0, holdersSnapshots: 0, identityRequests: 0, identityLabels: 0, prunedTrades: 0, ...noSkips() };
+  private readonly totals = { slots: 0, transactions: 0, events: 0, coins: 0, trades: 0, holdersSnapshots: 0, identityRequests: 0, identityLabels: 0, fundersRequests: 0, fundersStored: 0, valuesRequests: 0, valuesStored: 0, prunedTrades: 0, ...noSkips() };
   private stopping = false;
   private wake: (() => void) | null = null;
   private loop: Promise<void> | null = null;
@@ -171,6 +190,14 @@ export class Scanner {
   /** True when the identity lookups run at all: switched on, handed a key, and on mainnet-beta (the provider's entries are of mainnet wallets). */
   get identityOn(): boolean {
     return this.deps.cfg.identity.enabled && !!this.deps.identity && this.deps.cluster === "mainnet-beta";
+  }
+  /** The same three conditions for the funding lookups, with their own switch. */
+  get fundersOn(): boolean {
+    return this.deps.cfg.funders.enabled && !!this.deps.identity && this.deps.cluster === "mainnet-beta";
+  }
+  /** The same three conditions for the wallet value lookups, with their own switch. */
+  get valuesOn(): boolean {
+    return this.deps.cfg.values.enabled && !!this.deps.identity && this.deps.cluster === "mainnet-beta";
   }
 
   // ---- scan --------------------------------------------------------------------------------------
@@ -347,6 +374,42 @@ export class Scanner {
     return r;
   }
 
+  /**
+   * Funding lookups for a few wallets the scanner already holds. Null, and no request, unless they are on
+   * (`fundersOn`). Capped per pass; a request that fails stores nothing and rests the task.
+   */
+  async scanFunders(): Promise<ScanFundersResult | null> {
+    const { cfg, repo, log, identity } = this.deps;
+    if (!this.fundersOn || !identity) return null;
+    await this.ensureCluster();
+    const r = await scanFunders({
+      repo, log, fetch: identity.fetch, key: identity.key, maxRequests: cfg.funders.maxRequestsPerTick, maxCoins: cfg.funders.maxCoinsPerTick, recheckDays: cfg.funders.recheckDays,
+      deadline: this.deadline, stopping: () => this.stopping, now: this.now, state: this.fundersState,
+    });
+    this.totals.fundersRequests += r.requests;
+    this.totals.fundersStored += r.found + r.notFound;
+    if (r.outOfBudget) log.warn("funding lookups used up the time budget; the rest waits for the next pass", { due: r.due, requests: r.requests, budgetSecs: cfg.budgetSecs });
+    return r;
+  }
+
+  /**
+   * Wallet value lookups for a few holders the scanner already has on file. Null, and no request, unless they are
+   * on (`valuesOn`). Capped per pass; a request that fails stores nothing and rests the task.
+   */
+  async scanValues(): Promise<ScanValuesResult | null> {
+    const { cfg, repo, log, identity } = this.deps;
+    if (!this.valuesOn || !identity) return null;
+    await this.ensureCluster();
+    const r = await scanValues({
+      repo, log, fetch: identity.fetch, key: identity.key, maxRequests: cfg.values.maxRequestsPerTick, maxCoins: cfg.values.maxCoinsPerTick, recheckHours: cfg.values.recheckHours,
+      deadline: this.deadline, stopping: () => this.stopping, now: this.now, state: this.valuesState,
+    });
+    this.totals.valuesRequests += r.requests;
+    this.totals.valuesStored += r.found + r.notFound;
+    if (r.outOfBudget) log.warn("wallet value lookups used up the time budget; the rest waits for the next pass", { due: r.due, requests: r.requests, budgetSecs: cfg.budgetSecs });
+    return r;
+  }
+
   /** Deletes one bounded batch of `scan_trades` rows past the retention period. Returns how many went. */
   async scanPrune(): Promise<number> {
     const { cfg, repo, log } = this.deps;
@@ -427,7 +490,9 @@ export class Scanner {
       source: this.deps.source.name,
       cluster: this.deps.cluster,
       commitment: this.deps.cfg.commitment,
-      identity: { on: this.identityOn, paused: this.identityState.pause && this.identityState.pause.until > this.now() ? this.identityState.pause.reason : null },
+      identity: { on: this.identityOn, paused: pausedWord(this.identityState, this.now()) },
+      funders: { on: this.fundersOn, paused: pausedWord(this.fundersState, this.now()) },
+      values: { on: this.valuesOn, paused: pausedWord(this.valuesState, this.now()) },
       cursorSlot: this.cursorSlot,
       tipSlot: this.tipSlot,
       behindSlots: this.cursorSlot !== null && this.tipSlot !== null ? Math.max(0, this.tipSlot - this.cursorSlot) : null,

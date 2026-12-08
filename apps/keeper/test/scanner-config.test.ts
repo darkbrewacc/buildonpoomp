@@ -29,7 +29,7 @@ test("the scanner is off by default, and its settings have defaults that are val
   assert.deepEqual(c.scanner, {
     enabled: false,
     commitment: "confirmed",
-    intervals: { scan: 2, scanHolders: 30, scanIdentity: 300, scanPrune: 60 },
+    intervals: { scan: 2, scanHolders: 30, scanIdentity: 300, scanFunders: 300, scanValues: 300, scanPrune: 60 },
     maxBlocksPerTick: 60,
     blockConcurrency: 4,
     budgetSecs: 120,
@@ -37,6 +37,8 @@ test("the scanner is off by default, and its settings have defaults that are val
     tradeDays: 7,
     pruneBatch: 20_000,
     identity: { enabled: false, recheckDays: 30, maxRequestsPerTick: 10, maxCoinsPerTick: 20 },
+    funders: { enabled: false, recheckDays: 30, maxRequestsPerTick: 10, maxCoinsPerTick: 20 },
+    values: { enabled: false, recheckHours: 24, maxRequestsPerTick: 10, maxCoinsPerTick: 20 },
   });
   assert.equal(c.scannerIdentityKey, null);
   // what is logged at start says only that it is off
@@ -65,7 +67,7 @@ test("the scanner is off by default, and its settings have defaults that are val
   assert.throws(() => loadConfig({ ...base, TASK_BUDGET_SECS: "0" }), /TASK_BUDGET_SECS/);
 
   const on = loadConfig({ ...base, SCANNER_ENABLED: "true", SCANNER_COMMITMENT: "Finalized", SCANNER_INTERVAL_SECS: "5", SCANNER_HOLDERS_INTERVAL_SECS: "90", SCANNER_PRUNE_INTERVAL_SECS: "600", SCANNER_MAX_BLOCKS_PER_TICK: "200", SCANNER_BLOCK_CONCURRENCY: "8", TASK_BUDGET_SECS: "30", SCANNER_HOLDERS_MAX_COINS_PER_TICK: "2", SCANNER_TRADE_DAYS: "30", SCANNER_PRUNE_BATCH: "500" });
-  assert.deepEqual(on.scanner, { enabled: true, commitment: "finalized", intervals: { scan: 5, scanHolders: 90, scanIdentity: 300, scanPrune: 600 }, maxBlocksPerTick: 200, blockConcurrency: 8, budgetSecs: 30, holdersMaxCoinsPerTick: 2, tradeDays: 30, pruneBatch: 500, identity: { enabled: false, recheckDays: 30, maxRequestsPerTick: 10, maxCoinsPerTick: 20 } });
+  assert.deepEqual(on.scanner, { enabled: true, commitment: "finalized", intervals: { scan: 5, scanHolders: 90, scanIdentity: 300, scanFunders: 300, scanValues: 300, scanPrune: 600 }, maxBlocksPerTick: 200, blockConcurrency: 8, budgetSecs: 30, holdersMaxCoinsPerTick: 2, tradeDays: 30, pruneBatch: 500, identity: { enabled: false, recheckDays: 30, maxRequestsPerTick: 10, maxCoinsPerTick: 20 }, funders: { enabled: false, recheckDays: 30, maxRequestsPerTick: 10, maxCoinsPerTick: 20 }, values: { enabled: false, recheckHours: 24, maxRequestsPerTick: 10, maxCoinsPerTick: 20 } });
   assert.equal(on.taskBudgetSecs, 30, "the scanner's budget is the keeper's own TASK_BUDGET_SECS");
   assert.deepEqual(describeConfig(on).scanner, on.scanner);
 
@@ -169,10 +171,10 @@ test("a failure inside the scanner stays inside it: the task is marked failing, 
   const source: ScanSource = { name: "blocks", tip: async () => 1, deliveredThrough: () => null, pump: async () => assert.fail("the cursor read failed first") };
   const lines: string[] = [];
   const scanner = new Scanner({ cfg: loadScannerConfig({ SCANNER_ENABLED: "true" }), source, repo: broken, log: createLogger("error", {}, (l) => lines.push(l)), connection: {} as Connection, cluster: "localnet" });
-  // the identity lookups are off (no switch, no key): that task does nothing, so it cannot fail
-  for (const task of SCANNER_TASKS) assert.equal(await scanner.runTask(task), task === "scanIdentity", `${task} fails without throwing`);
+  // the three provider lookups are off (no switch, no key): those tasks do nothing, so they cannot fail
+  for (const task of SCANNER_TASKS) assert.equal(await scanner.runTask(task), task === "scanIdentity" || task === "scanFunders" || task === "scanValues", `${task} fails without throwing`);
   assert.equal(lines.filter((l) => /scanner task failed/.test(l)).length, 3);
-  assert.deepEqual(SCANNER_TASKS, ["scan", "scanHolders", "scanIdentity", "scanPrune"]);
+  assert.deepEqual(SCANNER_TASKS, ["scan", "scanHolders", "scanIdentity", "scanFunders", "scanValues", "scanPrune"]);
   assert.equal(scanner.status.scan.lastError, secretish, "the text is kept for the operator's log");
 
   // on the keeper's /healthz: a note, never a reason for a 503, and never the error's text
@@ -185,7 +187,7 @@ test("a failure inside the scanner stays inside it: the task is marked failing, 
   for (const leak of ["api-key", "abc123", "10.0.0.7", "password", "rpc.example", "scan_trades"]) assert.equal(text.includes(leak), false, `the body must not carry "${leak}"`);
   const body = snap.body.scanner as { source: string; commitment: string; cursorSlot: number | null; behindSlots: number | null; stalledPasses: number; tasks: Record<string, { failing: boolean; errorCode: string | null; runs: number }> };
   assert.deepEqual([body.source, body.commitment, body.cursorSlot, body.behindSlots, body.stalledPasses], ["blocks", "confirmed", null, null, 0]);
-  assert.deepEqual(Object.keys(body.tasks), ["scan", "scanHolders", "scanIdentity", "scanPrune"]);
+  assert.deepEqual(Object.keys(body.tasks), ["scan", "scanHolders", "scanIdentity", "scanFunders", "scanValues", "scanPrune"]);
   assert.deepEqual([body.tasks.scan!.failing, body.tasks.scan!.errorCode, body.tasks.scan!.runs], [true, "rpc", 1]);
   assert.deepEqual([body.tasks.scanPrune!.failing, body.tasks.scanPrune!.errorCode], [true, "database"]);
   assert.equal("lastError" in body.tasks.scan!, false);

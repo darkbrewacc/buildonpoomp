@@ -3,18 +3,23 @@
 // print (every template called on sample values). test/copy-rules.test.ts walks every file here and holds each line
 // to the house rules, and test/scan.test.ts holds this deck to the scanner's own line (docs/SCANNER.md section 2):
 // facts with their measuring rule and the slot and UTC time they were read at, and no judgement of any coin or wallet.
+// Nothing here is a judgement of a wallet either: two wallets that share a fact share that fact, and no line says who
+// is behind a wallet, what anyone meant, or that two wallets have one owner.
 // "Bundled buys", "Snipers", "KOLs" and "whales" are the owner's words. Each is a heading that is only ever printed with its
 // rule and with WALLETS_LINE (see SECTIONS). Every figure these templates print is one the scanner stored. With none,
 // the page prints SCAN.notMeasured and nothing else: never a made-up figure.
 // A coin's name and ticker are a stranger's words. No sentence here is built around one: they are printed only as the
 // value of a row or a column whose label says who wrote them (nameGiven, symbolGiven, colCoin).
 import { SCAN_HOME_LABEL } from "../scan-link";
-import { whalePercent } from "../scan-whale";
+import { whaleFigure } from "../scan-whale";
 
 const n = (v: number) => v.toLocaleString("en-US");
 const wallets = (v: number) => (v === 1 ? "1 wallet" : `${n(v)} wallets`);
-/** The whale rule's share, from the one constant (lib/scan-whale.ts). */
-const WHALE = whalePercent();
+/**
+ * The whale rule's line, from the one constant (lib/scan-whale.ts). It is the one place the deck names a currency:
+ * the rule is the owner's and is in US dollars. test/copy-rules.test.ts lets this exact phrase through and nothing else.
+ */
+export const WHALE_PHRASE = `valued by the provider at more than ${whaleFigure()} US dollars`;
 
 /** Said under every list of wallets. */
 export const WALLETS_LINE = "These are wallets, not people: one person can use many wallets.";
@@ -82,6 +87,18 @@ export const SCAN = {
   nameGiven: "Name its creator gave it",
   symbolGiven: "Ticker its creator gave it",
   creator: "Creator",
+  sender: "Wallet that sent the creation",
+  // by address, as creatorOthers is: these rows are the one place with one wallet's buys, sales and balance under a
+  // word that could be read as a person, so each names the address and WALLETS_LINE is printed under the list
+  creatorTrades: "Trades of the creator address since creation",
+  creatorHeld: "Coins the creator address held at the holders snapshot",
+  senderTrades: "Trades of the sending wallet since creation",
+  senderHeld: "Coins the sending wallet held at the holders snapshot",
+  tradesOf: (bought: string, sold: string) => `Bought ${bought} coins, sold ${sold}.`,
+  tradesNone: "No buy or sale on record.",
+  creatorOthers: "Other coins by this creator address",
+  othersNone: "None among the coins the scanner read.",
+  others: (v: number, completed: number) => `${n(v)} among the coins the scanner read. ${n(completed)} of them completed the curve.`,
   created: "Created",
   createdValue: (slot: string, at: string) => `Slot ${slot}, ${at} UTC`,
   state: "Curve or pool",
@@ -102,6 +119,18 @@ export const SCAN = {
   colHeld: "Coins held",
   colShare: "Share of supply",
   holdersNone: "No wallet held the coin in that snapshot.",
+  sharesTitle: "Which wallets held it in that snapshot",
+  sharesRule: "Rule: the share of the snapshot's supply held by wallets whose first buy was in the creation slot, by wallets whose first buy was in slots 1 to 9 after it, and by the 10 largest holders; and the largest holders with no buy on record here.",
+  heldByLaunch: "Held by wallets that first bought in the creation slot",
+  heldByEarly: "Held by wallets that first bought in slots 1 to 9 after it",
+  heldByTopTen: "Held by the 10 largest holders",
+  heldShare: (share: string, v: number, floor: boolean) => `${floor ? "At least " : ""}${share} of the supply, in ${wallets(v)}`,
+  heldShareNone: "None of them held the coin",
+  topShare: (share: string) => `${share} of the supply`,
+  noBuyLabel: "Largest holders with no buy on record here",
+  noBuy: (v: number, of: number) => `${n(v)} of the ${of === 1 ? "1 largest holder" : `${n(of)} largest holders`} ${v === 1 ? "has no buy on record here: its coins" : "have no buy on record here: their coins"} arrived another way.`,
+  noBuyNone: "Every one of the largest holders listed has a buy on record here.",
+  noBuyNote: "A transfer leaves no buy on record, and neither does a buy made before the scanner started. Anyone can send coins to a wallet.",
 
   buyersCount: (v: number) => `${wallets(v)} bought since creation.`,
   buyersNone: "No wallet has bought since creation.",
@@ -110,7 +139,16 @@ export const SCAN = {
   colSold: "Coins sold",
   colBoughtSince: "Coins bought since creation",
   colSoldSince: "Coins sold since creation",
-  sinceNote: "Coins bought and sold are each wallet's totals since creation. The size of a first buy is not measured.",
+  sinceNote: "Coins bought are each wallet's total since creation. Share sold is coins sold over coins bought since creation: it passes the whole when a wallet sold coins that were sent to it. A place in the block counts every transaction of the block, from 1.",
+  heldNote: (slot: string, at: string) => `Coins held are from the holders snapshot at slot ${slot}, ${at} UTC, which can be older than the trades.`,
+  colPlace: "Place in block",
+  colFirstBuyCoins: "Coins in first buy",
+  colSoldShare: "Share sold",
+  colToSale: "Slots from first buy to first sale",
+  colHeldSnap: "Coins held at snapshot",
+  noSale: "No sale read",
+  soldBefore: "Sold before its first buy",
+  none: "None",
   colBuys: "Buys",
   colSells: "Sells",
 
@@ -121,6 +159,37 @@ export const SCAN = {
   groupsNone: "No two of them made that first buy in one transaction.",
   group: (v: number) => `${n(v)} wallets made their first buy in one transaction`,
   groupTx: "the transaction",
+  groupSigned: "Each of these wallets signed this transaction.",
+  listedOnly: (v: number) => `The three counts below are made among the ${n(v)} wallets listed, not among all of them.`,
+  measuredFor: (v: number, of: number) => `Stored for ${n(v)} of the ${n(of)} wallets listed.`,
+  runsTitle: "Side by side in the creation block",
+  runsRule: "Rule: first-buy transactions at the places directly after the creation transaction in its block, with no gap, two or more of them.",
+  run: (v: number, from: string, to: string, created: string) => `${n(v)} first-buy transactions sat at places ${from} to ${to}, directly after the creation transaction at place ${created}.`,
+  runNone: (created: string) => `No two first-buy transactions sat directly after the creation transaction, which was at place ${created}.`,
+  runPlace: (place: string) => `Place ${place}`,
+  tipLabel: "Lamports it moved to an address Jito's documentation lists as a tip account",
+  runNote: "Places side by side do not show that transactions were sent together. A block is ordered by fees, so wallets with nothing in common can land next to each other, and transactions sent together can be split apart.",
+  payersTitle: "One address paying the network fee",
+  payersRule: "Rule: an address that paid the network fee of the first buys of two or more of these wallets, and is not one of the wallets it paid for.",
+  payer: (v: number) => `One address paid the network fee of the first buys of ${n(v)} wallets`,
+  payersNone: "No address paid the network fee of the first buys of two or more of these wallets.",
+  payersNote: "Who paid a fee is a fact about a transaction. Some services pay fees for the wallets that use them.",
+  fundersTitle: "The same first funder",
+  fundersRule: "Rule: two or more of these wallets whose first incoming SOL came from one address, by a data provider's lookup. Only the direct sender of that first transfer is known. A funder the provider names is listed apart.",
+  fundersAsked: (asked: number, of: number, none: number) => `The provider was asked about ${n(asked)} of the ${of === 1 ? "1 wallet" : `${n(of)} wallets`} listed. ${none === 0 ? (asked === 1 ? "It has a funding record for that wallet." : "It has a funding record for each wallet it was asked about.") : `It has no funding record for ${n(none)} of them, which does not mean ${none === 1 ? "it was" : "they were"} never funded.`}`,
+  fundersNote: "A first funder is the sender of one transfer, which can be a small one from anyone. It says nothing of which wallets belong together.",
+  funderGroup: (v: number) => `${n(v)} of these wallets have one first funder`,
+  funderOnFile: (v: number) => `The scanner has ${wallets(v)} on file with this funder, over every coin.`,
+  unnamedTitle: "A funder the provider does not name",
+  unnamedNone: "No two of the wallets asked about have one funder that the provider does not name.",
+  unnamedNote: "No name on file is not the same as a private wallet.",
+  namedTitle: "A wallet the provider names",
+  namedNone: "No two of the wallets asked about have one funder that the provider names.",
+  namedNote: "An exchange or an app funds many wallets that have nothing else in common.",
+  funderName: "The provider's name for it",
+  funderKind: "The provider's kind for it",
+  funderWordsHeld: "The provider names this address. Its words are not printed here.",
+  lookupPage: "The lookup's public page",
 
   snipersCount: (v: number) => `${wallets(v)} first bought in slots 1 to 9 after the creation slot.`,
   snipersNone: "No wallet first bought in slots 1 to 9 after the creation slot.",
@@ -133,22 +202,38 @@ export const SCAN = {
   heldLabelledNone: "No labelled wallet held the coin in that snapshot.",
   heldLabelledNoneFound: "No labelled wallet was found holding the coin in that snapshot.",
   labelsAfter: "Labels added after this snapshot was taken were looked for among its 100 largest holders only: a labelled wallet further down is not listed until the coin is measured again.",
-  heldWhales: (v: number) => `${wallets(v)} held at least ${WHALE} of the supply in that snapshot.`,
-  heldWhalesNone: `No wallet held at least ${WHALE} of the supply in that snapshot.`,
-  heldCaption: `Labelled wallets that held the coin and wallets that held at least ${WHALE} of the supply, in one snapshot, largest first`,
+  heldWhales: (v: number) => `${wallets(v)} in that snapshot ${v === 1 ? "is" : "are"} ${WHALE_PHRASE}.`,
+  heldWhalesNone: (v: number) => (v === 1 ? `The 1 wallet with a reading is not ${WHALE_PHRASE}.` : `None of the ${wallets(v)} with a reading is ${WHALE_PHRASE}.`),
+  valuesRest: (v: number, of: number) => `Not measured yet for ${n(v)} of the ${n(of)} wallets looked at: the snapshot's 100 largest holders and its labelled holders.`,
+  heldCaption: "Labelled wallets that held the coin and wallets above the valuation line, in one snapshot, largest first",
   labelledCut: (v: number) => `A snapshot stores at most ${n(v)} labelled wallets, largest first, and this one is full: there may be more.`,
-  whalesMayBeShort: "Whales are counted among the 100 largest holders only: with this share there may be more.",
+  valueNote: "A reading is of a whole wallet, SOL and tokens, not of this coin. The provider values only the tokens it has a figure for, from its own estimates, so a wallet holding tokens it does not value may not be counted.",
+  colValued: "Provider's valuation",
+  valuedAbove: (at: string) => `Above the line, read ${at} UTC`,
+  valuedNotAbove: (at: string) => `Not above the line, read ${at} UTC`,
+  heldNoBuy: (v: number) => `${wallets(v)} with a label ${v === 1 ? "holds" : "hold"} coins with no buy on record here; anyone can send coins to a wallet.`,
   labelNote: "A label is what its source says about a wallet. It is not this site's statement.",
   colLabelMark: "Label and mark",
   markLabel: "label",
   markWhale: "whale",
   markBoth: "label and whale",
   noLabel: "No label on file",
-  whaleSource: "This site's count from the snapshot",
+  whaleSource: "No label. This site's rule on a data provider's valuation",
   kolBoughtTitle: "Labelled wallets that bought",
   kolBoughtRule: "Rule: buyers since creation whose address has a live label on file, each printed with where its label comes from.",
   kolNoneBought: "No labelled wallet has bought this coin.",
   kolCaption: "Labelled wallets that bought this coin, each with where its label comes from",
+  kolTradesTitle: "Buys and sales of the labelled wallets",
+  kolTradesRule: "Rule: each labelled wallet that bought, with its first buy, its coins bought and the share of them sold since creation, its first and newest sale, and two counts: wallets whose first buy of this coin came after the slot of the labelled wallet's first buy and no later than the slot of its first sale, and wallets whose first buy came after that and no later than the slot of its newest sale. The counts say when wallets bought, not why.",
+  kolTradesCaption: "Each labelled wallet that bought: its first buy, coins bought, share sold, sales and coins held, and first buys by other wallets around its sales",
+  colFirstBuySlot: "First buy, slots after creation",
+  colFirstSale: "First sale, slots after creation",
+  colLastSale: "Newest sale, slots after creation",
+  // worded as the rule counts them, by slot: a buy in the slot of a sale can sit after that sale in the block, so
+  // neither heading says "before" a sale or "from" one
+  colBeforeSale: "First buys by others after its first buy, up to the slot of its first sale",
+  colDuringSales: "First buys by others after that slot, up to the slot of its newest sale",
+  kolTradesNote: "Share sold is coins sold over coins bought since creation: it passes the whole when a wallet sold coins that were sent to it. The two counts go by slot, so they do not say which came first inside one slot.",
   colLabel: "Label",
   colSource: "Where the label comes from",
   sourceSelf: "Source on file, recorded as a self-published page",
@@ -161,8 +246,33 @@ export const SCAN = {
   networkUnrecorded: "The network these records were read from is not recorded.",
   launchingStill: (preview: string) => `Launching here is still a ${preview}.`,
 
+  // ---- facts that tie a buyer to a labelled wallet (lib/scan.ts, linksSection) ----
+  linksNone: (v: number) => `No such fact was found among the ${wallets(v)} looked at.`,
+  linksCount: (v: number, of: number) => `${v === 1 ? "1 such fact was" : `${n(v)} such facts were`} found among the ${wallets(of)} looked at.`,
+  linksNoLabelled: "No wallet with a live label bought or holds this coin on record, so there was nothing to compare.",
+  linksLimits: "Looked at: the buyers listed on this page. A fee payer is known only where the scanner stored it, and a first funder only for a wallet the provider was asked about.",
+  linksNote: "Each row is a fact about transactions, not about which wallets belong to one holder. Some services pay fees for the wallets that use them. A first funder is the sender of one transfer, which can be a small one from anyone, and an address the provider does not name can still be an exchange or an app.",
+  linksCaption: "Buyers listed on this page with a stored fact that ties them to a labelled wallet of this coin",
+  colLabelled: "Labelled wallet",
+  colFact: "The fact",
+  colEvidence: "Where to check it",
+  evidenceAddress: "the address",
+  linkFacts: {
+    "same-transaction": "This wallet's first buy and the labelled wallet's first buy are one transaction.",
+    "fee-paid-by-labelled": "The labelled wallet paid the network fee of this wallet's first buy.",
+    "same-fee-payer": "One address paid the network fee of this wallet's first buy and of the labelled wallet's.",
+    "funded-by-labelled": "The provider gives the labelled wallet as the sender of this wallet's first incoming SOL.",
+    "same-unnamed-funder": "The provider gives one address, which it does not name, as the first funder of both.",
+  },
+
   notMeasuredTitle: "Not measured here",
-  notMeasuredBody: "Bundles sent as several transactions in one block, and wallets funded from one source. Neither can be told from the records this page reads.",
+  notMeasuredList: [
+    { what: "Funding traced through more than one wallet.", why: "The lookup gives only the direct sender of a wallet's first incoming SOL." },
+    { what: "Transfers between wallets.", why: "The scanner stores pump.fun trades only, so coins or SOL sent from one wallet to another are not on record." },
+    { what: "Wallets that buy together across several coins.", why: "Each coin's view is counted from that coin's records alone." },
+    { what: "Public posts.", why: "Nothing said off the chain is read." },
+    { what: "Whether transactions were sent to the network as one bundle.", why: "That is not written to the chain. This page gives places in the block and what each transaction moved to a tip account, and no more." },
+  ],
 
   listed: (shown: number, total: number) => `The first ${n(shown)} of ${n(total)} are listed.`,
   showAll: (v: number) => `show all ${n(v)}`,
@@ -179,9 +289,10 @@ export const SCAN = {
 export const SECTIONS = {
   holders: { title: "Holders", rule: "Rule: wallets holding more than zero, summed over their token accounts. The bonding curve, the pool and burn addresses are not holders." },
   buyers: { title: "Buyers", rule: "Rule: the wallets that bought the most coins since the coin was created, by coins bought, up to 100 of them. Amounts are whole coins." },
-  bundled: { title: "Bundled buys", rule: "Rule: wallets whose first buy was in the coin's creation slot, and each group of two or more of them that bought in one transaction." },
-  snipers: { title: "Snipers", rule: "Rule: wallets whose first buy was in slots 1 to 9 after creation." },
-  kols: { title: "KOLs and whales", rule: `Rule: KOLs are wallets with a live label on file that held more than zero in the holders snapshot, at any rank when the label was on file at that snapshot, each printed with where its label comes from. Whales are wallets in the holders snapshot holding at least ${WHALE} of supply. The bonding curve, the pool and burn addresses are not holders, so never whales.` },
+  bundled: { title: "Bundled buys", rule: "Rule: wallets whose first buy was in the coin's creation slot, each with its place in the block, the coins of that first buy, the share of its coins it has sold, the slots from its first buy to its first sale and what it held at the holders snapshot; and each group of two or more of them that bought in one transaction." },
+  snipers: { title: "Snipers", rule: "Rule: wallets whose first buy was in slots 1 to 9 after creation, each with the share of its coins it has sold, the slots from its first buy to its first sale and what it held at the holders snapshot." },
+  kols: { title: "KOLs and whales", rule: `Rule: KOLs are wallets with a live label on file that held more than zero in the holders snapshot, at any rank when the label was on file at that snapshot, each printed with where its label comes from. Whales are wallets in the holders snapshot whose whole holdings, SOL and tokens, are ${WHALE_PHRASE}, each printed with the time of that reading. The bonding curve, the pool and burn addresses are not holders, so never whales.` },
+  links: { title: "Links to labelled wallets", rule: "Rule: a buyer listed on this page is listed here when a stored fact ties it to a wallet with a live label that bought or holds this coin: one first-buy transaction for both, the labelled wallet paying the network fee of the buyer's first buy, one address paying that fee for both, the labelled wallet as the buyer's first funder, or one first funder of both that the provider does not name. Each row gives the fact and where to check it. No fact here says two wallets have one owner." },
 } as const;
 
 export const ALL: string[] = [
@@ -193,18 +304,29 @@ export const ALL: string[] = [
   SCAN.pagerLabel, SCAN.newer, SCAN.older, SCAN.newest, SCAN.reading,
   SCAN.coinLede, SCAN.coinHeading("2Dag…pnhW"), SCAN.coinTitle("2Dag…pnhW"), SCAN.coinDescription, SCAN.missingTitle, SCAN.missing, SCAN.downTitle, SCAN.downBody,
   SCAN.back, SCAN.pumpLink, SCAN.explorerLink, SCAN.newTab, SCAN.opens("Solana Explorer"), SCAN.noLinks, SCAN.noPumpPage("devnet"), SCAN.noLocalLinks("localnet"), SCAN.txPlain("5Gh1…k2Qd"), SCAN.tradesReadAt("412,345,678", "2027-01-05 14:02"),
-  SCAN.factsTitle, SCAN.factsCaption, SCAN.mint, SCAN.nameGiven, SCAN.symbolGiven, SCAN.creator, SCAN.created, SCAN.createdValue("412,345,000", "2027-01-05 13:58"), SCAN.state,
+  SCAN.factsTitle, SCAN.factsCaption, SCAN.mint, SCAN.nameGiven, SCAN.symbolGiven, SCAN.creator, SCAN.sender, SCAN.creatorTrades, SCAN.creatorHeld, SCAN.senderTrades, SCAN.senderHeld,
+  SCAN.tradesOf("9,000,000", "1,000,000"), SCAN.tradesNone, SCAN.creatorOthers, SCAN.othersNone, SCAN.others(3, 1), SCAN.created, SCAN.createdValue("412,345,000", "2027-01-05 13:58"), SCAN.state,
   SCAN.stateCurveLong, SCAN.stateCompletedLong("412,345,600"), SCAN.statePoolLong("412,345,600"), SCAN.statePoolOnly, SCAN.pool,
   SCAN.lastTrade, SCAN.lastTradeValue("412,345,670"), SCAN.lastTradeNone,
   SCAN.holdersSnapshot("412,345,678", "2027-01-05 14:02"), SCAN.holdersCount(1), SCAN.holdersCount(1234), SCAN.holdersCaption,
   SCAN.colRank, SCAN.colWallet, SCAN.colHeld, SCAN.colShare, SCAN.holdersNone,
+  SCAN.sharesTitle, SCAN.sharesRule, SCAN.heldByLaunch, SCAN.heldByEarly, SCAN.heldByTopTen, SCAN.heldShare("12.3%", 4, false), SCAN.heldShare("12.3%", 1, true), SCAN.heldShareNone, SCAN.topShare("31.0%"),
+  SCAN.noBuyLabel, SCAN.noBuy(3, 100), SCAN.noBuy(1, 100), SCAN.noBuy(1, 1), SCAN.noBuyNone, SCAN.noBuyNote,
   SCAN.buyersCount(1), SCAN.buyersCount(140), SCAN.buyersNone, SCAN.buyersCaption, SCAN.colBought, SCAN.colSold, SCAN.colBoughtSince, SCAN.colSoldSince, SCAN.sinceNote, SCAN.colBuys, SCAN.colSells,
-  SCAN.bundledCount(1), SCAN.bundledCount(6), SCAN.bundledNone, SCAN.bundledCaption, SCAN.groupsTitle, SCAN.groupsNone, SCAN.group(4), SCAN.groupTx,
+  SCAN.heldNote("412,345,678", "2027-01-05 14:02"), SCAN.colPlace, SCAN.colFirstBuyCoins, SCAN.colSoldShare, SCAN.colToSale, SCAN.colHeldSnap, SCAN.noSale, SCAN.soldBefore, SCAN.none,
+  SCAN.bundledCount(1), SCAN.bundledCount(6), SCAN.bundledNone, SCAN.bundledCaption, SCAN.groupsTitle, SCAN.groupsNone, SCAN.group(4), SCAN.groupTx, SCAN.groupSigned, SCAN.listedOnly(100), SCAN.measuredFor(4, 6),
+  SCAN.runsTitle, SCAN.runsRule, SCAN.run(3, "13", "15", "12"), SCAN.runNone("12"), SCAN.runPlace("13"), SCAN.tipLabel, SCAN.runNote,
+  SCAN.payersTitle, SCAN.payersRule, SCAN.payer(3), SCAN.payersNone, SCAN.payersNote,
+  SCAN.fundersTitle, SCAN.fundersRule, SCAN.fundersAsked(5, 6, 1), SCAN.fundersAsked(6, 6, 0), SCAN.fundersAsked(6, 6, 2), SCAN.fundersAsked(1, 1, 0), SCAN.fundersAsked(1, 1, 1), SCAN.fundersNote, SCAN.funderGroup(2), SCAN.funderOnFile(1), SCAN.funderOnFile(7), SCAN.unnamedTitle, SCAN.unnamedNone, SCAN.unnamedNote,
+  SCAN.namedTitle, SCAN.namedNone, SCAN.namedNote, SCAN.funderName, SCAN.funderKind, SCAN.funderWordsHeld, SCAN.lookupPage,
   SCAN.snipersCount(1), SCAN.snipersCount(12), SCAN.snipersNone, SCAN.snipersCaption, SCAN.colOffset, SCAN.colFirstBuy,
-  SCAN.kolSlot, SCAN.heldLabelled(1), SCAN.heldLabelled(12), SCAN.heldLabelledNone, SCAN.heldLabelledNoneFound, SCAN.labelsAfter, SCAN.heldWhales(1), SCAN.heldWhales(3), SCAN.heldWhalesNone, SCAN.heldCaption,
-  SCAN.labelledCut(500), SCAN.whalesMayBeShort, SCAN.labelNote, SCAN.colLabelMark, SCAN.markLabel, SCAN.markWhale, SCAN.markBoth, SCAN.noLabel, SCAN.whaleSource,
-  SCAN.kolBoughtTitle, SCAN.kolBoughtRule, SCAN.kolNoneBought, SCAN.kolCaption, SCAN.colLabel, SCAN.colSource, SCAN.sourceSelf, SCAN.sourceList, SCAN.sourceProvider,
+  SCAN.kolSlot, SCAN.heldLabelled(1), SCAN.heldLabelled(12), SCAN.heldLabelledNone, SCAN.heldLabelledNoneFound, SCAN.labelsAfter, SCAN.heldWhales(1), SCAN.heldWhales(3), SCAN.heldWhalesNone(1), SCAN.heldWhalesNone(40), SCAN.valuesRest(60, 100), SCAN.heldCaption,
+  SCAN.valueNote, SCAN.colValued, SCAN.valuedAbove("2027-01-05 14:02"), SCAN.valuedNotAbove("2027-01-05 14:02"), SCAN.heldNoBuy(1), SCAN.heldNoBuy(3), WHALE_PHRASE,
+  SCAN.labelledCut(500), SCAN.labelNote, SCAN.colLabelMark, SCAN.markLabel, SCAN.markWhale, SCAN.markBoth, SCAN.noLabel, SCAN.whaleSource,
+  SCAN.kolBoughtTitle, SCAN.kolBoughtRule, SCAN.kolNoneBought, SCAN.kolCaption,
+  SCAN.kolTradesTitle, SCAN.kolTradesRule, SCAN.kolTradesCaption, SCAN.colFirstBuySlot, SCAN.colFirstSale, SCAN.colLastSale, SCAN.colBeforeSale, SCAN.colDuringSales, SCAN.kolTradesNote, SCAN.colLabel, SCAN.colSource, SCAN.sourceSelf, SCAN.sourceList, SCAN.sourceProvider,
   SCAN.readsList("mainnet"), SCAN.readsCoin("mainnet"), SCAN.networkUnrecorded, SCAN.launchingStill("devnet preview"),
-  SCAN.notMeasuredTitle, SCAN.notMeasuredBody, SCAN.listed(100, 140), SCAN.showAll(100), SCAN.showFirst(5), SCAN.under1, SCAN.wide,
+  SCAN.linksNone(1), SCAN.linksNone(42), SCAN.linksCount(1, 42), SCAN.linksCount(3, 42), SCAN.linksNoLabelled, SCAN.linksLimits, SCAN.linksNote, SCAN.linksCaption, SCAN.colLabelled, SCAN.colFact, SCAN.colEvidence, SCAN.evidenceAddress,
+  ...Object.values(SCAN.linkFacts), SCAN.notMeasuredTitle, ...SCAN.notMeasuredList.flatMap((item) => [item.what, item.why]), SCAN.listed(100, 140), SCAN.showAll(100), SCAN.showFirst(5), SCAN.under1, SCAN.wide,
   ...Object.values(SECTIONS).flatMap((s) => [s.title, s.rule]),
 ];

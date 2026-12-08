@@ -46,8 +46,8 @@ async function columns(c: pg.Client, table: string): Promise<Map<string, { type:
   return new Map(r.rows.map((x) => [String(x.column_name), { type: String(x.data_type), nullable: x.is_nullable === "YES", def: x.column_default === null ? null : String(x.column_default) }]));
 }
 
-test("the migration files are 0000 to 0007, in order, and 0007 is the last", () => {
-  assert.deepEqual(all.map((m) => m.version), ["0000_schema", "0001_coin_metadata", "0002_metadata_limits", "0003_vault_v2", "0004_trades", V3, "0006_scanner", "0007_scanner_labels"]);
+test("the migration files are 0000 to 0008, in order, and 0008 is the last", () => {
+  assert.deepEqual(all.map((m) => m.version), ["0000_schema", "0001_coin_metadata", "0002_metadata_limits", "0003_vault_v2", "0004_trades", V3, "0006_scanner", "0007_scanner_labels", "0008_scanner_signals"]);
 });
 
 test("0005 text: nothing that was cut or ruled out is created", () => {

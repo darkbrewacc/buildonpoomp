@@ -14,6 +14,7 @@
 //   2. the figures of docs/SCANNER.md section 4, as pure functions over rows:
 //      `applyTradesToWallets`, `topBuyers`, `launchFigures`, `holdersTop`.
 //      They print what was read and its rule, never a score or a verdict.
+//      (The figures that compare wallets with each other are in `signals.ts`.)
 //   3. `scanExcludedOwners`: who holds a coin without being a holder, for a
 //      coin with no vault.
 //
@@ -42,6 +43,13 @@ import { type TradeRecord, parseTradeEvents } from "./trade.js";
  */
 export type ScanTransaction = Pick<VersionedTransactionResponse, "slot" | "meta"> & {
   blockTime?: number | null;
+  /**
+   * Position of the transaction in its block, counted from 0 over EVERY
+   * transaction as the node lists the block (votes and failed ones included).
+   * Only the caller that read the whole block knows it; leave it out, or pass
+   * null, when it is not known (a `getTransaction` answer does not carry it).
+   */
+  txIndex?: number | null;
   transaction: Pick<VersionedTransactionResponse["transaction"], "message">;
 };
 
@@ -52,6 +60,8 @@ export interface ScanEventCommon {
   slot: number;
   /** Unix seconds; null when the node did not report a block time. */
   blockTime: number | null;
+  /** `ScanTransaction.txIndex` of the transaction the event is in; null = not known, never 0. */
+  txIndex: number | null;
 }
 
 /** A coin was created (`CreateEvent`). The texts are whatever the creator typed: never trusted, never rendered as markup. */
@@ -136,6 +146,12 @@ export interface PumpTransactionEvents {
   blockTime: number | null;
   /** pump.fun and PumpSwap events in the transaction, the ones this file does not read included. */
   eventCount: number;
+  /** `ScanTransaction.txIndex` as it was given; null = not known, never 0. */
+  txIndex: number | null;
+  /** The account that paid the transaction's network fee (its first account key); null when no transaction was given or it failed. */
+  feePayer: PublicKey | null;
+  /** `tipPaid` of the transaction: lamports it moved to an address in `JITO_TIP_ACCOUNTS`. 0 = none; null = not measured. */
+  tip: bigint | null;
   creations: ScanCreation[];
   /** Curve trades of every coin in the transaction, as `parseTradeEvents` builds them (venue `"curve"` or `"curve-completion"`). */
   trades: TradeRecord[];
@@ -257,11 +273,14 @@ function poolCreationOf(d: EventFields, common: ScanEventCommon): ScanPoolCreati
   };
 }
 
-const emptyEvents = (signature: string, slot: number | null, blockTime: number | null): PumpTransactionEvents => ({
+const emptyEvents = (signature: string, slot: number | null, blockTime: number | null, txIndex: number | null = null): PumpTransactionEvents => ({
   signature,
   slot,
   blockTime,
   eventCount: 0,
+  txIndex,
+  feePayer: null,
+  tip: null,
   creations: [],
   trades: [],
   completions: [],
@@ -271,6 +290,67 @@ const emptyEvents = (signature: string, slot: number | null, blockTime: number |
   undecoded: [],
 });
 const byEventIndex = (a: { eventIndex: number }, b: { eventIndex: number }) => a.eventIndex - b.eventIndex;
+
+// ---- a tip to an address Jito's documentation lists ---------------------------------------------
+/**
+ * The 8 tip accounts in Jito's documentation, as the response example of its
+ * `getTipAccounts` method lists them (docs.jito.wtf/lowlatencytxnsend, the Jito documentation page "Low Latency Transaction Send",
+ * read on 2026-12-08; the page says they "have remained constant").
+ *
+ * What a transfer to one of them says, and all it says: the transaction paid
+ * a tip to Jito's block engine. That is how many ordinary single transactions
+ * are sent, so it says nothing about a group of transactions on its own, and
+ * of a group sent together only one transaction needs to carry the tip.
+ * Other senders have tip accounts of their own that are not in this list.
+ */
+export const JITO_TIP_ACCOUNTS: readonly string[] = [
+  "96gYZGLnJYVFmbjzopPSU6QiEV5fGqZNyN9nmNhvrZU5",
+  "HFqU5x63VTqvQss8hp11i4wVV8bD44PvwucfZ2bU7gRe",
+  "Cw8CFyM9FkoMi7K7Crf6HNQqf4uEMzpKw6QNghXLvLkY",
+  "ADaUMid9yfUytqMBgopwjb2DTLSokTSzL1zt6iGPaS49",
+  "DfXygSm4jCyNCybVYYK6DwvWqjKee8pbDmJGcLWNDXjh",
+  "ADuUkR4vqLUMWXxW9gh6D6L8pMSawimctcNZ5pGwDcEt",
+  "DttWaMuVvTiduZRnguLF7jNxTgiMBZ1hyAumKUiL2KRL",
+  "3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT",
+];
+const TIP_ACCOUNTS: ReadonlySet<string> = new Set(JITO_TIP_ACCOUNTS);
+
+/**
+ * Pure: lamports one fetched transaction moved to the addresses of
+ * `JITO_TIP_ACCOUNTS`, measured as the rise of each such account's balance
+ * over the transaction (`meta.postBalances` minus `meta.preBalances`), summed.
+ * The accounts are looked for among the transaction's own keys and among the
+ * ones its lookup tables loaded, so a tip paid from inside a program counts
+ * as one paid by a top-level transfer does. A balance that fell adds nothing.
+ *
+ * 0n = the transaction moved nothing to any of them. null = NOT MEASURED: no
+ * transaction, no metadata, balance lists that are missing or do not line up
+ * with the keys, or a failed transaction (it moved nothing but its fee).
+ */
+export function tipPaid(tx: Pick<ScanTransaction, "meta" | "transaction"> | null): bigint | null {
+  if (!tx?.meta || tx.meta.err) return null;
+  const pre = tx.meta.preBalances;
+  const post = tx.meta.postBalances;
+  if (!Array.isArray(pre) || !Array.isArray(post) || pre.length === 0 || pre.length !== post.length) return null;
+  let keys: { get(index: number): PublicKey | undefined };
+  try {
+    keys = tx.transaction.message.getAccountKeys({ accountKeysFromLookups: tx.meta.loadedAddresses ?? undefined });
+  } catch {
+    return null;
+  }
+  let tip = 0n;
+  for (let i = 0; i < pre.length; i++) {
+    const k = keys.get(i);
+    // a balance with no key: the lists do not line up, so nothing here can be trusted
+    if (!k) return null;
+    if (!TIP_ACCOUNTS.has(k.toBase58())) continue;
+    const a = pre[i];
+    const b = post[i];
+    if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) return null;
+    if (b! > a!) tip += BigInt(b!) - BigInt(a!);
+  }
+  return tip;
+}
 
 /**
  * Every pump.fun and PumpSwap event of one fetched transaction, for all coins
@@ -286,12 +366,20 @@ const byEventIndex = (a: { eventIndex: number }, b: { eventIndex: number }) => a
  *
  * Reading the same transaction again gives the same events with the same
  * indexes: nothing depends on anything but the transaction.
+ *
+ * Three facts about the transaction itself ride along, for the caller to
+ * write beside each row: `txIndex` (as given in `tx.txIndex`), `feePayer`
+ * (its first account key) and `tip` (`tipPaid`). The trade rows themselves
+ * stay what `parseTradeEvents` builds, so they carry none of the three.
  */
 export function parsePumpTransaction(tx: ScanTransaction | null, signature: string): PumpTransactionEvents {
   if (!tx) return emptyEvents(signature, null, null);
-  const out = emptyEvents(signature, tx.slot, tx.blockTime ?? null);
+  const txIndex = typeof tx.txIndex === "number" && Number.isInteger(tx.txIndex) && tx.txIndex >= 0 ? tx.txIndex : null;
+  const out = emptyEvents(signature, tx.slot, tx.blockTime ?? null, txIndex);
   if (!tx.meta || tx.meta.err) return out;
   const keys = tx.transaction.message.getAccountKeys({ accountKeysFromLookups: tx.meta.loadedAddresses ?? undefined });
+  out.feePayer = keys.get(0) ?? null;
+  out.tip = tipPaid(tx);
   const at = offsets();
   // insertion order, so the first coin and the first pool share the first call below
   const mints = new Map<string, PublicKey>();
@@ -317,7 +405,7 @@ export function parsePumpTransaction(tx: ScanTransaction | null, signature: stri
       const body = payload.subarray(8);
       // counted exactly as parseTradeEvents counts, so the two agree on every index
       const eventIndex = index++;
-      const common: ScanEventCommon = { signature, eventIndex, slot: tx.slot, blockTime: tx.blockTime ?? null };
+      const common: ScanEventCommon = { signature, eventIndex, slot: tx.slot, blockTime: tx.blockTime ?? null, txIndex };
       const trade = (event: string, into: Map<string, PublicKey>, offset: number) => {
         const k = keyAt(body, offset);
         tradeEvents.push({ eventIndex, program: isPump ? "pump" : "pumpAmm", event });
@@ -396,6 +484,14 @@ export interface ScanTradeInput {
   tokenAmount: bigint | string;
   slot: number | bigint;
   signature: string;
+  /** Position of the event among pump.fun's events of its transaction (`TradeRecord.eventIndex`). Left out or null = not known. */
+  eventIndex?: number | null;
+  /** Position of the transaction in its block (`PumpTransactionEvents.txIndex`). Left out or null = not known. */
+  txIndex?: number | null;
+  /** The account that paid the transaction's network fee (`PumpTransactionEvents.feePayer`). Left out or null = not known. */
+  feePayer?: Address | null;
+  /** Lamports the transaction moved to an address in `JITO_TIP_ACCOUNTS` (`PumpTransactionEvents.tip`). 0 = none; left out or null = not measured. */
+  tip?: bigint | string | null;
 }
 
 /** What one wallet did in one coin, from the trade rows that were read (a `scan_wallets` row). */
@@ -413,38 +509,82 @@ export interface ScanWalletTotals {
   firstBuySignature: string | null;
   /** `firstBuySlot` minus the coin's creation slot (0 = the creation slot); null when there is no first buy or the creation slot is not known. */
   firstBuySlotOffset: number | null;
+  // The next four describe the transaction named by `firstBuySignature`. null = NOT MEASURED (no first buy, the row
+  // did not carry the figure, or the total was built before these fields existed). It never means zero.
+  /** Position of the first-buy transaction in its block. */
+  firstBuyTxIndex: number | null;
+  /** The account that paid the first-buy transaction's network fee. It can be the wallet itself. */
+  firstBuyFeePayer: string | null;
+  /** Coin base units the wallet bought in its first-buy transaction, over every buy row of that transaction (a buy that fills the curve is two rows). */
+  firstBuyAmount: bigint | null;
+  /** Lamports the first-buy transaction moved to an address in `JITO_TIP_ACCOUNTS`. 0n = none. */
+  firstBuyTip: bigint | null;
+  /** The slot of the wallet's first sale among the rows read; null when it sold nothing, or when it sold before this field existed (then `sellCount` is above 0 and the first sale is not measured). */
+  firstSellSlot: number | null;
+  /** The slot of the wallet's newest sale among the rows read; null when none was read with this field. */
+  lastSellSlot: number | null;
 }
+/** The fields `ScanWalletTotals` gained with migration 0008. */
+type ScanWalletSignalKey = "firstBuyTxIndex" | "firstBuyFeePayer" | "firstBuyAmount" | "firstBuyTip" | "firstSellSlot" | "lastSellSlot";
+/** A total to continue from. One built before the newer fields existed fits: a field left out reads as null, not measured. */
+export type ScanWalletPrior = Omit<ScanWalletTotals, ScanWalletSignalKey> & Partial<Pick<ScanWalletTotals, ScanWalletSignalKey>>;
 
 /**
  * Pure: folds trade rows into totals per coin and wallet.
  *
  * Pass the rows in chain order (the order a block follower reads them in). The
- * first buy is the buy in the lowest slot; of two buys in one slot the one
- * given first wins, because nothing in a row says which came first in a block.
- * Rows without a trader (a boost burn) are skipped.
+ * first buy is the buy in the lowest slot. Of two buys in one slot the one
+ * lower by (`txIndex`, `eventIndex`) wins when both rows carry a `txIndex`;
+ * when either does not, the one given first wins, because nothing else in a
+ * row says which came first in a block. Rows without a trader (a boost burn)
+ * are skipped.
+ *
+ * The first buy's own facts (`firstBuyTxIndex`, `firstBuyFeePayer`,
+ * `firstBuyTip`) are copied from the row that is the first buy, and
+ * `firstBuyAmount` adds up every buy row of that same transaction. The sale
+ * slots are the lowest and the highest slot among the sell rows.
  *
  * `createdSlots` maps a mint to the slot its `ScanCreation` was read in.
  * `prior` continues from totals built earlier: the same rows must not be given
  * twice (the scanner folds only the rows it actually inserted). A total
  * carried in through `prior` keeps the slot offset it came with when
  * `createdSlots` does not name its coin: a caller may pass only the creation
- * slots of the coins in the new rows.
+ * slots of the coins in the new rows. A prior total keeps what was not
+ * measured as not measured: a first buy that stays the first keeps its null
+ * facts, and a wallet that had sold before `firstSellSlot` existed
+ * (`sellCount` above 0, `firstSellSlot` null) keeps a null first sale, since
+ * a later sale is not its first.
  *
  * The result is sorted by mint, then wallet.
  */
 export function applyTradesToWallets(
   rows: Iterable<ScanTradeInput>,
   createdSlots: ReadonlyMap<string, number | bigint> = new Map(),
-  prior: Iterable<ScanWalletTotals> = [],
+  prior: Iterable<ScanWalletPrior> = [],
 ): ScanWalletTotals[] {
   const totals = new Map<string, ScanWalletTotals>();
   // the first buy and offset each prior total came with: together they say the coin's creation slot
   const carried = new Map<string, { slot: number; offset: number }>();
+  // the event index of each first buy found in THIS fold (a prior total does not say its own)
+  const firstEvent = new Map<string, number | null>();
+  // wallets whose first sale was before the field existed
+  const firstSaleUnmeasured = new Set<string>();
   for (const p of prior) {
     const id = `${p.mint} ${p.wallet}`;
-    totals.set(id, { ...p });
-    if (p.firstBuySlot !== null && p.firstBuySlotOffset !== null) carried.set(id, { slot: p.firstBuySlot, offset: p.firstBuySlotOffset });
+    const t: ScanWalletTotals = {
+      ...p,
+      firstBuyTxIndex: p.firstBuyTxIndex ?? null,
+      firstBuyFeePayer: p.firstBuyFeePayer ?? null,
+      firstBuyAmount: p.firstBuyAmount ?? null,
+      firstBuyTip: p.firstBuyTip ?? null,
+      firstSellSlot: p.firstSellSlot ?? null,
+      lastSellSlot: p.lastSellSlot ?? null,
+    };
+    totals.set(id, t);
+    if (t.firstBuySlot !== null && t.firstBuySlotOffset !== null) carried.set(id, { slot: t.firstBuySlot, offset: t.firstBuySlotOffset });
+    if (t.sellCount > 0 && t.firstSellSlot === null) firstSaleUnmeasured.add(id);
   }
+  const index = (v: number | null | undefined): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
   for (const r of rows) {
     if (r.trader === null || (r.side !== "buy" && r.side !== "sell")) continue;
     const mint = str(r.mint);
@@ -452,22 +592,56 @@ export function applyTradesToWallets(
     const id = `${mint} ${wallet}`;
     let t = totals.get(id);
     if (!t) {
-      t = { mint, wallet, tokensBought: 0n, tokensSold: 0n, buyCount: 0, sellCount: 0, firstBuySlot: null, firstBuySignature: null, firstBuySlotOffset: null };
+      t = {
+        mint,
+        wallet,
+        tokensBought: 0n,
+        tokensSold: 0n,
+        buyCount: 0,
+        sellCount: 0,
+        firstBuySlot: null,
+        firstBuySignature: null,
+        firstBuySlotOffset: null,
+        firstBuyTxIndex: null,
+        firstBuyFeePayer: null,
+        firstBuyAmount: null,
+        firstBuyTip: null,
+        firstSellSlot: null,
+        lastSellSlot: null,
+      };
       totals.set(id, t);
     }
     const tokens = amount(r.tokenAmount);
+    const slot = Number(r.slot);
     if (r.side === "sell") {
       t.tokensSold += tokens;
       t.sellCount += 1;
+      if (!firstSaleUnmeasured.has(id) && (t.firstSellSlot === null || slot < t.firstSellSlot)) t.firstSellSlot = slot;
+      if (t.lastSellSlot === null || slot > t.lastSellSlot) t.lastSellSlot = slot;
       continue;
     }
     t.tokensBought += tokens;
     if (r.venue !== "curve-completion") t.buyCount += 1;
-    const slot = Number(r.slot);
-    if (t.firstBuySlot === null || slot < t.firstBuySlot) {
-      t.firstBuySlot = slot;
-      t.firstBuySignature = r.signature;
+    if (t.firstBuySlot !== null && r.signature === t.firstBuySignature) {
+      // one more buy row of the first-buy transaction itself
+      if (t.firstBuyAmount !== null) t.firstBuyAmount += tokens;
+      continue;
     }
+    const txIndex = index(r.txIndex);
+    const eventIndex = index(r.eventIndex);
+    let earlier = t.firstBuySlot === null || slot < t.firstBuySlot;
+    if (!earlier && slot === t.firstBuySlot && txIndex !== null && t.firstBuyTxIndex !== null) {
+      const was = firstEvent.get(id) ?? null;
+      earlier = txIndex < t.firstBuyTxIndex || (txIndex === t.firstBuyTxIndex && eventIndex !== null && was !== null && eventIndex < was);
+    }
+    if (!earlier) continue;
+    t.firstBuySlot = slot;
+    t.firstBuySignature = r.signature;
+    t.firstBuyTxIndex = txIndex;
+    t.firstBuyFeePayer = r.feePayer === undefined || r.feePayer === null ? null : str(r.feePayer);
+    t.firstBuyAmount = tokens;
+    t.firstBuyTip = r.tip === undefined || r.tip === null ? null : amount(r.tip);
+    firstEvent.set(id, eventIndex);
   }
   for (const [id, t] of totals) {
     const created = createdSlots.get(t.mint);
@@ -513,8 +687,10 @@ export interface LaunchFigures<T> {
  * first buy, or with no slot offset (the creation slot is not known), is in
  * no list. `exclude` leaves owners out the way `holderBreakdown` does.
  *
- * Not measured here, and to be said so wherever these are printed: buys sent
- * as several transactions in one block, and wallets funded from one source.
+ * Buys sent as several transactions side by side in one block, one account
+ * paying the fee of several buyers, and wallets with the same first funder
+ * are measured in `signals.ts` (`blockRuns`, `sharedFeePayers`,
+ * `funderGroups`), each by its own rule.
  */
 export function launchFigures<T extends { wallet: string; firstBuySlotOffset: number | null; firstBuySignature: string | null }>(
   rows: Iterable<T>,

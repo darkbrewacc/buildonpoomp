@@ -44,6 +44,7 @@ export * from "./instructions.js";
 export * from "./trade.js";
 export * from "./scan.js";
 export * from "./labels.js";
+export * from "./signals.js";
 export { tokenAta, pumpBuyAccounts, collectAccounts, collectAmmAccounts, buybackAmmAccounts, feeRecipientRemainingAccounts } from "./pump.js";
 export type { PumpBuyAccounts, CollectAccounts, CollectAmmAccounts, BuybackAmmAccounts } from "./pump.js";
 export {
