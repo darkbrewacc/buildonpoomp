@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="1200" viewBox="0 0 1200 1200" role="img" aria-label="The group chat. A big phone fills the picture on a deep green field. Its chat is called the trenches. Down the middle, four small grey system lines read, top to bottom: poomp left the chat. poomp was added back. poomp left the chat. poomp was added back. At the bottom, beside a tiny round picture of poomp the brick with his googly idle eyes and his tongue out, his one message says: ok fine. gm">
+<!-- Poomp's brick is copied from apps/web/components/brick-art.tsx (idle pose, small, in his round chat picture)
+     in the colours of app/globals.css. It does not update itself: if poomp's drawing changes there, redraw him here.
+     pump.fun is named in words only: never draw its logo here. The phone and the chat are plain drawings, not any
+     real app's layout, logo or colours.
+     The fonts are the nearest system stand-ins for the site's League Spartan and Patrick Hand. -->
+  <style>
+    .d { font-family: "Avenir Next", Futura, Impact, sans-serif; font-weight: 900; letter-spacing: -4px; }
+    .h { font-family: "Chalkboard SE", "Marker Felt", "Comic Sans MS", cursive; font-weight: 700; }
+  </style>
+  <defs>
+    <!-- poomp's body and eye whites (BrickBody, then the eyes of BrickFace) -->
+    <g id="poomp" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M-142-44C-142-70-128-84-104-84L80-86C92-86 100-80 100-68 100-56 106-48 118-48L124-48C134-48 142-40 142-30L140 50C140 72 126 84 104 84L-106 86C-128 86-142 74-142 52Z" fill="#fcfcfc" stroke="#0c3630" stroke-width="13"/>
+      <path d="M-142-44C-142-70-128-84-104-84L-8-85-2 85-106 86C-128 86-142 74-142 52Z" fill="#4ed290"/>
+      <path d="M122-30C128-4 126 38 122 56 120 66 106 68 106 58 110 28 110-6 106-32 106-42 120-40 122-30Z" fill="#bad2d2"/>
+      <path d="M-120 18C-124 42-116 60-98 66" fill="none" stroke="#2fa873" stroke-width="12"/>
+      <path d="M-114-56C-106-64-92-64-82-60" fill="none" stroke="#c9f5e0" stroke-width="9"/>
+      <path d="M-11-100 3 99" fill="none" stroke="#0c3630" stroke-width="10"/>
+      <path d="M-142-44C-142-70-128-84-104-84L80-86C92-86 100-80 100-68 100-56 106-48 118-48L124-48C134-48 142-40 142-30L140 50C140 72 126 84 104 84L-106 86C-128 86-142 74-142 52Z" fill="none" stroke="#0c3630" stroke-width="13"/>
+      <circle cx="-52" cy="-14" r="30" fill="#fcfcfc" stroke="#0c3630" stroke-width="9"/>
+      <circle cx="42" cy="-22" r="21" fill="#fcfcfc" stroke="#0c3630" stroke-width="9"/>
+    </g>
+  </defs>
+
+  <rect width="1200" height="1200" fill="#1f3329"/>
+
+  <!-- the phone: a plain dark body and an off-white screen -->
+  <rect x="160" y="28" width="880" height="1144" rx="92" fill="#0c3630" stroke="#2c4638" stroke-width="10"/>
+  <rect x="192" y="60" width="816" height="1080" rx="64" fill="#f1fbf2"/>
+
+  <!-- title bar: back arrow, the group name -->
+  <path d="M256 60H944A64 64 0 0 1 1008 124V214H192V124A64 64 0 0 1 256 60Z" fill="#d6f6e2"/>
+  <path d="M192 214H1008" stroke="#0c3630" stroke-width="8"/>
+  <path d="M268 104 234 137 268 170" fill="none" stroke="#0c3630" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="620" y="164" class="d" font-size="84" fill="#1f3329" text-anchor="middle">the trenches</text>
+
+  <!-- four system lines in grey pills -->
+  <g fill="#bad2d2">
+    <rect x="256" y="272" width="688" height="96" rx="48"/>
+    <rect x="226" y="412" width="748" height="96" rx="48"/>
+    <rect x="256" y="552" width="688" height="96" rx="48"/>
+    <rect x="226" y="692" width="748" height="96" rx="48"/>
+  </g>
+  <g class="d" font-size="54" fill="#1f3329" text-anchor="middle" style="letter-spacing:-1px">
+    <text x="600" y="338">poomp left the chat</text>
+    <text x="600" y="478">poomp was added back</text>
+    <text x="600" y="618">poomp left the chat</text>
+    <text x="600" y="758">poomp was added back</text>
+  </g>
+
+  <!-- poomp's round chat picture and his one message -->
+  <circle cx="294" cy="996" r="78" fill="#ffe7a3" stroke="#0c3630" stroke-width="8"/>
+  <g transform="translate(294 1002) rotate(-4) scale(0.43)" stroke-linejoin="round" stroke-linecap="round">
+    <use xlink:href="#poomp"/>
+    <circle cx="-62" cy="-4" r="12" fill="#0c3630"/><circle cx="50" cy="-30" r="8" fill="#0c3630"/>
+    <path d="M-40 40C-10 52 30 50 58 36" fill="none" stroke="#0c3630" stroke-width="10"/>
+    <path d="M4 48C2 72 10 84 24 82 36 80 38 64 34 46Z" fill="#ffc7d4" stroke="#0c3630" stroke-width="8"/>
+  </g>
+  <path d="M452 872H924Q976 872 976 924V1018Q976 1070 924 1070H412Q398 1070 398 1056V924Q398 872 450 872Z" fill="#fcfffc" stroke="#0c3630" stroke-width="9" stroke-linejoin="round"/>
+  <text x="687" y="1000" class="h" font-size="90" fill="#1f3329" text-anchor="middle">ok fine. gm</text>
+</svg>

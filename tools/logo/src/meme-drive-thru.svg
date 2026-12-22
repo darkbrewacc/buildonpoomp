@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="1200" viewBox="0 0 1200 1200" role="img" aria-label="A fast food drive thru joke. Title on a deep green field: ordering a new coin on pump.fun. Below, a brick wall with a plain square service window, and a sign plate over it that reads drive thru. Left of the window stands a small dark menu board on a post. Its big line reads new coin, and its small line below reads plus fee rules. Poomp the brick leans out of the window, grinning with his tongue out, in a little folded white paper cashier hat. One green arm points at the small line on the menu, the other arm holds out a plain paper bag. At the right edge the front half of a mint car waits at the window. Poomp says: u want fee rules wit that?">
+<!-- Poomp's brick is copied from apps/web/components/brick-art.tsx (happy pose, with one long green arm pointing
+     at the menu and one white arm holding out a paper bag, drawn like the house arms) in the colours of
+     app/globals.css. It does not update itself: if poomp's drawing changes there, redraw him here. pump.fun is
+     named in words only: never draw its logo here.
+     The fonts are the nearest system stand-ins for the site's League Spartan and Patrick Hand. -->
+  <style>
+    .d { font-family: "Avenir Next", Futura, Impact, sans-serif; font-weight: 900; letter-spacing: -4px; }
+    .h { font-family: "Chalkboard SE", "Marker Felt", "Comic Sans MS", cursive; font-weight: 700; }
+  </style>
+  <defs>
+    <!-- poomp's body and eye whites (BrickBody, then the eyes of BrickFace) -->
+    <g id="poomp" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M-142-44C-142-70-128-84-104-84L80-86C92-86 100-80 100-68 100-56 106-48 118-48L124-48C134-48 142-40 142-30L140 50C140 72 126 84 104 84L-106 86C-128 86-142 74-142 52Z" fill="#fcfcfc" stroke="#0c3630" stroke-width="13"/>
+      <path d="M-142-44C-142-70-128-84-104-84L-8-85-2 85-106 86C-128 86-142 74-142 52Z" fill="#4ed290"/>
+      <path d="M122-30C128-4 126 38 122 56 120 66 106 68 106 58 110 28 110-6 106-32 106-42 120-40 122-30Z" fill="#bad2d2"/>
+      <path d="M-120 18C-124 42-116 60-98 66" fill="none" stroke="#2fa873" stroke-width="12"/>
+      <path d="M-114-56C-106-64-92-64-82-60" fill="none" stroke="#c9f5e0" stroke-width="9"/>
+      <path d="M-11-100 3 99" fill="none" stroke="#0c3630" stroke-width="10"/>
+      <path d="M-142-44C-142-70-128-84-104-84L80-86C92-86 100-80 100-68 100-56 106-48 118-48L124-48C134-48 142-40 142-30L140 50C140 72 126 84 104 84L-106 86C-128 86-142 74-142 52Z" fill="none" stroke="#0c3630" stroke-width="13"/>
+      <circle cx="-52" cy="-14" r="30" fill="#fcfcfc" stroke="#0c3630" stroke-width="9"/>
+      <circle cx="42" cy="-22" r="21" fill="#fcfcfc" stroke="#0c3630" stroke-width="9"/>
+    </g>
+  </defs>
+
+  <!-- the deep field and the title -->
+  <rect width="1200" height="1200" fill="#1f3329"/>
+  <g class="d" fill="#fcfffc" text-anchor="middle">
+    <text x="600" y="122" font-size="88">ORDERING A NEW COIN</text>
+    <text x="600" y="218" font-size="88">ON PUMP.FUN</text>
+  </g>
+
+  <!-- the brick wall: peach bricks in running bond, paper mortar -->
+  <rect y="400" width="1200" height="800" fill="#ffd3b8"/>
+  <path d="M176 400V472M352 400V472M528 400V472M704 400V472M880 400V472M1056 400V472M0 472H1200M88 472V544M264 472V544M440 472V544M616 472V544M792 472V544M968 472V544M1144 472V544M0 544H1200M176 544V616M352 544V616M528 544V616M704 544V616M880 544V616M1056 544V616M0 616H1200M88 616V688M264 616V688M440 616V688M616 616V688M792 616V688M968 616V688M1144 616V688M0 688H1200M176 688V760M352 688V760M528 688V760M704 688V760M880 688V760M1056 688V760M0 760H1200M88 760V832M264 760V832M440 760V832M616 760V832M792 760V832M968 760V832M1144 760V832M0 832H1200M176 832V904M352 832V904M528 832V904M704 832V904M880 832V904M1056 832V904M0 904H1200M88 904V976M264 904V976M440 904V976M616 904V976M792 904V976M968 904V976M1144 904V976M0 976H1200M176 976V1048M352 976V1048M528 976V1048M704 976V1048M880 976V1048M1056 976V1048M0 1048H1200M88 1048V1120M264 1048V1120M440 1048V1120M616 1048V1120M792 1048V1120M968 1048V1120M1144 1048V1120" fill="none" stroke="#f1fbf2" stroke-width="8"/>
+  <path d="M0 400H1200" fill="none" stroke="#0c3630" stroke-width="10"/>
+  <!-- the drive lane -->
+  <rect y="1136" width="1200" height="64" fill="#2c4638"/>
+  <path d="M0 1136H1200" fill="none" stroke="#0c3630" stroke-width="9"/>
+
+  <!-- the sign plate over the window -->
+  <rect x="370" y="420" width="460" height="96" rx="14" fill="#ffe7a3" stroke="#0c3630" stroke-width="10"/>
+  <text x="600" y="493" class="d" font-size="70" fill="#1f3329" text-anchor="middle">DRIVE THRU</text>
+
+  <!-- the service window: a plain square opening -->
+  <rect x="380" y="542" width="440" height="336" fill="#2c4638" stroke="#0c3630" stroke-width="12"/>
+
+  <!-- the menu board on its post -->
+  <g stroke="#0c3630" stroke-linejoin="round">
+    <rect x="162" y="760" width="24" height="380" fill="#2c4638" stroke-width="8"/>
+    <rect x="22" y="566" width="304" height="204" rx="14" fill="#1f3329" stroke-width="10"/>
+    <rect x="38" y="582" width="272" height="172" rx="8" fill="none" stroke="#4f7461" stroke-width="4"/>
+  </g>
+  <text x="174" y="658" class="d" font-size="50" fill="#fcfffc" text-anchor="middle" style="letter-spacing:-1px">NEW COIN</text>
+  <text x="174" y="726" class="h" font-size="40" fill="#ffe7a3" text-anchor="middle">+ fee rules</text>
+
+  <!-- the plain paper bag, held out by poomp's white arm -->
+  <g stroke="#0c3630" stroke-width="8" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M864 752L876 734 890 750 904 732 918 750 932 734 946 752 958 876H854Z" fill="#ffe7a3"/>
+    <path d="M860 786H952" fill="none" stroke-width="5"/>
+  </g>
+
+  <!-- poomp, happy, leaning out of the window in a paper cashier hat -->
+  <g transform="translate(600 778) rotate(-3) scale(1.35)" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M-110-20C-150-34-176-46-198-58" fill="none" stroke="#0c3630" stroke-width="30"/><path d="M-110-20C-150-34-176-46-198-58" fill="none" stroke="#4ed290" stroke-width="12"/>
+    <path d="M90-10C150-12 190-18 220-26" fill="none" stroke="#0c3630" stroke-width="30"/><path d="M90-10C150-12 190-18 220-26" fill="none" stroke="#fcfcfc" stroke-width="12"/>
+    <use xlink:href="#poomp"/>
+    <circle cx="-52" cy="-27" r="12" fill="#0c3630"/><circle cx="42" cy="-32" r="8" fill="#0c3630"/>
+    <path d="M-42 32C-10 42 30 40 60 28 58 62 38 74 12 74-14 74-36 60-42 32Z" fill="#0c3630" stroke="#0c3630" stroke-width="9"/>
+    <path d="M-12 62C-4 50 22 48 34 60 26 68 2 70-12 62Z" fill="#ffc7d4"/>
+    <!-- the folded paper hat -->
+    <path d="M-110-78L92-84 70-128Q-6-114-88-126Z" fill="#fcfffc" stroke="#0c3630" stroke-width="9"/>
+    <path d="M-100-98L84-103" fill="none" stroke="#0c3630" stroke-width="6"/>
+  </g>
+
+  <!-- the counter ledge, in front of poomp -->
+  <rect x="356" y="868" width="488" height="52" rx="6" fill="#fcfffc" stroke="#0c3630" stroke-width="9"/>
+
+  <!-- the front half of a car, waiting at the window -->
+  <g stroke="#0c3630" stroke-width="10" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M1062 924L1108 828Q1116 812 1134 812H1220V924Z" fill="#b6f0d0"/>
+    <path d="M1090 918L1126 840H1220V918Z" fill="#1f3329" stroke-width="7"/>
+    <path d="M1004 960Q1000 926 1032 922L1220 916V1100H1018Q1000 1100 1000 1080Z" fill="#b6f0d0"/>
+    <path d="M1000 1050H1052V1084H1000Z" fill="#2c4638" stroke-width="7"/>
+    <ellipse cx="1026" cy="968" rx="16" ry="20" fill="#ffe7a3" stroke-width="7"/>
+    <circle cx="1108" cy="1104" r="50" fill="#1f3329"/>
+    <circle cx="1108" cy="1104" r="18" fill="#bad2d2" stroke-width="7"/>
+  </g>
+
+  <!-- the speech bubble -->
+  <path d="M884 248H1144A36 36 0 0 1 1180 284V488A36 36 0 0 1 1144 524H952L806 632 904 524H884A36 36 0 0 1 848 488V284A36 36 0 0 1 884 248Z" fill="#fcfffc" stroke="#0c3630" stroke-width="9" stroke-linejoin="round"/>
+  <g class="h" font-size="60" fill="#1f3329" text-anchor="middle">
+    <text x="1014" y="330">u want</text>
+    <text x="1014" y="410">fee rules</text>
+    <text x="1014" y="490">wit that?</text>
+  </g>
+</svg>

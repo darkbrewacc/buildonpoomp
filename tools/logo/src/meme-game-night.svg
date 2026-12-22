@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="1200" viewBox="0 0 1200 1200" role="img" aria-label="Caption: game night. On a green field, a tall stacking block game tower of plain mint and white blocks stands on the edge of a table, wobbling, with several blocks already pulled out and leaving dark holes. Halfway up, poomp the brick sits in one of the slots as if he were one of the blocks, eyes wide, a sweat drop on his head, his mouth a wobbly line, both arms out gripping the blocks on either side of him. A big plain cartoon hand with no sleeve reaches in from the right edge, thumb and finger open, about to pinch him out. He says: pls no. am lode baring.">
+<!-- Poomp's brick is copied from apps/web/components/brick-art.tsx (oops pose, arms out gripping the blocks beside him)
+     in the colours of app/globals.css. It does not update itself: if poomp's drawing
+     changes there, redraw him here. pump.fun is named in words only: never draw its logo here.
+     The fonts are the nearest system stand-ins for the site's League Spartan and Patrick Hand. -->
+  <style>
+    .d { font-family: "Avenir Next", Futura, Impact, sans-serif; font-weight: 900; letter-spacing: -4px; }
+    .h { font-family: "Chalkboard SE", "Marker Felt", "Comic Sans MS", cursive; font-weight: 700; }
+  </style>
+  <defs>
+    <!-- poomp's body and eye whites (BrickBody, then the eyes of BrickFace) -->
+    <g id="poomp" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M-142-44C-142-70-128-84-104-84L80-86C92-86 100-80 100-68 100-56 106-48 118-48L124-48C134-48 142-40 142-30L140 50C140 72 126 84 104 84L-106 86C-128 86-142 74-142 52Z" fill="#fcfcfc" stroke="#0c3630" stroke-width="13"/>
+      <path d="M-142-44C-142-70-128-84-104-84L-8-85-2 85-106 86C-128 86-142 74-142 52Z" fill="#4ed290"/>
+      <path d="M122-30C128-4 126 38 122 56 120 66 106 68 106 58 110 28 110-6 106-32 106-42 120-40 122-30Z" fill="#bad2d2"/>
+      <path d="M-120 18C-124 42-116 60-98 66" fill="none" stroke="#2fa873" stroke-width="12"/>
+      <path d="M-114-56C-106-64-92-64-82-60" fill="none" stroke="#c9f5e0" stroke-width="9"/>
+      <path d="M-11-100 3 99" fill="none" stroke="#0c3630" stroke-width="10"/>
+      <path d="M-142-44C-142-70-128-84-104-84L80-86C92-86 100-80 100-68 100-56 106-48 118-48L124-48C134-48 142-40 142-30L140 50C140 72 126 84 104 84L-106 86C-128 86-142 74-142 52Z" fill="none" stroke="#0c3630" stroke-width="13"/>
+      <circle cx="-52" cy="-14" r="30" fill="#fcfcfc" stroke="#0c3630" stroke-width="9"/>
+      <circle cx="42" cy="-22" r="21" fill="#fcfcfc" stroke="#0c3630" stroke-width="9"/>
+    </g>
+  </defs>
+
+  <rect width="1200" height="1200" fill="#17694a"/>
+
+  <!-- the caption -->
+  <text x="600" y="150" class="d" font-size="124" fill="#fcfffc" text-anchor="middle">GAME NIGHT</text>
+
+  <!-- the table edge -->
+  <g stroke="#0c3630" stroke-width="10" stroke-linejoin="round">
+    <rect x="-20" y="1090" width="1240" height="40" fill="#ffd3b8"/>
+    <rect x="-20" y="1130" width="1240" height="90" fill="#ffe7a3"/>
+  </g>
+
+  <!-- the tower: six layers, bottom up. Ends layers show three block ends, long layers one block side. -->
+  <g stroke="#0c3630" stroke-width="9" stroke-linejoin="round">
+    <!-- layer 1, ends, the left one pulled out -->
+    <rect x="420" y="945" width="240" height="145" fill="#0c3630"/>
+    <rect x="660" y="945" width="240" height="145" fill="#fcfffc"/>
+    <rect x="900" y="945" width="240" height="145" fill="#b6f0d0"/>
+    <!-- layer 2, long -->
+    <rect x="414" y="800" width="720" height="145" fill="#b6f0d0"/>
+    <!-- layer 3, ends: poomp's slot in the middle -->
+    <rect x="424" y="655" width="240" height="145" fill="#fcfffc"/>
+    <rect x="664" y="655" width="240" height="145" fill="#0c3630"/>
+    <rect x="904" y="655" width="240" height="145" fill="#b6f0d0"/>
+    <!-- layer 4, long -->
+    <rect x="416" y="510" width="720" height="145" fill="#fcfffc"/>
+    <!-- layer 5, ends, the right one pulled out -->
+    <rect x="426" y="365" width="240" height="145" fill="#b6f0d0"/>
+    <rect x="666" y="365" width="240" height="145" fill="#fcfffc"/>
+    <rect x="906" y="365" width="240" height="145" fill="#0c3630"/>
+    <!-- layer 6, long, the top -->
+    <rect x="410" y="220" width="720" height="145" fill="#b6f0d0"/>
+  </g>
+  <!-- the tower wobbling -->
+  <g fill="none" stroke="#fcfffc" stroke-width="9" stroke-linecap="round">
+    <path d="M390 236C378 262 378 296 390 322M366 248C356 268 356 290 366 310"/>
+    <path d="M1148 228C1160 250 1160 276 1148 298M1172 236C1182 254 1182 272 1172 290"/>
+  </g>
+
+  <!-- poomp, oops, sitting in the slot, gripping the blocks either side -->
+  <g transform="translate(784 730) rotate(-2) scale(0.82)" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M-130 26-184-6" fill="none" stroke="#0c3630" stroke-width="30"/><path d="M-130 26-184-6" fill="none" stroke="#4ed290" stroke-width="12"/>
+    <path d="M130 24 184-8" fill="none" stroke="#0c3630" stroke-width="30"/><path d="M130 24 184-8" fill="none" stroke="#fcfcfc" stroke-width="12"/>
+    <use xlink:href="#poomp"/>
+    <circle cx="-66" cy="-22" r="11" fill="#0c3630"/><circle cx="54" cy="-12" r="8" fill="#0c3630"/>
+    <path d="M-38 48C-24 36-10 58 6 48 22 38 38 58 56 42" fill="none" stroke="#0c3630" stroke-width="10"/>
+    <path d="M96-112C104-98 110-90 110-82 110-72 102-66 96-66 90-66 82-72 82-82 82-90 88-98 96-112Z" fill="#c9f5e0" stroke="#0c3630" stroke-width="7"/>
+  </g>
+
+  <!-- the hand, no sleeve, in from the right edge, thumb and finger open around poomp's corner -->
+  <g transform="translate(898 626) rotate(-36)" stroke="#0c3630" stroke-width="10" stroke-linejoin="round" stroke-linecap="round" fill="#ffd3b8">
+    <ellipse cx="180" cy="104" rx="34" ry="28"/>
+    <ellipse cx="236" cy="112" rx="34" ry="28"/>
+    <ellipse cx="292" cy="108" rx="34" ry="28"/>
+    <path d="M130-90C180-112 260-108 330-92L760-84 760 96 330 98C260 122 170 118 128 84Z"/>
+    <path d="M160-80C110-102 46-100 12-80-10-66-6-34 18-30 56-32 104-34 156-22Z"/>
+    <path d="M148 28C96 38 44 48 12 54-14 60-14 94 12 98 62 100 112 94 156 86Z"/>
+    <path d="M230-40C250-10 252 24 236 52" fill="none" stroke-width="8"/>
+    <ellipse cx="24" cy="-56" rx="15" ry="12" fill="#fcfffc" stroke-width="6"/>
+    <ellipse cx="22" cy="76" rx="15" ry="12" fill="#fcfffc" stroke-width="6"/>
+  </g>
+
+  <!-- pls no. am lode baring. -->
+  <path d="M70 520H330A44 44 0 0 1 374 564V680L456 720 374 740V806A44 44 0 0 1 330 850H70A44 44 0 0 1 26 806V564A44 44 0 0 1 70 520Z" fill="#fcfffc" stroke="#0c3630" stroke-width="9" stroke-linejoin="round"/>
+  <g class="h" font-size="66" fill="#1f3329" text-anchor="middle">
+    <text x="200" y="602">pls no.</text>
+    <text x="200" y="702">am lode</text>
+    <text x="200" y="800">baring.</text>
+  </g>
+</svg>

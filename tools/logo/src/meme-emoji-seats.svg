@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="1200" viewBox="0 0 1200 1200" role="img" aria-label="Caption, the launch form's ticker note: tickers fit in 13 bytes. an emoji takes more than one. On a deep green field stands a long low bench, a row of seven pink square cushions on a peach base with a small plate on its front that reads ticker. A big round plain yellow smiley with two dot eyes and a curved smile sprawls across six of the cushions, its little stubby feet kicked up. On the floor in front of the bench lie the fallen letter blocks T, I, C, E and R, tumbled at angles. Poomp the brick, in his oops pose with a sweat drop, is squeezed off the last cushion and tips over the end of the bench, holding up the missing letter block K. He says: 1 emoji. took al the seets.">
+<!-- Poomp's brick is copied from apps/web/components/brick-art.tsx (oops pose: its face, sweat drop and left arm; the
+     right arm is raised to hold up a letter block, drawn like the house arms) in the colours of app/globals.css.
+     It does not update itself: if poomp's drawing changes there, redraw him here. pump.fun is named in words only:
+     never draw its logo here. The caption quotes the launch form's note (lib/copy/p0.ts, bytes) in part.
+     The fonts are the nearest system stand-ins for the site's League Spartan and Patrick Hand. -->
+  <style>
+    .d { font-family: "Avenir Next", Futura, Impact, sans-serif; font-weight: 900; letter-spacing: -4px; }
+    .h { font-family: "Chalkboard SE", "Marker Felt", "Comic Sans MS", cursive; font-weight: 700; }
+  </style>
+  <defs>
+    <!-- poomp's body and eye whites (BrickBody, then the eyes of BrickFace) -->
+    <g id="poomp" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M-142-44C-142-70-128-84-104-84L80-86C92-86 100-80 100-68 100-56 106-48 118-48L124-48C134-48 142-40 142-30L140 50C140 72 126 84 104 84L-106 86C-128 86-142 74-142 52Z" fill="#fcfcfc" stroke="#0c3630" stroke-width="13"/>
+      <path d="M-142-44C-142-70-128-84-104-84L-8-85-2 85-106 86C-128 86-142 74-142 52Z" fill="#4ed290"/>
+      <path d="M122-30C128-4 126 38 122 56 120 66 106 68 106 58 110 28 110-6 106-32 106-42 120-40 122-30Z" fill="#bad2d2"/>
+      <path d="M-120 18C-124 42-116 60-98 66" fill="none" stroke="#2fa873" stroke-width="12"/>
+      <path d="M-114-56C-106-64-92-64-82-60" fill="none" stroke="#c9f5e0" stroke-width="9"/>
+      <path d="M-11-100 3 99" fill="none" stroke="#0c3630" stroke-width="10"/>
+      <path d="M-142-44C-142-70-128-84-104-84L80-86C92-86 100-80 100-68 100-56 106-48 118-48L124-48C134-48 142-40 142-30L140 50C140 72 126 84 104 84L-106 86C-128 86-142 74-142 52Z" fill="none" stroke="#0c3630" stroke-width="13"/>
+      <circle cx="-52" cy="-14" r="30" fill="#fcfcfc" stroke="#0c3630" stroke-width="9"/>
+      <circle cx="42" cy="-22" r="21" fill="#fcfcfc" stroke="#0c3630" stroke-width="9"/>
+    </g>
+    <!-- one letter block: a paper tile -->
+    <rect id="tile" x="-66" y="-66" width="132" height="132" rx="16" fill="#fcfffc" stroke="#0c3630" stroke-width="9"/>
+  </defs>
+
+  <!-- the deep field and the floor -->
+  <rect width="1200" height="1200" fill="#1f3329"/>
+  <rect y="858" width="1200" height="342" fill="#2c4638"/>
+  <path d="M0 858H1200" fill="none" stroke="#0c3630" stroke-width="8"/>
+
+  <!-- the caption: the launch form's note, in part -->
+  <g class="d" fill="#fcfffc" text-anchor="middle">
+    <text x="600" y="112" font-size="84">tickers fit in 13 bytes.</text>
+    <text x="600" y="206" font-size="66" style="letter-spacing:-2px">an emoji takes more than one.</text>
+  </g>
+
+  <!-- the bench: legs, then a row of cushions -->
+  <g stroke="#0c3630" stroke-width="9" stroke-linejoin="round">
+    <rect x="70" y="790" width="40" height="72" fill="#0c3630"/>
+    <rect x="1010" y="790" width="40" height="72" fill="#0c3630"/>
+    <rect x="40" y="644" width="149" height="84" rx="18" fill="#ffc7d4"/>
+    <rect x="189" y="644" width="149" height="84" rx="18" fill="#ffc7d4"/>
+    <rect x="338" y="644" width="149" height="84" rx="18" fill="#ffc7d4"/>
+    <rect x="487" y="644" width="149" height="84" rx="18" fill="#ffc7d4"/>
+    <rect x="636" y="644" width="149" height="84" rx="18" fill="#ffc7d4"/>
+    <rect x="785" y="644" width="149" height="84" rx="18" fill="#ffc7d4"/>
+    <rect x="934" y="644" width="149" height="84" rx="18" fill="#ffc7d4"/>
+  </g>
+
+  <!-- the smiley, sprawled over six cushions, stubby feet kicked up and shoving poomp off the end -->
+  <g stroke="#0c3630" stroke-linejoin="round" stroke-linecap="round">
+    <ellipse cx="440" cy="480" rx="370" ry="240" transform="rotate(-3 440 480)" fill="#ffe7a3" stroke-width="12"/>
+    <circle cx="340" cy="420" r="26" fill="#0c3630" stroke="none"/>
+    <circle cx="530" cy="410" r="26" fill="#0c3630" stroke="none"/>
+    <path d="M270 520C350 630 540 630 620 506" fill="none" stroke-width="15"/>
+    <path d="M730 600 800 584M770 520 808 468" fill="none" stroke-width="46"/>
+    <path d="M730 600 800 584M770 520 808 468" fill="none" stroke="#ffe7a3" stroke-width="26"/>
+    <rect x="-22" y="-36" width="44" height="72" rx="22" transform="translate(820 580) rotate(-12)" fill="#ffe7a3" stroke-width="9"/>
+    <rect x="-22" y="-36" width="44" height="72" rx="22" transform="translate(816 446) rotate(-60)" fill="#ffe7a3" stroke-width="9"/>
+  </g>
+
+  <!-- the bench's front rail, in front of the smiley, with its label plate -->
+  <g stroke="#0c3630" stroke-width="9" stroke-linejoin="round">
+    <rect x="28" y="712" width="1066" height="84" rx="12" fill="#ffd3b8"/>
+    <rect x="440" y="724" width="200" height="60" rx="10" fill="#fcfffc"/>
+    <circle cx="456" cy="754" r="5" fill="#0c3630" stroke="none"/><circle cx="624" cy="754" r="5" fill="#0c3630" stroke="none"/>
+  </g>
+  <text x="540" y="768" class="h" font-size="44" fill="#1f3329" text-anchor="middle">ticker</text>
+
+  <!-- the fallen letter blocks: T I C, a gap, E R -->
+  <g class="d" font-size="104" fill="#1f3329" text-anchor="middle" style="letter-spacing:0">
+    <g transform="translate(150 1000) rotate(-14)"><use xlink:href="#tile"/><text y="37">T</text></g>
+    <g transform="translate(340 1086) rotate(11)"><use xlink:href="#tile"/><text y="37">I</text></g>
+    <g transform="translate(520 980) rotate(-6)"><use xlink:href="#tile"/><text y="37">C</text></g>
+    <g transform="translate(790 1070) rotate(22)"><use xlink:href="#tile"/><text y="37">E</text></g>
+    <g transform="translate(990 980) rotate(-9)"><use xlink:href="#tile"/><text y="37">R</text></g>
+  </g>
+
+  <!-- poomp, oops, squeezed off the last cushion, holding up the K -->
+  <g transform="translate(996 668) rotate(18)" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M-130 26-174-8" fill="none" stroke="#0c3630" stroke-width="30"/><path d="M-130 26-174-8" fill="none" stroke="#4ed290" stroke-width="12"/>
+    <path d="M64-60 76-156" fill="none" stroke="#0c3630" stroke-width="30"/><path d="M64-60 76-156" fill="none" stroke="#fcfcfc" stroke-width="12"/>
+    <use xlink:href="#poomp"/>
+    <circle cx="-66" cy="-22" r="11" fill="#0c3630"/><circle cx="54" cy="-12" r="8" fill="#0c3630"/>
+    <path d="M-38 48C-24 36-10 58 6 48 22 38 38 58 56 42" fill="none" stroke="#0c3630" stroke-width="10"/>
+    <path d="M96-112C104-98 110-90 110-82 110-72 102-66 96-66 90-66 82-72 82-82 82-90 88-98 96-112Z" fill="#c9f5e0" stroke="#0c3630" stroke-width="7"/>
+    <g transform="translate(78 -200) rotate(-18) scale(0.66)" class="d" font-size="104" fill="#1f3329" text-anchor="middle" style="letter-spacing:0">
+      <use xlink:href="#tile"/><text y="37">K</text>
+    </g>
+  </g>
+
+  <!-- the speech bubble -->
+  <path d="M916 236H1136A40 40 0 0 1 1176 276V404A40 40 0 0 1 1136 444H1010L1000 444 920 530 950 444H916A40 40 0 0 1 876 404V276A40 40 0 0 1 916 236Z" fill="#fcfffc" stroke="#0c3630" stroke-width="9" stroke-linejoin="round"/>
+  <g class="h" font-size="48" fill="#1f3329" text-anchor="middle">
+    <text x="1026" y="290">1 emoji.</text>
+    <text x="1026" y="353">took al</text>
+    <text x="1026" y="416">the seets.</text>
+  </g>
+</svg>
