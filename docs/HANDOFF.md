@@ -1,6 +1,6 @@
 # Handoff, 2026-12-23
 
-Written by Claude Code so that another Claude Code session (another account, another machine) can carry on. Read `CLAUDE.md` at the root first: it holds the owner's standing rules. Then read section 0. It is the current state, and where a later section disagrees with it, section 0 is right. Sections 1 to 6 were written between 2026-12-03 and 2026-12-22; they keep the detail behind the mainnet plan and the open lists.
+Written by Claude Code so that another Claude Code session (another account, another machine) can carry on. Read `CLAUDE.md` at the root first: it holds the owner's standing rules. Then read section 0. It is the current state, and where a later section disagrees with it, section 0 is right. It also overrides two older lines of `CLAUDE.md`: start from `main`, not `growth-v3`, and home is the pulse index. Every rule in `CLAUDE.md` still holds. Sections 1 to 6 were written between 2026-12-03 and 2026-12-22; they keep the detail behind the mainnet plan and the open lists.
 
 ## 0. Start here
 
@@ -17,7 +17,7 @@ Written by Claude Code so that another Claude Code session (another account, ano
 - https://buildonpoomp.fun serves commit `fb5a045`: Render `bop-web`, deploy `dep-dclmjuijnfac73ehqm2g`, live since 06:29:58 UTC.
 - Home is the pulse index: the 565 coins that launched on pump.fun and are on Jupiter's verified list. A report for each is at `/check/<mint>`, and any other token can be looked up by address.
 - Checked on the live site: 33 whole tiles at 1440x900, 24 at 1280x720, 18 at 1024x768, 24 at 768x1024, 7 at 390x844, 5 at 360x740; no page scroll, no broken picture, no console error. Search and reports answer.
-- The first pass: the list appeared about three minutes after the deploy (the old server held the reader's lease until it stopped), and 378 of the 565 were scored within ten minutes of that: 74 strong signs, 259 some, 45 few. The rest were still being read.
+- The first pass: the list appeared about three minutes after the deploy (the old server held the reader's lease until it stopped), and 560 of the 565 coins were scored about 14 minutes after that: 82 strong signs, 387 some, 91 few.
 - Set on `bop-web`: `NEXT_PUBLIC_GROUNDWORK_ENABLED`, `GROUNDWORK_READER` and `DATABASE_URL` (typed by the owner). The build command also installs `packages/db`, and the pre-deploy command is `node ../../packages/db/migrate.ts`. Migrations 0000 to 0010 are applied, so never edit those files: a schema change is a new `0011_*.sql`.
 - Still off: launching, trading and poking a vault from the site; the coin scanner (`/scan` is 404); the keeper, which has no keys; poomp's posting job, parked on a yearly schedule.
 - On chain: nothing. The vault program was never deployed on devnet or mainnet.
@@ -49,7 +49,7 @@ Checks on `fb5a045`: site typecheck and lint clean; 489 of 489 site tests with a
 
 Small and useful, on the index (none started; ask the owner which first):
 
-1. Look at the finished first pass: the spread of verdicts, coins whose score looks wrong, how many sites fail. Then tune the ladders if one part does not separate coins.
+1. Look at the first pass: about seven coins in ten read "some signs", so the ladders may need tuning to separate them better. Look too for coins whose score looks wrong, and how many sites fail.
 2. Two rules to watch for fairness: a coin that moved to a new domain that never names it scores 0 for its website, and a repository counts only when its name, owner or home page matches the coin.
 3. The reader's memory and CPU on Render's 512 MB plan were not measured.
 4. Never checked: Lighthouse, a real phone, a screen reader, Safari and Firefox. The owner has not run `/review-animations`.
@@ -65,12 +65,20 @@ Lines `CLAUDE.md` should gain, for the owner to approve:
 
 1. Clone `darkbrewacc/buildonpoomp` and start a branch from `main`. All finished work is on `main`; `growth-v3` and `groundwork-index-home` hold nothing that `main` lacks.
 2. Read `CLAUDE.md`, this section, `docs/DEPLOY.md` section 14 (the index: switches, cost, off switches), then the last sections of `apps/web/.taste-skill/card.md`.
-3. Install in this order: `packages/sdk` (`npm ci && npm run build`), `packages/db` (`npm ci`), `apps/web` (`npm ci`). From `apps/web`: `npm run typecheck`, `npm run lint`, `npm test`. With PostgreSQL installed, `bash scripts/with-test-db.sh npm --prefix apps/web test` from the root also runs the database tests.
-4. To see the index with made-up coins, use `apps/web/scripts/seed-groundwork-demo.ts` on a throwaway database (its first comment says how).
-5. Sign-ins do not travel with the repository: the owner signs in to `gh` and to the Render CLI on the new machine.
-6. A push to `main` deploys the live site when `apps/web/**` or `packages/sdk/**` changed. Ask the owner before every push and every deploy.
+3. Needs Node 24 or later, and PostgreSQL (`initdb` and `pg_ctl` on the PATH) for the database tests. Install in this order: `packages/sdk` (`npm ci && npm run build`), `packages/db` (`npm ci`), `apps/web` (`npm ci`). From `apps/web`: `npm run typecheck`, `npm run lint`, `npm test`. With PostgreSQL installed, `bash scripts/with-test-db.sh npm --prefix apps/web test` from the root also runs the database tests. Expect 466 passed and 23 skipped without a database, 489 passed with one.
+4. To see the index with made-up coins, save this as a script outside the repository and run it from `apps/web` with `bash ../../scripts/with-test-db.sh bash <the script>`, then open http://127.0.0.1:3947. Ctrl-C stops it and deletes the throwaway database. Leave `GROUNDWORK_READER` unset.
 
-**Not in this repository, on purpose:** keys and passwords (Render and the owner hold them); the audit evidence (section 2: it goes to the auditor directly); the owner's personal Claude setup (`~/.claude`: the Website Build Standard and its skills); the chat history. This repository is public, so none of those may be added to it.
+   ```bash
+   export DATABASE_URL="$TEST_DATABASE_URL"
+   (cd ../../packages/db && node migrate.ts)
+   npx --no-install tsx scripts/seed-groundwork-demo.ts
+   NEXT_PUBLIC_GROUNDWORK_ENABLED=true npx --no-install next dev -H 127.0.0.1 -p 3947
+   ```
+
+5. Sign-ins do not travel with the repository: the owner signs in to `gh` and to the Render CLI on the new machine.
+6. A push to `main` deploys the live site when `apps/web/**` or `packages/sdk/**` changed (`render.yaml` also names `packages/db/**`). Ask the owner before every push and every deploy.
+
+**Not in this repository, on purpose:** keys and passwords (Render and the owner hold them); the audit evidence (section 2a, "Waiting on the owner", item 2: it goes to the auditor directly); the owner's personal Claude setup (`~/.claude`: the Website Build Standard and its skills); the chat history. This repository is public, so none of those may be added to it.
 
 ## 1. Where things stood on 2026-12-03
 
@@ -100,13 +108,13 @@ On 2026-12-02 the owner chose mainnet over a devnet-first launch. A read-only re
 - **Blocker for any mainnet keeper (KF1):** mainnet now carries version 1 transactions, which every transaction reader in the keeper and the SDK refuses, so the keeper would stop indexing a coin for good. The report lists every reader by file and line.
 - The longest waits are the owner's: an independent audit with fixes and a re-audit, and a legal review.
 
-**Next for Claude Code, needing no decision from the owner** (the report's IDs, in this order): KF1; then the keeper fixes KF2 to KF9; the A5 and A7 test lanes; CI and a verifiable build (A3, I5); the mainnet init and lookup-table script (G6); a signing tool for the hardware-wallet roles (K6); the M2 watcher; the M5 runbook; W1, site wording that says "devnet preview" only on devnet. The owner had not answered "start the fixes?"; later sessions did the items that need no decision on a local branch that is not pushed. Most of this list is now done there: see section 2a for what is done, what was checked and what is left.
+**Next for Claude Code, needing no decision from the owner** (the report's IDs, in this order): KF1; then the keeper fixes KF2 to KF9; the A5 and A7 test lanes; CI and a verifiable build (A3, I5); the mainnet init and lookup-table script (G6); a signing tool for the hardware-wallet roles (K6); the M2 watcher; the M5 runbook; W1, site wording that says "devnet preview" only on devnet. The owner had not answered "start the fixes?"; later sessions did the items that need no decision, and that work is on `main` since 2026-12-22. Most of this list is now done: see section 2a for what is done, what was checked and what is left.
 
 **Needs the owner's decisions first:** the program changes PF2, PF5, PF7, the rest of PF4, P1 and P2 (the report's section 5, decisions 3, 5, 6, 7, 8 and 19). PF3, PF6 and the SA-2 half of PF4 needed no decision and are on the branch. Decision 20 (post-quantum) is settled: on 2026-12-04 the owner chose to store only the F7 claim key's hash, and that program change is on the branch (section 2a). Every program change must land before the audit freeze.
 
 **The owner's own list:** quotes from two or three firms that audit Solana programs; a lawyer; RPC accounts; hardware wallets; naming the admin holder, a different guardian holder, the multisig signers and an epoch reader; the platform fee; whether holder rewards are in the first mainnet release.
 
-**The review's evidence files** (scripts, simulations, mainnet reads, a local proof for U1) are not in git on purpose: the repository is public and one of them demonstrates an unfixed weakness. On 2026-12-02 they sat on the owner's Mac in `.audit-evidence/2026-12-02/` inside the old session's folder (excluded from git), which is deleted with that session unless the owner moves it. They are for the auditor, handed over directly. Everything else needed to carry on is in the report.
+*(A copy has been kept outside git on the owner's Mac since: section 2a, item 2 under "Waiting on the owner".)* **The review's evidence files** (scripts, simulations, mainnet reads, a local proof for U1) are not in git on purpose: the repository is public and one of them demonstrates an unfixed weakness. On 2026-12-02 they sat on the owner's Mac in `.audit-evidence/2026-12-02/` inside the old session's folder (excluded from git), which is deleted with that session unless the owner moves it. They are for the auditor, handed over directly. Everything else needed to carry on is in the report.
 
 ## 2a. The mainnet-prep work, as of 2026-12-04 (then a local branch; on `main` since)
 
@@ -333,6 +341,8 @@ Newest first:
 Each commit message says what was measured. `apps/web/.taste-skill/card.md` has the design reasoning for each.
 
 ## 4. Known small issues on the live site
+
+*Written 2026-12-02 for the old home. Since 2026-12-23 home is the pulse index and the old pitch sits in the "how" panel, so recheck every item about home's layout before working on it.*
 
 - On phones 320 to 355px wide, poomp's right edge is cut off by the card.
 - On phones and tablets, poomp's focus ring is a short pill across his middle, not around him.

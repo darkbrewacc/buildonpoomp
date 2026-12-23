@@ -640,7 +640,7 @@ The pulse index (code name groundwork, `apps/web/lib/groundwork/`; called the bu
 
 ### 14.1 What the owner sets to turn it on
 
-All three are on `bop-web`, and all three are `sync: false` in `render.yaml`, so a blueprint sync never changes them.
+All three belong on `bop-web` (on 2026-12-23 the two switches are set there and `GITHUB_TOKEN` is not), and all three are `sync: false` in `render.yaml`, so a blueprint sync never changes them.
 
 | Variable | What to enter | Which button |
 |---|---|---|
@@ -664,13 +664,13 @@ Nothing extra at Render's list prices: there is no new service, no cron job and 
 
 ### 14.3 Running it
 
-- **One reader at a time.** The reader takes a 60 second lease in `gw_meta` every tick (2.5 seconds). `bop-web` runs one instance; during a deploy the old and the new server overlap for a moment, and whichever does not hold the lease does nothing until the other stops.
+- **One reader at a time.** The reader takes a 60 second lease in `gw_meta` every tick (2.5 seconds). `bop-web` runs one instance; during a deploy the old and the new server overlap for a moment, and whichever does not hold the lease does nothing until the other stops (seen on 2026-12-23: about three minutes from the deploy to the first list).
 - **Paces.** The verified list every 30 minutes; one coin's own website at most every 2.5 seconds, read again after a day (a coin with no site of its own costs no request); GitHub read again after a day and only while the hour's budget has room; a picture read again after 30 days.
 - **A change of scoring rule** (`RULES_VERSION` in `lib/groundwork/score.ts`) needs nothing from the owner (it is 2 since the index is about pump.fun coins): the reader sees that the stored version differs, scores every row again in batches, and then records the new version.
 - **A token a visitor asks for** that the index does not hold waits as a lookup (25 at most unread, 5,000 at most in all) and is read ahead of the list. An address Jupiter does not know is dropped again.
 
 - **Coming from the first version.** A database that ran the builder index holds about 1,500 rows of its longer list with no launchpad. They leave the list, the counts and the search the moment this version is deployed, and stay stored; the first tick after the deploy reads Jupiter's list and lists the pump.fun coins. Until that tick (the new server can wait up to about 60 seconds for the old one's lease) home says "Nothing has been read yet." No migration is needed: `links`, `links_at` and `contributors` stay in `gw_tokens`, unused.
-- **How long a first pass takes.** Simulated, not measured on Render: the real loop, store and rules on a local database with made-up site delays scored all 565 coins in 13 minutes at 2 seconds a site, and in 53 minutes with every site timing out. A coin whose site links to code can take longer without a GitHub token. On Render, on 2026-12-23, the list appeared about three minutes after the deploy and 378 of 565 coins were scored within ten minutes of that; the end of the pass was not timed.
+- **How long a first pass takes.** Simulated, not measured on Render: the real loop, store and rules on a local database with made-up site delays scored all 565 coins in 13 minutes at 2 seconds a site, and in 53 minutes with every site timing out. A coin whose site links to code can take longer without a GitHub token. On Render, on 2026-12-23, 560 of the 565 coins were scored about 14 minutes after the list appeared.
 
 Off switches (adds to 8.2):
 
@@ -685,4 +685,3 @@ Off switches (adds to 8.2):
 - On Render: the reader's memory and CPU on the 512 MB plan, and how much of the 1 GB disk the index takes.
 - How many coins' sites answer and link to code over a whole pass, and so the final spread of verdicts; GitHub's budget with and without a token.
 - That `register()` in `apps/web/instrumentation.ts` is called once on a `next start` server and not during `next build`: read from the Next.js 16 guide and source, not run.
-- Two servers overlapping during a deploy were seen once, on 2026-12-23: the new one waited for the old one's lease, as designed.
