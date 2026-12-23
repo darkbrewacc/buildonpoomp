@@ -1,6 +1,6 @@
 # Handoff, 2026-12-23
 
-Written by Claude Code so that another Claude Code session (another account, another machine) can carry on. Read `CLAUDE.md` at the root first: it holds the owner's standing rules. Then read section 0. It is the current state, and where a later section disagrees with it, section 0 is right. It also overrides two older lines of `CLAUDE.md`: start from `main`, not `growth-v3`, and home is the pulse index. Every rule in `CLAUDE.md` still holds. Sections 1 to 6 were written between 2026-12-03 and 2026-12-22; they keep the detail behind the mainnet plan and the open lists.
+Written by Claude Code so that another Claude Code session (another account, another machine) can carry on. Read `CLAUDE.md` at the root first: it holds the owner's standing rules. Then read section 0. It is the current state, and where a later section disagrees with it, section 0 is right. Sections 1 to 6 were written between 2026-12-03 and 2026-12-22; they keep the detail behind the mainnet plan and the open lists.
 
 ## 0. Start here
 
@@ -55,11 +55,6 @@ Small and useful, on the index (none started; ask the owner which first):
 4. Never checked: Lighthouse, a real phone, a screen reader, Safari and Firefox. The owner has not run `/review-animations`.
 
 Large, and waiting on the owner: everything in "Waiting on the owner" (section 2a), led by the audit, the legal review and the platform fee.
-
-Lines `CLAUDE.md` should gain, for the owner to approve:
-
-- Home is the pulse index while `NEXT_PUBLIC_GROUNDWORK_ENABLED` is on. The index shows no price and no market cap, and "It is not advice." stands beside its scores.
-- Work starts from `main`. `CLAUDE.md` still names `growth-v3`, which is behind `main` and fully contained in it.
 
 ### 0.5 How to carry on from another account
 
