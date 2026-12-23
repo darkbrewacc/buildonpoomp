@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { PublicKey } from "@solana/web3.js";
 import type { SafetyCheck, SafetyResult } from "@bop/sdk";
 import {
-  HOME_BATCH, PRICE_MAX_AGE_SECS, QUOTE_USDC, QUOTE_WSOL, TONES, ageParts, ageShort, ageSpoken, clockText, coinScoreView, compactFigure, factsParams, homeLinks, homeMessage,
+  HOME_BATCH, HOME_LIST_PATH, PRICE_MAX_AGE_SECS, QUOTE_USDC, QUOTE_WSOL, TONES, ageParts, ageShort, ageSpoken, clockText, coinScoreView, compactFigure, factsParams, homeLinks, homeMessage,
   homePageStatus, homePastEnd, homePin, homeShortTop, homeTile, listPath, mcOf, mcRuleLine, reasonOf, rowKey, ruleLines, safetyFactsOf, scanCoinPath, scanPicturePath,
   scoreRead, tileScore, toneOf, usdMicro, visibleWindow,
   type HomeCoin, type HomeList, type HomeTile, type ScanPage, type ScanScoreFacts, type Scoring, type ScoreRead,
@@ -366,6 +366,8 @@ test("the pager's links come from the tiles shown, and a link with nowhere to go
     const none = homeLinks(l, visibleWindow("first", l.tiles.length, 24));
     assert.ok(none.newer.off && none.older.off);
   }
+  // every address starts at the one path lib/scan-link.ts gives: home here, /scan with both switches on (test/groundwork-screens.test.ts)
+  assert.equal(HOME_LIST_PATH, "/");
   // the pinned page at the newest end: "newest" is off there too
   const pinned = list({ filter: "all", dir: "from", cursor: rowKey(tiles[0]) }, tiles, { olderExists: true });
   assert.equal(homeLinks(pinned, shown).newest.off, true);

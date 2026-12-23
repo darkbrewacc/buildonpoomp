@@ -12,6 +12,7 @@ that has been applied anywhere: the runner compares checksums and refuses.
 | `0007_scanner_labels.sql` | the scanner's labelled wallets and its network (`docs/SCANNER.md` section 8): `scan_holders.labelled` (the labelled wallets that held the coin in the same read, at most 500), `scan_cursors.cluster` (the network a source reads), `'provider'` as a third `wallet_labels.source_kind`, and `scan_identity_checks` (which addresses the identity lookup was asked about, when, and yes or no). |
 | `0008_scanner_signals.sql` | the scanner's facts about how a coin was bought (`docs/SCANNER.md`): `scan_trades.tx_index` and `fee_payer` (where the transaction sat in its block, who paid its fee), `scan_coins.creator_sender` and `created_tx_index` with an index on `creator`, six columns on `scan_wallets` (the first buy's position, fee payer, amount and tip, and the slots of the first and the newest sale), `scan_holders.early` and `early_capped` (what the coin's early wallets held in the same read, at most 500), and two tables of what a provider's documented wallet lookups answered: `scan_funders` (the first funder of a wallet) and `scan_wallet_values` (what the provider values a wallet's holdings at, in US dollars). |
 | `0009_scanner_prices.sql` | the price of the scanner's quote token in US dollars, and one index (the owner's decision of 2026-12-09 on market caps and the safety score): `scan_quote_prices` (one row per quote mint, the newest Pyth SOL/USD read the keeper took, as the integers Pyth stores, with the account, feed, network and slots it was read at) and `scan_coins_sender_idx` on `scan_coins (creator_sender, created_slot DESC, mint)` (the other coins one wallet sent the creation of). |
+| `0010_groundwork.sql` | the builder index (code name groundwork, `apps/web/lib/groundwork/`): `gw_tokens` (one row per token the index reads: what Jupiter's verified list, CoinGecko, the project's own website and GitHub said, each as JSON with the time it was read, the score from 0 to 100 and the verdict made from them, the 52 weeks of commits, and the reader's own 96 px copy of the token's picture) and `gw_meta` (a few named values the background reader keeps: the version of the scoring rules, its lease). Two indexes for the list's order, four for the reader's queues and one for visitors' lookups. No market figure is stored. |
 
 Notes on `0005_growth_v3.sql`:
 
@@ -64,6 +65,21 @@ Notes on `0009_scanner_prices.sql`:
 - `posted_slot` is NULL when a read does not give it. `read_slot` is the slot of the node's answer, `read_at` the keeper's clock, `account` the price feed account read and `feed_id` the feed id it carried (64 hex digits).
 - `scan_coins_sender_idx` is partial (`WHERE creator_sender IS NOT NULL`): a coin stored before `0008` has no sender on file and is not in it. The count of a coin's other coins by its creator still uses `scan_coins_creator_idx` of `0008`.
 - No column says anything about a wallet, nothing of a provider's answer is kept, and no column holds a key. The price is read from the chain through the scanner's own node, not from Pyth's web service.
+
+Notes on `0010_groundwork.sql`:
+
+- It needs no earlier migration: two new tables and seven indexes, all `IF NOT EXISTS`, so piping the file in again changes nothing. It changes no table that exists, inserts no row, drops nothing and references no other table (a token of the index needs no coin, no vault and no scanner row).
+- **No market figure is stored**: no price, market cap, volume or liquidity, in a column or inside `gw_tokens.market`. `priority` is the reading order only (the reader ranks the listed tokens into it, a visitor's lookup gets 1,000,000 until it was read and 0 after that, a token that left the list gets 0); it is never printed.
+- **NULL means not read, never zero and never "none".** `market_at`, `links_at`, `site_at` and `dev_at` say when each source was last read. `site` NULL with `site_at` set is "no website named"; `dev` NULL with `dev_at` set is "no public code found"; `icon` NULL with `icon_at` set is "tried, and there is no picture". `score` is NULL until every source was read, and `verdict` is `scanning` until then.
+- `market`, `links`, `site` and `dev` are JSON in the shapes of `apps/web/lib/groundwork/types.ts` (`Market`, `Links`, `Site`, `Dev`). The table does not read inside them. `score`, `verdict`, `commits90`, `pushed_at`, `confirmed`, `weeks` and `contributors` are made from them by `apps/web/lib/groundwork/score.ts` and stored beside them so the list can be ordered, filtered and printed without opening the JSON.
+- `weeks` is exactly 52 entries (commits per week, oldest first) or NULL; the CHECK counts the entries. The store pads a shorter history at its old end with zeros and keeps the newest 52 of a longer one.
+- `symbol` and `name` are a stranger's text, cut at 100 letters by the store. The site prints either only when it passes the house word rule (`shownName`, `shownSymbol` in `apps/web/lib/scan.ts`); a refused one reads as a shortened address.
+- `source` is `list` (on Jupiter's verified list) or `lookup` (a visitor asked for the address). At most 25 lookups wait unread at once (`dev_at IS NULL`) and at most 5,000 exist; the store counts both under one advisory lock before it inserts, and at 5,000 the read lookup asked for longest ago (`asked_at`) is deleted to make room. A lookup Jupiter does not know is deleted again, so is one nobody asked for in 30 days, and one that later appears on the verified list and has been read becomes `list`.
+- A listed token that leaves the verified list stays stored, with `verified` false inside `market` and priority 0. A read of the list with fewer than half as many tokens as are stored as listed marks none.
+- `icon` is at most 65,536 bytes (a CHECK): the reader's own 96 px still WebP, served from this site's origin. The picture's address in `market` is never sent to a browser.
+- `gw_meta.value` is short text. `reader_lease` holds `<process id> <expiry in milliseconds>`, and its `updated_at` is when a reader last took or renewed it, which the site prints as "the reader last worked here". No row: no reader has run against this database.
+- The list's order is `score DESC NULLS LAST, priority DESC, mint`, which is `gw_tokens_rank_idx`; under one verdict it is `gw_tokens_verdict_rank_idx`. Only a token on the verified list is in the list, its counts and a search by name (`source = 'list' AND market_at IS NOT NULL AND (market ->> 'verified') IS DISTINCT FROM 'false'`): a lookup, or a token that left the list, is found by its whole address and has its own report.
+- The site and code queues put every token never read before any re-read (`gw_tokens_site_queue_idx`, `gw_tokens_dev_queue_idx`); links and pictures go by priority first.
 
 Queries the website needs:
 
@@ -130,5 +146,21 @@ ON CONFLICT (quote_mint) DO UPDATE SET price = EXCLUDED.price, conf = EXCLUDED.c
   posted_slot = EXCLUDED.posted_slot, read_slot = EXCLUDED.read_slot, read_at = EXCLUDED.read_at, account = EXCLUDED.account,
   feed_id = EXCLUDED.feed_id, cluster = EXCLUDED.cluster, source = EXCLUDED.source
 WHERE scan_quote_prices.publish_time < EXCLUDED.publish_time;
+-- builder index: one page of the list ($1 = how many, $2 = from which row), and the same under one verdict ($3)
+SELECT mint, name, symbol, score, verdict, commits90, pushed_at, confirmed, weeks, contributors, icon IS NOT NULL AS has_icon
+  FROM gw_tokens WHERE source = 'list' AND market_at IS NOT NULL AND (market ->> 'verified') IS DISTINCT FROM 'false'
+ ORDER BY score DESC NULLS LAST, priority DESC, mint LIMIT $1 OFFSET $2;
+SELECT mint FROM gw_tokens WHERE source = 'list' AND market_at IS NOT NULL AND (market ->> 'verified') IS DISTINCT FROM 'false' AND verdict = $3
+ ORDER BY score DESC NULLS LAST, priority DESC, mint LIMIT $1 OFFSET $2;
+-- builder index: how many tokens of each verdict are listed
+SELECT verdict, count(*)::int AS n FROM gw_tokens WHERE source = 'list' AND market_at IS NOT NULL AND (market ->> 'verified') IS DISTINCT FROM 'false' GROUP BY verdict;
+-- builder index: the next token whose links are to be read ($1 = read before this time counts as stale)
+SELECT mint FROM gw_tokens WHERE market_at IS NOT NULL AND (links_at IS NULL OR links_at < $1)
+ ORDER BY priority DESC, links_at ASC NULLS FIRST, mint LIMIT 1;
+-- builder index: the next token whose code is to be read: one never read before any re-read ($1 as above)
+SELECT mint FROM gw_tokens WHERE links_at IS NOT NULL AND site_at IS NOT NULL AND (dev_at IS NULL OR dev_at < $1)
+ ORDER BY (dev_at IS NULL) DESC, priority DESC, dev_at, mint LIMIT 1;
+-- builder index: when a reader last worked here (no row: none has)
+SELECT updated_at FROM gw_meta WHERE key = 'reader_lease';
 ```
 

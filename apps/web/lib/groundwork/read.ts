@@ -1,0 +1,201 @@
+// The builder index's reads for the site: one page of the list and one token's report, from gw_tokens and gw_meta
+// (packages/db/migrations/0010_groundwork.sql). Server only. A page view asks no outside service anything: everything
+// here is a row the background reader stored. Cached like lib/scan-read.ts ("use cache"), under the tag "groundwork".
+// A read that fails answers "down" and the page prints no figure: never a guess.
+//
+// Strangers' words: a token's name and ticker, a repository's name and a site's host are text a stranger chose. A
+// name or a ticker is printed only through the house word rule (lib/scan.ts, shownName and shownSymbol, with the list
+// lib/scan-read.ts reads); a refused name reads as a short address, and with no word list every name does. A
+// repository's name and a site's host that do not pass are taken out of the facts before they leave this file, and
+// the copy deck then words the row without them.
+import "server-only";
+import { cacheLife, cacheTag } from "next/cache";
+import { hasHouseWord, shownName, shownSymbol, shownText, type HouseWords } from "../scan";
+import { houseWords } from "../scan-read";
+import { databaseConfigured, transaction, type Tx } from "../server/db";
+import { shortMint } from "./format";
+import { lettersOf, reportPath, toneOf } from "./list";
+import { META_KEYS, coingeckoPage, fromInside, githubPage, httpsLink, isoOf, malformedFacts, searchWords, toTokenRow, verdictParam, type DbTokenRow } from "./rows";
+import { grade } from "./score";
+import { LISTED } from "./store";
+import {
+  CRITERIA, INDEX_BATCH, INDEX_FILTERS, type Check, type Grades, type IndexCounts, type IndexList, type IndexPage, type IndexReport, type IndexTile, type TokenRow, type Verdict,
+} from "./types";
+
+/** The tag every read of the index carries. */
+export const GROUNDWORK_TAG = "groundwork";
+
+// How long a read is served, in seconds (lib/scan-read.ts has the same two). The reader stores a fact every few
+// seconds at most, so a list up to 20 seconds old is the list. A read that could not be made is tried again sooner.
+const FRESH = { stale: 30, revalidate: 20, expire: 3600 } as const;
+const RETRY = { stale: 30, revalidate: 5, expire: 3600 } as const;
+
+// Everything one view prints is read in one transaction that sees one snapshot and may write nothing, so a count and
+// the list it counts can never come from either side of one of the reader's writes.
+const snapshot = <T>(work: (q: Tx) => Promise<T>): Promise<T> => transaction(async (q) => {
+  await q("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+  return work(q);
+});
+
+type ListRow = DbTokenRow;
+const COLUMNS = `t.mint, t.symbol, t.name, t.priority, t.score, t.verdict, t.commits90, t.pushed_at, t.confirmed, t.weeks, t.contributors,
+         t.market, t.links, t.site, t.dev, t.market_at, t.links_at, t.site_at, t.dev_at, t.scored_at, t.icon IS NOT NULL AS has_icon`;
+// The list, its counts and a search by name or ticker hold the tokens on Jupiter's verified list and no other (LISTED,
+// store.ts). A visitor's lookup and a token that left the list are found by their whole address only. $1: the verdict, or NULL for all. $2: the search
+// words ('' for none), matched inside the name and the ticker without case, or as the whole address.
+const MATCH = `(${LISTED} OR t.mint = $2)
+     AND ($1::text IS NULL OR t.verdict = $1)
+     AND ($2 = '' OR position(lower($2) in lower(t.name)) > 0 OR position(lower($2) in lower(t.symbol)) > 0 OR t.mint = $2)`;
+const ORDER = "ORDER BY t.score DESC NULLS LAST, t.priority DESC, t.mint";
+const COUNTS_SQL = `SELECT t.verdict, count(*)::int AS n FROM gw_tokens t WHERE ${LISTED} GROUP BY t.verdict`;
+const TOTAL_SQL = `SELECT count(*)::int AS n FROM gw_tokens t WHERE ${MATCH}`;
+const PAGE_SQL = `SELECT ${COLUMNS} FROM gw_tokens t WHERE ${MATCH} ${ORDER} LIMIT $3 OFFSET $4`;
+const HELD_SQL = "SELECT EXISTS (SELECT 1 FROM gw_tokens t WHERE t.mint = $1) AS held";
+const ONE_SQL = `SELECT ${COLUMNS} FROM gw_tokens t WHERE t.mint = $1`;
+// The time of the read (inside the snapshot now() is when it began) and when a reader last took or renewed its lease.
+const STAND_SQL = "SELECT now() AS read_at, (SELECT m.updated_at FROM gw_meta m WHERE m.key = $1) AS seen_at";
+type StandRow = { read_at: Date; seen_at: Date | null };
+
+const countsOf = (rows: { verdict: string; n: number }[]): IndexCounts => {
+  const counts = Object.fromEntries(INDEX_FILTERS.map((f) => [f, 0])) as IndexCounts;
+  for (const r of rows) {
+    if (r.verdict === "all" || !Object.hasOwn(counts, r.verdict)) continue;
+    counts[r.verdict as Verdict] = Number(r.n);
+    counts.all += Number(r.n);
+  }
+  return counts;
+};
+
+/** One line for the stored rows of a read that did not hold what they are written to hold (rows.ts, malformedFacts). It names the first by its address and prints nothing that was stored. */
+function noteMalformed(rows: ListRow[]): void {
+  const bad = rows.filter((r) => malformedFacts(r).length > 0);
+  if (bad.length > 0) console.error("groundwork: stored rows that do not read as written, shown as not read yet:", bad.length, "first:", bad[0].mint, malformedFacts(bad[0]).join(", "));
+}
+
+/** One token as a row of the list may show it. The verdict and the score are the stored ones the list is ordered by; the five criteria are graded from the stored facts. */
+function tileOf(row: TokenRow, contributors: number | null, grades: Grades, words: HouseWords | null): IndexTile {
+  const name = shownName(row.name, words) ?? shortMint(row.mint);
+  const ticker = shownSymbol(row.symbol, words);
+  const scores = new Map(grades.criteria.map((c) => [c.key, c.score]));
+  return {
+    mint: row.mint, href: reportPath(row.mint), name, ticker, listed: row.market ? row.market.verified : null, letters: lettersOf(name, ticker), tone: toneOf(row.mint), icon: row.hasIcon,
+    verdict: row.verdict, score: row.score, commits90: row.commits90, contributors: row.weeks !== null && typeof contributors === "number" ? contributors : null, pushedAt: row.pushedAt, weeks: row.weeks, confirmed: row.confirmed,
+    criteria: CRITERIA.map((key) => ({ key, score: scores.get(key) ?? null })),
+  };
+}
+
+/**
+ * One page of the list: up to INDEX_BATCH tokens from `page.from`, highest score first, with the count of each
+ * filter and of what this filter and these words match, all out of one snapshot. Only tokens on the verified list are
+ * in it, unless the words are the whole address of another token the index holds: that one row comes back alone. A `from` past the end reads the
+ * last page, and the page that comes back names the row it really starts at. Words that are a whole token address
+ * the index does not hold come back as `unknownMint`, so the page can offer to read it.
+ */
+export async function readIndexList(page: IndexPage): Promise<IndexList> {
+  "use cache";
+  cacheTag(GROUNDWORK_TAG);
+  const { words, mint } = searchWords(page.q);
+  const verdict = verdictParam(page.show);
+  const asked: IndexPage = { show: verdict ?? "all", q: words, from: Number.isSafeInteger(page.from) && page.from > 0 ? page.from : 0 };
+  const none = (state: "off" | "down"): IndexList => ({ state, page: asked, tiles: [], total: 0, counts: null, readAt: new Date().toISOString(), readerSeenAt: null, unknownMint: null });
+  if (!databaseConfigured()) {
+    cacheLife(RETRY);
+    return none("off");
+  }
+  try {
+    const read = await snapshot(async (q) => {
+      const [stand] = await q<StandRow>(STAND_SQL, [META_KEYS.lease]);
+      const counts = countsOf(await q<{ verdict: string; n: number }>(COUNTS_SQL));
+      const [{ n }] = await q<{ n: number }>(TOTAL_SQL, [verdict, words]);
+      const total = Number(n);
+      const from = fromInside(asked.from, total, INDEX_BATCH);
+      const rows = total === 0 ? [] : await q<ListRow>(PAGE_SQL, [verdict, words, INDEX_BATCH, from]);
+      const [held] = mint === null ? [{ held: true }] : await q<{ held: boolean }>(HELD_SQL, [mint]);
+      return { stand, counts, total, from, rows, unknown: mint !== null && held?.held !== true ? mint : null };
+    });
+    const list = houseWords();
+    const nowMs = read.stand.read_at.getTime();
+    noteMalformed(read.rows);
+    const tiles = read.rows.map((r) => {
+      const row = toTokenRow(r);
+      return tileOf(row, r.contributors, grade(row, nowMs), list);
+    });
+    cacheLife(FRESH);
+    return {
+      state: read.counts.all === 0 && read.total === 0 ? "empty" : "ok", page: { ...asked, from: read.from }, tiles, total: read.total, counts: read.counts,
+      readAt: read.stand.read_at.toISOString(), readerSeenAt: isoOf(read.stand.seen_at), unknownMint: read.unknown,
+    };
+  } catch (error) {
+    console.error("groundwork list read failed:", error instanceof Error ? error.message : error);
+    cacheLife(RETRY);
+    return none("down");
+  }
+}
+
+/** A repository's name as it may be printed: it passes the rule a token's name passes, or it is not printed. */
+const shownRepo = (raw: unknown, words: HouseWords | null): string | null => shownText(raw, 100, words);
+/** A site's host as it may be printed: any host, unless it holds a word of the house list (or the list was not read). */
+const shownHost = (raw: unknown, words: HouseWords | null): string | null => (typeof raw === "string" && raw !== "" && words && !hasHouseWord(raw, words) ? raw : null);
+/**
+ * The grades with every stranger's word that may not be printed taken out of the checks' figures: a repository's
+ * name and a site's host become null, which the copy deck words without them. Nothing else of a check changes.
+ */
+function printable(grades: Grades, words: HouseWords | null): Grades {
+  const clean = (c: Check): Check => {
+    const args = { ...c.args };
+    if (typeof args.repo === "string") args.repo = shownRepo(args.repo, words);
+    if (typeof args.host === "string") args.host = shownHost(args.host, words);
+    return { ...c, args };
+  };
+  return { ...grades, criteria: grades.criteria.map((c) => ({ ...c, checks: c.checks.map(clean) })) };
+}
+
+/**
+ * One token's report: its tile, its grades as facts, where the facts came from and when each source was read.
+ * `missing`: the index does not hold the address (the page may offer to read it), or the text is not an address, and
+ * then no text is echoed back. A lookup that waits to be read is held, and reports as not read yet.
+ */
+export async function readIndexReport(mint: string): Promise<IndexReport> {
+  "use cache";
+  const asked = searchWords(mint).mint;
+  if (asked === null || asked !== mint) {
+    cacheTag(GROUNDWORK_TAG);
+    cacheLife(RETRY);
+    return { state: "missing", mint: "" };
+  }
+  cacheTag(GROUNDWORK_TAG, `${GROUNDWORK_TAG}:${asked}`);
+  if (!databaseConfigured()) {
+    cacheLife(RETRY);
+    return { state: "off" };
+  }
+  try {
+    const read = await snapshot(async (q) => {
+      const [stand] = await q<StandRow>(STAND_SQL, [META_KEYS.lease]);
+      const [row] = await q<ListRow>(ONE_SQL, [asked]);
+      return { stand, row };
+    });
+    if (!read.row) {
+      cacheLife(RETRY);
+      return { state: "missing", mint: asked };
+    }
+    const list = houseWords();
+    noteMalformed([read.row]);
+    const row = toTokenRow(read.row);
+    const grades = grade(row, read.stand.read_at.getTime());
+    cacheLife(FRESH);
+    return {
+      state: "ok", tile: tileOf(row, read.row.contributors, grades, list), grades: printable(grades, list),
+      sources: {
+        website: httpsLink(row.site?.url) ?? httpsLink(row.market?.website) ?? httpsLink(row.links?.cgHomepage),
+        repository: githubPage(row.dev?.url), coingecko: coingeckoPage(row.links?.cgId),
+      },
+      repos: (Array.isArray(row.dev?.repos) ? row.dev.repos : []).map((r) => shownRepo(r, list)).filter((r): r is string => r !== null),
+      times: { market: row.marketAt, links: row.linksAt, site: row.siteAt, dev: row.devAt, scored: row.scoredAt },
+      readAt: read.stand.read_at.toISOString(),
+    };
+  } catch (error) {
+    console.error("groundwork report read failed:", error instanceof Error ? error.message : error);
+    cacheLife(RETRY);
+    return { state: "down" };
+  }
+}

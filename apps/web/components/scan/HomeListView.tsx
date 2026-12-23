@@ -5,7 +5,7 @@ import { usePanel } from "@/components/shell/PanelSwitcher";
 import { ArrowLeftIcon, ChevronLeftIcon, ChevronRightIcon } from "@/components/ui/icons";
 import { FILTERS, SCAN } from "@/lib/copy/scan";
 import { MCAP, SCORE } from "@/lib/copy/score";
-import { SCAN_FILTERS, homeLinks, homeMessage, homePageStatus, homePin, homeShortTop, listPath, visibleWindow, type HomeList, type HomeTile } from "@/lib/scan";
+import { HOME_LIST_PATH, SCAN_FILTERS, homeLinks, homeMessage, homePageStatus, homePin, homeShortTop, listPath, visibleWindow, type HomeList, type HomeTile } from "@/lib/scan";
 import { CopyAddress } from "./CopyAddress";
 import { ScanAge, useListClock } from "./ScanAge";
 import { OpenLink, ReturnFocus, TurnLink } from "./ScanLinks";
@@ -93,7 +93,7 @@ export function HomeListView({ list, live, foot }: { list: HomeList; live: boole
   useEffect(() => {
     if (!live || current !== "top" || !Number.isFinite(fit)) return;
     const top = homeShortTop(list, fit);
-    if (!top || window.location.pathname !== "/") return;
+    if (!top || window.location.pathname !== HOME_LIST_PATH) return;
     const to = `${listPath(top)}${window.location.hash}`;
     startTransition(() => router.replace(to, { scroll: false }));
   }, [live, current, fit, list, router]);

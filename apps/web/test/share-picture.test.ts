@@ -9,6 +9,7 @@
 // Run from apps/web (as `npm test` does): paths below are relative to it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import ts from "typescript";
@@ -42,6 +43,27 @@ test("home passes the root's share picture on to its own openGraph and twitter, 
   // with no picture above it, home names none instead of failing
   const bare = await homeMetadata({}, parentWith(null));
   assert.deepEqual([bare.openGraph?.images, bare.twitter?.images], [undefined, undefined]);
+});
+
+test("home's title is the launcher's until the builder index has home, and the index's page keeps the picture too", async () => {
+  const meta = await homeMetadata({}, parentWith({ images: PICTURE }));
+  assert.equal((meta.title as { absolute: string }).absolute, "build on poomp: launch on pump.fun, on your own terms");
+  assert.match(meta.description as string, /^Write your own fee rules on an independent launcher\. Your coin lives on pump\.fun; its creator fees go to a vault that buys back, burns and pays holders by rules you lock at launch\. /);
+  // The switches are read once a process, so the page with the index on is read in one of its own.
+  const script = `(async () => {
+    const page = await import("./app/(site)/page.tsx");
+    const { META } = await import("./lib/copy/groundwork-screens-home.ts");
+    const meta = await (page.generateMetadata ?? page.default.generateMetadata)({}, Promise.resolve({ openGraph: { images: ${JSON.stringify(PICTURE)} } }));
+    console.log(JSON.stringify({ meta, META }));
+  })();`;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("NEXT_PUBLIC_")));
+  const run = spawnSync(process.execPath, ["--import", "tsx", "--eval", script], { env: { ...env, NEXT_PUBLIC_GROUNDWORK_ENABLED: "true" } as unknown as NodeJS.ProcessEnv, encoding: "utf8", timeout: 120_000 });
+  assert.equal(run.status, 0, run.stderr);
+  const { meta: index, META } = JSON.parse(run.stdout.trim().split("\n").at(-1) as string);
+  assert.deepEqual([index.title.absolute, index.openGraph.title, index.twitter.title], [META.title, META.title, META.title]);
+  assert.ok(index.description.startsWith(META.description) && /not affiliated with pump\.fun/i.test(index.description), "it still ends on the site's status line");
+  assert.deepEqual([index.openGraph.images, index.twitter.images], [PICTURE, PICTURE]);
+  assert.deepEqual([index.openGraph.url, index.alternates], ["/", { canonical: "/" }]);
 });
 
 // ---- every page and layout ------------------------------------------------------------------------------------------

@@ -108,6 +108,7 @@ const copyFiles = readdirSync(COPY_DIR).filter((f) => f.endsWith(".ts")).sort();
 
 test("every file in lib/copy exports ALL, and ALL covers every string and every template of the file", async () => {
   assert.ok(copyFiles.includes("links.ts"), "the launch link deck is there");
+  assert.ok(copyFiles.includes("groundwork.ts"), "the builder index's deck is there");
   for (const file of copyFiles) {
     const deck: Record<string, unknown> = await import(`../${COPY_DIR}/${file}`);
     const all = deck.ALL;
@@ -258,6 +259,10 @@ const NEW_COMPONENTS = [
   // the list on home and the how panel's two views (the owner's decision of 2026-12-09); the dialog's list (ScanList.tsx) is gone
   "components/scan/HomeList.tsx", "components/scan/HomeListView.tsx", "components/scan/ScanPicture.tsx", "components/scan/CopyAddress.tsx", "components/scan/ScanAge.tsx",
   "app/(site)/@list/page.tsx", "app/(site)/@list/default.tsx", "components/panels/how/HowViews.tsx", "components/panels/home/HomePanel.tsx",
+  // the builder index's screens, and what its switch changes around them (the owner's change of 2026-12-23)
+  "components/groundwork/parts.tsx", "components/groundwork/IndexList.tsx", "components/groundwork/Row.tsx", "components/groundwork/IndexView.tsx", "components/groundwork/IndexSearch.tsx",
+  "components/groundwork/Report.tsx", "components/groundwork/ReportView.tsx", "components/groundwork/YearChart.tsx", "components/groundwork/LookupButton.tsx", "components/groundwork/links.tsx",
+  "app/(site)/check/[mint]/page.tsx", "app/(site)/@list/scan/page.tsx",
 ];
 /** Attributes whose text a visitor reads or hears. */
 const SPOKEN = new Set(["aria-label", "aria-description", "title", "alt", "placeholder", "label", "lede", "hint", "summary"]);
@@ -287,7 +292,10 @@ export function jsxSentences(source: string, name = "x.tsx"): string[] {
 }
 
 test("the new component files type no sentence straight into JSX", () => {
-  for (const path of NEW_COMPONENTS) {
+  // a component added to the builder index later is read too, named above or not
+  const index = "components/groundwork";
+  const beside = existsSync(index) ? readdirSync(index).filter((f) => f.endsWith(".tsx")).map((f) => `${index}/${f}`) : [];
+  for (const path of new Set([...NEW_COMPONENTS, ...beside])) {
     if (!existsSync(path)) continue;
     assert.deepEqual(jsxSentences(readFileSync(path, "utf8"), path), [], `${path}: move this text to a file in lib/copy`);
   }

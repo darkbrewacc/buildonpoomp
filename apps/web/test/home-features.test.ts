@@ -88,6 +88,46 @@ test("the milestone coins say what the vault does, never a price", () => {
   for (const line of said) assert.doesNotMatch(line, /\d/, `${line}: no figure on the coin itself (the demo's note says its figures are an example)`);
 });
 
+// Home has three faces, one for each state of the switches: the pitch with these coins, the strip over the coin
+// scanner's list, and (the owner's change of 2026-12-23) the strip over the builder index. The first two are held to
+// their text as it was before the third came.
+test("the builder index's branch comes first in home and leaves the other two as they were", () => {
+  const home = readFileSync("components/panels/home/HomePanel.tsx", "utf8");
+  const [index, list, pitch] = ["if (index !== undefined) {", "if (list !== undefined) {", "<HomeViews"].map((mark) => home.indexOf(mark));
+  assert.ok(index > 0 && list > index && pitch > list);
+  assert.ok(home.includes(`  if (list !== undefined) {
+    return (
+      <Panel id="top" className={\`\${s.body} \${s.listBody}\`} decor={decor}>
+        <div className={s.strip}>
+          <Poomp pose="happy" className={s.stripMark} />
+          <div className={s.stripWords}>
+            <PanelTitle panel="top" as="h1" className={s.stripTitle}>{TITLE}</PanelTitle>
+            <p className={\`hand \${s.stripLine}\`}>{STRIP_LINE}</p>
+          </div>
+          <Button href="#launch" size="m" className={s.stripGo}>{ACTION}</Button>
+        </div>
+        {list}
+      </Panel>
+    );
+  }
+  return (
+    <Panel id="top" className={s.body} decor={decor}>
+      <HomeViews
+        head={<PanelTitle panel="top" as="h1" className={s.title}>{TITLE}</PanelTitle>}
+        pitch={<Pitch />}
+        coins={<Suspense fallback={<CoinShowcaseSlot />}><CoinShowcase /></Suspense>}
+        foot={<SiteCredit className={s.credit} />}
+      />
+    </Panel>
+  );
+}
+`), "the scanner's strip and the old home, word for word");
+  const mine = home.slice(index, list);
+  assert.match(mine, /<PanelTitle panel="top" as="h1" [^>]*>\{STRIP\.title\}<\/PanelTitle>/, "one heading, from the deck");
+  assert.match(mine, /<IndexSearch \/>/);
+  assert.ok(!/<Button|TITLE\b(?!\})|ACTION/.test(mine), "the launch button gives way to the search");
+});
+
 test("no two coins that touch share a fill", () => {
   const pairs: [number, number][] = [];
   const row = (ids: number[]) => ids.slice(1).forEach((id, k) => pairs.push([ids[k], id]));

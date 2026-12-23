@@ -16,7 +16,9 @@ const SIGNALS = "0008_scanner_signals";
 const file = all.find((m) => m.version === SIGNALS)!;
 /** The file after it (test/scanner-prices.test.ts): its index is over scan_coins.creator_sender. The tests of 0008 on its own stop before it. */
 const PRICES = "0009_scanner_prices";
-const upTo8 = all.filter((m) => m.version !== PRICES);
+/** And the last (test/groundwork.test.ts): the builder index's two tables, which touch no scanner table. */
+const GROUNDWORK = "0010_groundwork";
+const upTo8 = all.filter((m) => m.version !== PRICES && m.version !== GROUNDWORK);
 const U64 = "18446744073709551615";
 
 /** A fresh database for one test, dropped afterwards. */
@@ -57,8 +59,8 @@ async function columns(c: pg.Client, table: string): Promise<Record<string, Col>
 }
 const col = (type: string, nullable = false, def: string | null = null): Col => ({ type, nullable, def });
 
-test("0008 is followed by 0009 and nothing else", () => {
-  assert.deepEqual(all.slice(-2).map((m) => m.version), [SIGNALS, PRICES], "0009_scanner_prices (the owner's decision of 2026-12-09) is the one file after 0008");
+test("0008 is followed by 0009 and 0010 and nothing else", () => {
+  assert.deepEqual(all.slice(-3).map((m) => m.version), [SIGNALS, PRICES, GROUNDWORK], "0010_groundwork (the builder index's own two tables) is the one file after 0009");
 });
 
 test("0008 text: additive, inserts no row, references no other table, drops nothing, and names nothing that was ruled out", () => {

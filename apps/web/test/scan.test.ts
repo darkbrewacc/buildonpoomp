@@ -20,7 +20,7 @@ import {
   scanPicturePath, sectionHead, shortKey, shortTop, shownName, shownSymbol, slotText, snipersSection as snipersSectionOf, stampText, standOf, stateWord, wholeCoins,
   type ScanCoin, type ScanCoinFacts, type Signals, type ScanFunder, type ScanHolders, type ScanLabel, type ScanValue, type ScanList, type ScanListCoin, type ScanNetwork, type ScanWallet,
 } from "../lib/scan";
-import { SCAN_HOME_LABEL, SCAN_PATH, scanHomeLink } from "../lib/scan-link";
+import { SCAN_HOME_LABEL, SCAN_PATH, listHrefFor, scanHomeLink, scanListPath, scannerListHref } from "../lib/scan-link";
 
 // The sections that compare wallets are made with the SDK's own functions (lib/scan.ts, Signals). @bop/sdk is ESM
 // only and this package's tests run as CommonJS, so it is loaded with import(), as test/block0.test.ts does: the
@@ -868,12 +868,13 @@ test("the switch: off, both addresses are not-found pages and nothing on the sit
   // With the switch off, home and how are drawn exactly as before: the layout passes no list, the list's slot is
   // nothing (never notFound(): that would make home itself the not-found page), and both panels keep their old tree.
   const layout = readFileSync("app/(site)/layout.tsx", "utf8");
-  assert.match(layout, /\{CONFIG\.scanner \? <HomePanel list=\{list\} \/> : <HomePanel \/>\}/);
+  // the builder index is asked first (the owner's change of 2026-12-23); with its switch off the rest is the old line
+  assert.match(layout, /\{CONFIG\.groundwork \? <HomePanel index=\{list\} \/> : CONFIG\.scanner \? <HomePanel list=\{list\} \/> : <HomePanel \/>\}/);
   for (const file of ["app/(site)/@list/page.tsx", "app/(site)/@list/default.tsx"]) {
     const code = readFileSync(file, "utf8").split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
-    assert.match(code, /export default function \w+\([^)]*\) \{\n  if \(!CONFIG\.scanner\) return null;/, `${file}: nothing with the switch off`);
+    assert.match(code, /export default function \w+\([^)]*\) \{\n  if \(CONFIG\.groundwork\) return <Suspense fallback=\{<IndexListWaiting \/>\}><IndexListBody [^<>]*\/><\/Suspense>;\n  if \(!CONFIG\.scanner\) return null;\n  return <Suspense fallback=\{<HomeListWaiting \/>\}><HomeListBody [^<>]*\/><\/Suspense>;\n\}/, `${file}: the index first when its switch is on, and nothing with both off`);
     assert.ok(!/notFound|generateMetadata|metadata/.test(code), `${file}: a slot is never a not-found page and names no metadata`);
-    assert.ok(!/from "@\/(?!components\/scan\/|lib\/config")/.test(code) && !/from "\./.test(code), `${file}: imports the list from components/scan only`);
+    assert.ok(!/from "@\/(?!components\/scan\/|components\/groundwork\/IndexList"|lib\/config")/.test(code) && !/from "\./.test(code), `${file}: imports the two lists and the switches only`);
   }
   // under a coin's view on a hard load the newest page is drawn with no pin and no refresh
   assert.match(readFileSync("app/(site)/@list/default.tsx", "utf8"), /<HomeListBody live=\{false\} \/>/);
@@ -881,12 +882,20 @@ test("the switch: off, both addresses are not-found pages and nothing on the sit
   assert.match(home, /if \(list !== undefined\) \{/);
   assert.match(home, /  return \(\n    <Panel id="top" className=\{s\.body\} decor=\{decor\}>\n      <HomeViews\n        head=\{<PanelTitle panel="top" as="h1" className=\{s\.title\}>\{TITLE\}<\/PanelTitle>\}\n        pitch=\{<Pitch \/>\}\n        coins=\{<Suspense fallback=\{<CoinShowcaseSlot \/>\}><CoinShowcase \/><\/Suspense>\}\n        foot=\{<SiteCredit className=\{s\.credit\} \/>\}\n      \/>\n    <\/Panel>\n  \);/, "home without the list is the old home");
   const how = readFileSync("components/panels/how/HowPanel.tsx", "utf8");
-  assert.match(how, /className=\{CONFIG\.scanner \? `\$\{s\.how\} \$\{s\.withViews\}` : s\.how\}/, "how without the switch keeps its class");
+  assert.match(how, /const withPitch = CONFIG\.scanner \|\| CONFIG\.groundwork;/, "the pitch moves here only while home is one of the two lists");
+  assert.match(how, /className=\{withPitch \? `\$\{s\.how\} \$\{s\.withViews\}` : s\.how\}/, "how without the switch keeps its class");
   assert.match(how, /\) : \(\n\s+<>\n\s+<div className=\{s\.intro\}>\n\s+\{title\}\n\s+\{intro\}\n\s+<\/div>\n\s+<LazyStory \/>\n\s+<\/>\n\s+\)\}/, "how without the switch is the old intro and story");
   // the old /scan addresses lead to the same page of the list on home, still only with the switch on
   assert.match(readFileSync("app/(site)/scan/page.tsx", "utf8"), /return <Suspense fallback=\{null\}><ToHome query=\{searchParams\} \/><\/Suspense>;/);
   assert.match(readFileSync("components/scan/HomeList.tsx", "utf8"), /return redirect\(listPath\(parsePage\(await query\)\)\);/);
   assert.equal(listPath({ filter: "all", dir: "first" }), "/");
+  // The list has an address of its own only while the builder index is on too (the owner's change of 2026-12-23). In
+  // every other case /scan still sends to home, and its slot shows what any address without a list shows.
+  assert.deepEqual([[false, false], [true, false], [false, true], [true, true]].map(([scanner, groundwork]) => listHrefFor({ scanner, groundwork })), [null, null, null, "/scan"]);
+  assert.equal(scannerListHref(), null, "null with no switch set");
+  assert.match(readFileSync("app/(site)/scan/page.tsx", "utf8"), /notFound\(\);\n  if \(scannerListHref\(\) !== null\) return null;\n  return <Suspense/);
+  assert.match(readFileSync("app/(site)/@list/scan/page.tsx", "utf8"), /export default function \w+\([^)]*\) \{\n  if \(scannerListHref\(\) === null\) return <ListDefault \/>;/);
+  assert.match(readFileSync("components/scan/HomeList.tsx", "utf8"), /\{scannerListHref\(\) \? \(\s*<p><Status scan=\{home\.network\} view="list" \/>\{" "\}<Link href="\/" [^>]*>\{WIRING\.toIndex\}<\/Link><\/p>\s*\) : \(\s*<p><Status scan=\{home\.network\} view="list" \/><\/p>\s*\)\}/, "the list links to the index only when it is not home");
 });
 
 // ---- the reads and the seed -------------------------------------------------------------------------------------------
@@ -1165,7 +1174,7 @@ test("a page turned back to the newest end that came back short is shown as its 
   // The list on home (the owner's decision of 2026-12-09) does the same from the tiles that fit (homeShortTop), at once,
   // only on home's own address with home shown, and keeps the hash.
   const view = readFileSync("components/scan/HomeListView.tsx", "utf8");
-  assert.match(view, /const top = homeShortTop\(list, fit\);\n    if \(!top \|\| window\.location\.pathname !== "\/"\) return;\n    const to = `\$\{listPath\(top\)\}\$\{window\.location\.hash\}`;/);
+  assert.match(view, /const top = homeShortTop\(list, fit\);\n    if \(!top \|\| window\.location\.pathname !== HOME_LIST_PATH\) return;\n    const to = `\$\{listPath\(top\)\}\$\{window\.location\.hash\}`;/);
   assert.match(view, /if \(!live \|\| current !== "top" \|\| !Number\.isFinite\(fit\)\) return;/);
 });
 
@@ -1194,9 +1203,11 @@ test("an open list stays on its rows: it is pinned to the coin it started at, an
   assert.ok(ask.indexOf("router.replace(to, { scroll: false })") > 0 && ask.indexOf("router.replace(to, { scroll: false })") < ask.indexOf("freshenScan()"));
   assert.match(ask, /if \(pin\) \{[\s\S]*?return;\n      \}\n      const now/);
   // On home (the owner's decision of 2026-12-09) the pin keeps the hash, so it never switches the panel, and nothing
-  // runs unless the address is home's own ("/") and the home panel is the one shown: never another route's address.
+  // runs unless the address is the list's own (scanListPath: "/" here, "/scan" while the builder index has home) and
+  // the home panel is the one shown: never another route's address.
   assert.match(ask, /const to = home \? `\$\{pin\}\$\{window\.location\.hash\}` : pin;/, "the pin keeps the hash (the owner's decision of 2026-12-09)");
-  assert.match(pulse, /const here = \(\) => !home \|\| window\.location\.pathname === "\/";/);
+  assert.match(pulse, /const here = \(\) => !home \|\| window\.location\.pathname === scanListPath\(\);/);
+  assert.equal(scanListPath(), "/", "home's own address, unless both switches are on");
   assert.match(ask, /if \(!live \|\| document\.hidden \|\| !here\(\)\) return;/);
   assert.match(pulse, /const shown = !home \|\| current === "top";/);
   assert.match(pulse, /if \(!shown\) return;/);
@@ -1255,7 +1266,10 @@ test("the coin view: an error state keeps asking, long lists fold, and the holde
 
 test("home carries the scanner's address and two words only: not its deck, not its section builders", () => {
   const link = readFileSync("lib/scan-link.ts", "utf8");
-  assert.ok(!/^\s*import\b|require\(/m.test(link), "lib/scan-link.ts imports nothing");
+  // one import, the switches, which the board (a client component) reads already: nothing of the scanner comes with it
+  assert.deepEqual(link.match(/^\s*import\b.*$/gm), ['import { CONFIG } from "./config";'], "lib/scan-link.ts imports the switches and nothing else");
+  assert.ok(!/require\(|\bimport\(|export .* from /.test(link), "lib/scan-link.ts loads nothing another way");
+  assert.match(readFileSync("components/coin-showcase/CoinGrid.tsx", "utf8"), /import \{ CONFIG \} from "@\/lib\/config";/, "the board carries the switches already");
   const grid = readFileSync("components/coin-showcase/CoinGrid.tsx", "utf8");
   assert.match(grid, /import \{ scanHomeLink \} from "@\/lib\/scan-link";/);
   assert.ok(!/from "@\/lib\/scan"|from "@\/lib\/copy\/scan"|from "@\/lib\/scan-read"/.test(grid));

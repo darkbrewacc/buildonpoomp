@@ -1,8 +1,12 @@
 import { ImageResponse } from "next/og";
 import { OG, OgMark } from "@/components/og";
+import { CONFIG } from "@/lib/config";
+import { SHARE } from "@/lib/copy/groundwork-screens-home";
 import { NETWORK, statusSentence } from "@/lib/network";
 
-export const alt = "build on poomp: launch on pump.fun, on your own terms. Poomp, a two-tone brick with googly eyes, beside three soft bricks in green, peach and butter.";
+// The picture says what home says: the builder index while it is home, the launcher otherwise.
+const LINES = CONFIG.groundwork ? SHARE.lines : ["launch on", "pump.fun, on", "your own terms."];
+export const alt = CONFIG.groundwork ? SHARE.alt : "build on poomp: launch on pump.fun, on your own terms. Poomp, a two-tone brick with googly eyes, beside three soft bricks in green, peach and butter.";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
@@ -36,9 +40,7 @@ export default async function OpengraphImage() {
           </div>
           <div style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", padding: "56px 64px", width: "100%", height: "100%" }}>
             <div style={{ display: "flex", flexDirection: "column", fontSize: 92, fontWeight: 700, lineHeight: 0.92, letterSpacing: -4 }}>
-              <span>launch on</span>
-              <span>pump.fun, on</span>
-              <span>your own terms.</span>
+              {LINES.map((line) => <span key={line}>{line}</span>)}
             </div>
             <div style={{ display: "flex", flexDirection: "column" }}>
               <div style={{ display: "flex", gap: 10, marginBottom: 26 }}>

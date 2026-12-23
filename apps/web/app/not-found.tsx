@@ -4,6 +4,8 @@ import { Poomp } from "@/components/Logo";
 import { Button } from "@/components/ui/Button";
 import { PresetSticker } from "@/components/decor/stickers";
 import { ConfettiField } from "@/components/decor/ConfettiField";
+import { CONFIG } from "@/lib/config";
+import { WIRING } from "@/lib/copy/groundwork-screens-wiring";
 import { NETWORK, statusSentence } from "@/lib/network";
 import s from "./not-found.module.css";
 
@@ -24,7 +26,7 @@ export default function NotFound() {
             <PresetSticker name="brick" className={s.sticker} />
           </div>
           <h1 id="lost-title" className="display">empty lot</h1>
-          <p className="lead">404. there is no page at this address. your rules are waiting back at the start.</p>
+          {CONFIG.groundwork ? <p className="lead">{WIRING.lost}</p> : <p className="lead">404. there is no page at this address. your rules are waiting back at the start.</p>}
           <ul className={s.links}>
             <li><Button href="/">Back to the start</Button></li>
             <li><Button tone="soft" href="/#launch">launch a coin</Button></li>

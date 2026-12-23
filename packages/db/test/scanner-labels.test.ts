@@ -14,10 +14,11 @@ const skip = url ? false : "TEST_DATABASE_URL not set";
 const all = loadMigrations(path.resolve(here, ".."));
 const LABELS = "0007_scanner_labels";
 const file = all.find((m) => m.version === LABELS)!;
-/** The files after it (test/scanner-signals.test.ts, test/scanner-prices.test.ts). The tests of 0007 on its own stop before them. */
+/** The files after it (test/scanner-signals.test.ts, test/scanner-prices.test.ts, test/groundwork.test.ts). The tests of 0007 on its own stop before them. */
 const SIGNALS = "0008_scanner_signals";
 const PRICES = "0009_scanner_prices";
-const upTo7 = all.filter((m) => m.version !== SIGNALS && m.version !== PRICES);
+const GROUNDWORK = "0010_groundwork";
+const upTo7 = all.filter((m) => m.version !== SIGNALS && m.version !== PRICES && m.version !== GROUNDWORK);
 
 /** A fresh database for one test, dropped afterwards. */
 async function withDb(fn: (c: pg.Client) => Promise<void>): Promise<void> {
@@ -45,8 +46,8 @@ const snapshot = async (c: pg.Client) => [
   (await c.query("SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1")).rows,
 ];
 
-test("0007 is followed by 0008 and 0009 and nothing else", () => {
-  assert.deepEqual(all.slice(-3).map((m) => m.version), [LABELS, SIGNALS, PRICES], "0009_scanner_prices (the owner's decision of 2026-12-09) is the one file after 0008");
+test("0007 is followed by 0008, 0009 and 0010 and nothing else", () => {
+  assert.deepEqual(all.slice(-4).map((m) => m.version), [LABELS, SIGNALS, PRICES, GROUNDWORK], "0010_groundwork (the builder index's own two tables) is the one file after 0009");
 });
 
 test("0007 text: additive, inserts no row, references no other table, and names nothing that was ruled out", () => {

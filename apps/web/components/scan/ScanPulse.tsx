@@ -2,6 +2,7 @@
 import { useRouter } from "next/navigation";
 import { startTransition, useEffect, useRef } from "react";
 import { usePanel } from "@/components/shell/PanelSwitcher";
+import { scanListPath } from "@/lib/scan-link";
 import { freshenScan } from "./actions";
 
 const SETTLE_MS = 1500;   // after the view has opened, ask once
@@ -16,8 +17,8 @@ const EVERY_MS = 20_000;  // while the view is open
  * It renders nothing. Mounted inside the view, so it stops when the view closes.
  *
  * `home` (the list on home, by the owner's decision of 2026-12-09): the list is home's own panel, which stays mounted
- * while another panel shows and while a coin's view is open over it. It runs only while the address is home's own
- * ("/", with or without a page's query) and the home panel is the one on screen, so it never changes another
+ * while another panel shows and while a coin's view is open over it. It runs only while the address is the list's own
+ * ("/", or "/scan" while the builder index has home; with or without a page's query) and the home panel is the one on screen, so it never changes another
  * route's address and never re-reads a panel nobody is looking at. It starts again each time home shows.
  *
  * `pin` (the list only, lib/scan.ts homePin): the address that holds the open page to the coins it was opened with.
@@ -37,9 +38,9 @@ export function ScanPulse({ pin, home = false }: { pin?: string; home?: boolean 
     let live = true;
     let again = 0;
     let pinned = false;
-    // On home: only at home's own address. A coin's view opened over the list is another address (the list stays
+    // On home: only at the list's own address. A coin's view opened over the list is another address (the list stays
     // under it), and there the coin's view keeps itself true.
-    const here = () => !home || window.location.pathname === "/";
+    const here = () => !home || window.location.pathname === scanListPath();
     const ask = (retry = false) => {
       if (!live || document.hidden || !here()) return;
       if (pin) {

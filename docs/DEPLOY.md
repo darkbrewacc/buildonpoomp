@@ -633,3 +633,53 @@ Local validators on private ports with their own ledgers, a throwaway PostgreSQL
 - A full keyboard pass of every screen, widths between 360 and 1440, Lighthouse, and the house inspector scripts. This package changed no page code.
 - The new routes and tasks on Render: memory, the keeper's extra RPC use from the `holders` and `early` tasks, and whether the site can reach the keeper's files.
 - Everything in section 11 that was unverified before is still unverified.
+
+## 14. The builder index (added 2026-12-23)
+
+The builder index (code name groundwork, `apps/web/lib/groundwork/`) is a list of Solana tokens that says, from public signals, how much evidence there is that a project is still being built behind each one. It keeps and prints no market figure. Nothing in this section was run against Render: the switches below were not set there and the reader has not read the outside from this repository's checks.
+
+### 14.1 What the owner sets to turn it on
+
+All three are on `bop-web`, and all three are `sync: false` in `render.yaml`, so a blueprint sync never changes them.
+
+| Variable | What to enter | Which button |
+|---|---|---|
+| `GROUNDWORK_READER` | Exactly `true` starts the background reader. Anything else, or no value: nothing is read. | "Save and deploy" (it is read when the server starts, not compiled in) |
+| `GITHUB_TOKEN` | Optional. A read-only GitHub token raises GitHub's limit from 60 to 5,000 requests an hour (a token with public code takes about five). The owner makes it in their own GitHub account (public repositories, read only, no other permission) and types it into Render. It never goes into a file, a commit or a chat. | "Save and deploy" |
+| `NEXT_PUBLIC_GROUNDWORK_ENABLED` | Exactly `true` shows the index on the site. | "Save, rebuild, and deploy" (every `NEXT_PUBLIC_*` value is compiled in) |
+
+The order that leaves no empty list on the live site:
+
+1. Deploy the commit. The pre-deploy command applies `0010_groundwork.sql` like any other migration (8.1). It only adds the `gw_tokens` and `gw_meta` tables and touches nothing else.
+2. Set `GROUNDWORK_READER=true` (and `GITHUB_TOKEN` if there is one). The first tick comes a second after the server starts and reads Jupiter's verified list. The loop logs failures only: one line starting `groundwork:`, at most once a minute for each job.
+3. When `gw_tokens` holds scored rows, set `NEXT_PUBLIC_GROUNDWORK_ENABLED=true`.
+
+### 14.2 What it costs
+
+Nothing extra at Render's list prices: there is no new service, no cron job and no new database. The reader runs inside the `bop-web` web service that is already paid for (section 1), and its rows live in `bop-db`. What it does use of those two:
+
+- **The database's 1 GB disk.** One row for each token, with four small JSON facts and, where a picture was read, the reader's own 96 px WebP copy, which the table refuses above 64 KB. The disk is shared with the coin pictures (`METADATA_TOTAL_BYTES`). How much the index takes on the real list was not measured.
+- **The site's memory and CPU.** One list read every 30 minutes (Jupiter's whole verified list as one JSON answer), one small page or API read every few seconds, and one picture resized each tick at most. Not measured on the 0.5 CPU, 512 MB plan.
+- **Outbound requests.** To `lite-api.jup.ag`, `api.coingecko.com`, `api.github.com`, each project's own website and each token's picture address, all as a generic client (`token-index-reader/0.1`): no request carries this site's name, its address or anyone's name or email. Jupiter and CoinGecko are used without a key, at their public limits.
+
+### 14.3 Running it
+
+- **One reader at a time.** The reader takes a 60 second lease in `gw_meta` every tick (2.5 seconds). `bop-web` runs one instance; during a deploy the old and the new server overlap for a moment, and whichever does not hold the lease does nothing until the other stops.
+- **Paces.** The verified list every 30 minutes; CoinGecko one token every 13 seconds, read again after 7 days; a project's website read again after a day; GitHub read again after a day and only while the hour's budget has room; a picture read again after 30 days.
+- **A change of scoring rule** (`RULES_VERSION` in `lib/groundwork/score.ts`) needs nothing from the owner: the reader sees that the stored version differs, scores every row again in batches, and then records the new version.
+- **A token a visitor asks for** that the index does not hold waits as a lookup (25 at most unread, 5,000 at most in all) and is read ahead of the list. An address Jupiter does not know is dropped again.
+
+Off switches (adds to 8.2):
+
+| To stop | Do this |
+|---|---|
+| The reader asking the outside anything | Remove `GROUNDWORK_READER` (or enter `false`) on `bop-web`, "Save and deploy". The stored rows stay as they are. |
+| The index showing on the site | `NEXT_PUBLIC_GROUNDWORK_ENABLED=false` on `bop-web`, "Save, rebuild, and deploy". The reader, if on, keeps reading. |
+| A leaked GitHub token | Revoke it in GitHub, then remove or replace `GITHUB_TOKEN` on `bop-web`. The token can read public repositories only. |
+
+### 14.4 Not verified for the builder index
+
+- Anything on Render: the three variables, the reader's memory and CPU on the 512 MB plan, and how much of the 1 GB disk the index takes.
+- The reader against the real services. Its loop was run tick by tick against made-up answers only (`apps/web/test/groundwork-reader.test.ts`); the live paces, GitHub's budget with and without a token, and how long the first full pass takes were not measured.
+- That `register()` in `apps/web/instrumentation.ts` is called once on a `next start` server and not during `next build`: read from the Next.js 16 guide and source, not run.
+- Two servers overlapping during a deploy.

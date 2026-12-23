@@ -1,0 +1,222 @@
+/* The builder index on home (the owner's change of 2026-12-23): the strip's title and search, and the paper sheet
+   with the filters, the tiles, the pager and the foot. Tokens only (app/globals.css; the sheet is data-field="paper"
+   plus data-ui, so the measured pill pairs, --tile, --active and --fs-small apply). An Operate surface: nothing moves
+   but a tone under a fine pointer and a pressed control. With scripts (html.js) the sheet takes the rest of the
+   panel and shows only the tiles that fit in whole rows (IndexView measures them); without, every tile shows. */
+
+/* ---- The strip: the title, poomp's line, the search. Phone: three short rows. ---- */
+.strip {
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "line" "search";
+  align-items: center; gap: var(--space-1) var(--space-4); min-width: 0; padding-inline: var(--space-2);
+}
+.mark { display: none; }
+.strip .stripTitle { grid-area: title; margin: 0; font-size: var(--step-lead); line-height: 1.1; text-wrap: balance; }
+.stripLine { grid-area: line; margin: 0; max-width: none; font-size: max(1.125rem, var(--step-body)); line-height: 1.25; text-wrap: pretty; }
+/* Tablet and small laptop: poomp, the title over his line, the search beside them. */
+@media (min-width: 48rem) {
+  .strip { grid-template-columns: auto minmax(0, 1fr) clamp(15rem, 30vw, 20rem); grid-template-areas: "mark title search" "mark line search"; }
+  .mark { grid-area: mark; display: block; width: 4.5rem; height: auto; rotate: -4deg; }
+}
+/* Wide: one row. */
+@media (min-width: 80rem) {
+  .strip { grid-template-columns: auto auto minmax(0, 1fr) clamp(16rem, 24vw, 20rem); grid-template-areas: "mark title line search"; }
+}
+
+.search { grid-area: search; position: relative; display: flex; align-items: center; min-width: 0; margin: 0; }
+.searchIcon { position: absolute; left: var(--space-3); width: 1.25rem; height: 1.25rem; color: var(--muted-light); pointer-events: none; }
+.searchInput {
+  width: 100%; min-height: var(--target); margin: 0; padding: 0 var(--target) 0 calc(var(--space-3) + 1.75rem);
+  border: 2px solid var(--line); border-radius: var(--radius-round); background: var(--input); color: var(--input-ink);
+  font-size: max(1rem, var(--step-small)); line-height: 1.2; -webkit-appearance: none; appearance: none; /* 16px: a phone never zooms in on it */
+}
+.searchInput:placeholder-shown { padding-inline-end: var(--space-4); } /* no clear button yet: the hint has its room */
+.searchInput::placeholder { color: var(--muted-light); opacity: 1; }
+.searchInput::-webkit-search-decoration, .searchInput::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+.searchInput:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-round); }
+.clear { position: absolute; right: 0; display: grid; place-items: center; width: var(--target); height: var(--target); border-radius: var(--radius-round); color: var(--input-ink); }
+.clear:focus-visible { outline-offset: -4px; border-radius: var(--radius-round); }
+.clearIcon { width: 1.25rem; height: 1.25rem; }
+.searchInput:placeholder-shown ~ .clear { display: none; }
+
+/* ---- The sheet: the bar, the tiles, the pager, the foot. ---- */
+.sheet {
+  container-type: inline-size;
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "bar" "tiles" "pager" "foot"; gap: var(--space-1); min-width: 0; min-height: 0;
+  padding: var(--space-2); border-radius: var(--radius-tile); background: var(--field); color: var(--ink);
+}
+:global(html.js) .sheet { height: 100%; }
+@media (min-width: 48rem) {
+  .sheet {
+    grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-areas: "bar bar" "tiles tiles" "pager foot"; column-gap: var(--space-4); padding: var(--space-3);
+  }
+}
+
+/* The bar: the title and the filters, as one line of pills or, where they do not fit on one, as one control. IndexView
+   measures which and says so in data-filters; before that the sheet's width decides. */
+.bar { grid-area: bar; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); min-width: 0; }
+.title { margin: 0; padding-inline-start: var(--space-2); font-size: var(--step-lead); line-height: 1.1; }
+.pillNav { min-width: 0; max-width: 100%; }
+.pills { display: flex; gap: var(--space-1); min-width: 0; margin: 0; padding: 0; list-style: none; }
+.pills > li { flex: none; }
+.menuNav { display: none; margin-inline-start: auto; }
+@container (max-width: 52rem) {
+  .sheet:not([data-filters]) .pillNav { display: none; }
+  .sheet:not([data-filters]) .menuNav { display: block; }
+}
+.sheet[data-filters="menu"] .pillNav { display: none; }
+.sheet[data-filters="menu"] .menuNav { display: block; }
+
+/* A phone: the title steps down so the longest filter's name still fits beside it. */
+@media (max-width: 47.999rem) { .title { font-size: var(--step-body); } }
+
+.pill, .menuButton, .showAll {
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.4em; min-width: var(--target); min-height: var(--target);
+  padding: 0 var(--space-4); border-radius: var(--radius-round); background: var(--tile); color: var(--tile-ink);
+  font-size: var(--step-small); font-weight: 600; line-height: 1; text-decoration: none; white-space: nowrap;
+  -webkit-user-select: none; user-select: none;
+  transition: background-color var(--t-hover) ease, color var(--t-hover) ease, transform var(--t-press) var(--ease-out);
+}
+.count { color: var(--muted); font-weight: 400; }
+.pill[aria-current] { background: var(--button); color: var(--button-ink); }
+.pill[aria-current] .count { color: var(--muted-deep); }
+.pill:focus-visible, .menuButton:focus-visible, .showAll:focus-visible { border-radius: var(--radius-round); }
+/* A dense desktop row: 40px under a fine pointer. */
+@media (max-width: 47.999rem) { .menuButton { padding-inline: var(--space-3); } }
+@media (pointer: fine) { .pill, .menuButton, .showAll { min-width: 2.5rem; min-height: 2.5rem; padding: 0 var(--space-3); } }
+@media (hover: hover) and (pointer: fine) { .pill:not([aria-current]):hover, .menuButton:hover, .showAll:hover { background: var(--active); } }
+@media (prefers-reduced-motion: no-preference) { .pill:active, .menuButton:active, .showAll:active { transform: scale(var(--press)); } }
+
+.menuIcon { flex: none; width: 1.125rem; height: 1.125rem; margin-inline-end: calc(var(--space-1) * -1); rotate: 90deg; }
+/* The menu of the same links. Popovers sit in the top layer: IndexView puts it under its control. */
+.menuNav .menu {
+  position: fixed; inset: var(--menu-top, 30%) var(--menu-right, var(--space-4)) auto auto; width: max-content; min-width: 14rem; max-width: calc(100vw - 2 * var(--space-2));
+  max-height: calc(100dvh - var(--menu-top, 30%) - var(--space-2)); overflow-y: auto; margin: 0; padding: var(--space-1);
+  border: 1px solid var(--line); border-radius: var(--radius-tile); background: var(--paper); color: var(--ink); list-style: none;
+}
+.menu:popover-open { display: grid; gap: var(--space-1); }
+.menu .pill { display: flex; justify-content: space-between; gap: var(--space-4); min-height: var(--target); padding-inline: var(--space-4); }
+.menu .pill:focus-visible { outline-offset: -4px; }
+.menu .pill[aria-current]:focus-visible { outline-color: var(--button-ink); }
+
+/* ---- The tiles. Columns of at least 20rem: one on a phone, two on a tablet, three from 1280. ---- */
+.tiles {
+  grid-area: tiles; position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+  grid-auto-rows: auto; align-content: start; align-items: stretch; gap: var(--space-1);
+  min-width: 0; min-height: 0; margin: 0; padding: 0; list-style: none;
+}
+:global(html.js) .tiles { overflow: clip; overflow-clip-margin: 6px; } /* the margin leaves room for a tile's focus ring */
+.tiles > li { display: grid; min-width: 0; container-type: inline-size; }
+.tiles > li[hidden] { display: none; }
+.tile {
+  display: grid; grid-template-columns: 2.5rem minmax(0, 1fr); grid-template-rows: auto auto;
+  align-items: center; align-content: center; gap: 0.125rem var(--space-2); min-width: 0; min-height: 3rem;
+  padding: var(--space-1) var(--space-3) var(--space-1) var(--space-1);
+  border-radius: var(--radius-inner); background: var(--tile); color: var(--tile-ink); text-decoration: none;
+  transition: background-color var(--t-hover) ease; /* a tens-a-day hover: 150ms, --t-hover on data-ui */
+}
+.tile:focus-visible { outline-offset: 0; border-radius: var(--radius-inner); }
+@media (hover: hover) and (pointer: fine) {
+  .tile:hover { background: var(--active); }
+  .tile:hover .badge[data-verdict="some"] { background: var(--tile); }
+}
+/* A press answers at once: a report can take a moment to arrive. */
+.tile:active { background: var(--active); }
+.tile:active .badge[data-verdict="some"] { background: var(--tile); }
+@media (max-width: 47.999rem) { .tile { padding-inline-end: var(--space-2); } }
+
+/* The picture: two lines tall, the letters always under it. */
+.pic {
+  grid-column: 1; grid-row: 1 / 3; position: relative; display: grid; place-items: center; flex: none; width: 2.5rem; height: 2.5rem;
+  overflow: hidden; border-radius: calc(var(--radius-inner) - var(--space-1)); background: var(--mint-soft);
+}
+.pic::after { content: ""; position: absolute; inset: 0; border-radius: inherit; outline: 1px solid oklch(0 0 0 / 0.1); outline-offset: -1px; }
+.pic[data-tone="green"] { background: var(--green); }
+.pic[data-tone="butter"] { background: var(--butter); }
+.pic[data-tone="peach"] { background: var(--peach); }
+.pic[data-tone="blush"] { background: var(--blush); }
+.letters { grid-area: 1 / 1; color: var(--deep); font-family: var(--font-display); font-size: var(--step-small); font-weight: 700; line-height: 1; }
+.picImg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.pic[data-size="report"] { grid-row: auto; width: 3.5rem; height: 3.5rem; border-radius: var(--radius-inner); }
+.pic[data-size="report"] .letters { font-size: var(--step-body); }
+
+/* Line 1: the name, the ticker, the score. The name gives way first; the ticker only when it alone is very long. */
+.line1 { grid-column: 2; grid-row: 1; display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
+.name { flex: 0 1 auto; min-width: 0; overflow: hidden; font-weight: 600; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
+.ticker { flex: none; max-width: 9ch; overflow: hidden; color: var(--muted); font-size: var(--fs-small); font-weight: 600; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
+.badge {
+  flex: none; align-self: center; margin-inline-start: auto; min-width: 2.25rem; padding: 0.1875rem var(--space-2);
+  border-radius: var(--radius-round); background: var(--pill-neutral-bg); color: var(--pill-neutral-ink);
+  font-size: var(--fs-small); font-weight: 600; line-height: 1.2; text-align: center;
+}
+.badge[data-verdict="active"] { background: var(--pill-positive-bg); color: var(--pill-positive-ink); }
+.badge[data-verdict="thin"] { background: var(--pill-warning-bg); color: var(--pill-warning-ink); }
+.badge[data-verdict="nocode"] { background: transparent; color: inherit; }
+
+/* Line 2: the verdict in words, one quiet fact, and the year's commits standing on the text's baseline. */
+.line2 {
+  grid-column: 2; grid-row: 2; display: flex; align-items: baseline; gap: 0.375rem; min-width: 0; min-height: 1.125rem;
+  color: var(--muted); font-size: var(--fs-small); line-height: 1.25; white-space: nowrap;
+}
+.verdict { flex: none; color: var(--tile-ink); font-weight: 600; }
+.verdict[data-verdict="scanning"] { color: var(--muted); font-weight: 400; }
+.dot { flex: none; width: 0.1875rem; height: 0.1875rem; border-radius: var(--radius-round); background: currentColor; translate: 0 -0.135em; }
+.fact { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* The strip of 26 bars: --bar wide with --slot from one bar to the next. A stroke keeps its own width whatever the
+   strip's, so the four sizes stay on whole pixels: 4 and 2, 2 and 2, 2 and 1, and two thirds of 2 on a small phone. */
+.pulse { --slot: 6px; --bar: 4px; flex: none; display: block; width: calc(var(--slot) * 26); height: 14px; overflow: visible; fill: none; stroke: var(--doodle); stroke-width: var(--bar); }
+.rowPulse { margin-inline-start: auto; }
+@container (max-width: 25rem) { .rowPulse { --slot: 4px; --bar: 2px; } }
+@container (max-width: 21.5rem) { .rowPulse { --slot: 3px; --bar: 2px; } }
+@container (max-width: 20.9rem) { .rowPulse { --slot: 2px; --bar: 1.333px; } }
+
+/* One line instead of tiles: off, down, empty, no match, an address the index does not hold. */
+.message { grid-area: tiles; align-self: start; display: grid; justify-items: start; gap: var(--space-3); margin: 0; padding: var(--space-4); border-radius: var(--radius-inner); background: var(--tile); color: var(--tile-ink); }
+.message .showAll { background: var(--paper); }
+
+/* The pager: previous, the range, next. Under the tiles; on a phone it spans the sheet. */
+.pager { grid-area: pager; display: flex; align-items: center; justify-content: space-between; gap: var(--space-1); min-width: 0; }
+.turn {
+  display: inline-grid; place-items: center; flex: none; width: var(--target); height: var(--target);
+  border-radius: var(--radius-round); background: var(--tile); color: var(--tile-ink); text-decoration: none;
+  transition: background-color var(--t-hover) ease, transform var(--t-press) var(--ease-out);
+}
+.turnIcon { width: 1.25rem; height: 1.25rem; }
+.turn[aria-disabled="true"] { background: transparent; color: var(--muted); cursor: default; }
+.turn:focus-visible { border-radius: var(--radius-round); }
+.range { margin: 0; max-width: none; min-width: 7.5rem; font-size: var(--step-small); font-weight: 600; line-height: 1.2; text-align: center; white-space: nowrap; }
+@media (pointer: fine) { .turn { width: 2.5rem; height: 2.5rem; } }
+@media (hover: hover) and (pointer: fine) { .turn:not([aria-disabled="true"]):hover { background: var(--active); } }
+@media (prefers-reduced-motion: no-preference) { .turn:not([aria-disabled="true"]):active { transform: scale(var(--press)); } }
+
+/* The foot: what the score is and that it is not advice, always; the key to the bars on a wide screen. */
+.foot { grid-area: foot; align-self: center; display: grid; gap: 0.125rem; min-width: 0; padding-inline: var(--space-2); color: var(--muted); font-size: var(--fs-small); line-height: 1.35; }
+.foot p { margin: 0; max-width: none; }
+.sheet:has(> .message) .foot { grid-column: 1 / -1; }
+.footLinks { display: inline-flex; gap: var(--space-4); white-space: nowrap; }
+.wide { display: none; }
+@media (min-width: 75rem) { .wide { display: block; } }
+/* One line of text each; the target is drawn past it (44px, 40px under a fine pointer). */
+.footLink {
+  position: relative; padding: 0; color: var(--ink); font-size: inherit; font-weight: 600; line-height: inherit;
+  text-decoration: underline; text-underline-offset: 0.2em; cursor: pointer;
+}
+.footLink::after { content: ""; position: absolute; left: calc(var(--space-2) * -1); right: calc(var(--space-2) * -1); top: 50%; height: var(--target); translate: 0 -50%; }
+@media (pointer: fine) { .footLink::after { height: 2.5rem; } }
+.footLink:focus-visible { border-radius: var(--space-1); }
+
+/* The rules of the score, over the page. */
+.about {
+  position: fixed; inset: 0; width: min(36rem, calc(100% - 2 * var(--space-4))); height: fit-content; max-height: calc(100dvh - 2 * var(--space-4)); margin: auto; overflow-y: auto; overscroll-behavior: contain;
+  padding: var(--space-4) var(--space-5); border: 1px solid var(--line); border-radius: var(--radius-tile);
+  background: var(--paper); color: var(--ink); font-size: var(--step-small); line-height: 1.45;
+}
+.about::backdrop { background: var(--scrim); }
+.aboutHead { position: sticky; top: calc(var(--space-4) * -1); z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin: calc(var(--space-4) * -1) 0 var(--space-2); padding-block: var(--space-3) var(--space-2); background: var(--paper); }
+.aboutClose { display: grid; place-items: center; flex: none; width: var(--target); height: var(--target); margin-inline-end: calc(var(--space-3) * -1); border-radius: var(--radius-round); background: var(--tile); color: var(--tile-ink); }
+.aboutClose:focus-visible { border-radius: var(--radius-round); }
+.aboutTitle { margin: 0; font-size: var(--step-lead); line-height: 1.1; }
+.rules { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.rules > li::first-letter { text-transform: uppercase; }

@@ -23,7 +23,7 @@ import { AGE, CHECK_NAMES, MCAP, REASONS, RULES, SCORE, type AgeUnit } from "./c
 import { share } from "./holders";
 import { META, textProblem } from "./metadata-rules";
 import { NOT_AFFILIATED, explorerNameOf, explorerQueryOf, previewLabel, statusSentence, type Network } from "./network";
-import { SCAN_PATH } from "./scan-link";
+import { SCAN_PATH, scanListPath } from "./scan-link";
 
 /** The SDK's functions the sections below call. One implementation, the SDK's: nothing here is a copy of it. */
 export type Signals = Pick<typeof import("@bop/sdk"), "blockRuns" | "funderGroups" | "heldByGroup" | "labelLinks" | "sharedFeePayers" | "soldShareBps" | "unexplainedHolders" | "whaleReading">;
@@ -356,8 +356,10 @@ export const scanCoinPath = (mint: string) => `${SCAN_PATH}/${mint}`;
 /**
  * The address of a page of the list. By the owner's decision of 2026-12-09 the list is home's own panel, so its pages
  * are addresses of home ("/", "/?show=curve", "/?after=..."), and the scanner's old list address sends its keys here.
+ * With the builder index on too (2026-12-23) home is the index and the list is at /scan, still in the home panel: its
+ * pages are then "/scan", "/scan?show=curve" and so on. lib/scan-link.ts says which.
  */
-export const HOME_LIST_PATH = "/";
+export const HOME_LIST_PATH: string = scanListPath();
 export function listPath(page: ScanPage): string {
   const q = new URLSearchParams();
   if (page.filter !== "all") q.set("show", page.filter);

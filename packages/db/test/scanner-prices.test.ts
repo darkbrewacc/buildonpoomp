@@ -17,7 +17,10 @@ const PRICES = "0009_scanner_prices";
 /** The file before it (test/scanner-signals.test.ts): the new index is over its scan_coins.creator_sender. */
 const SIGNALS = "0008_scanner_signals";
 const file = all.find((m) => m.version === PRICES)!;
-const upTo8 = all.filter((m) => m.version !== PRICES);
+/** The file after it (test/groundwork.test.ts): the builder index's two tables. The tests of 0009 on its own stop before it. */
+const GROUNDWORK = "0010_groundwork";
+const upTo9 = all.filter((m) => m.version !== GROUNDWORK);
+const upTo8 = upTo9.filter((m) => m.version !== PRICES);
 const WSOL = "So11111111111111111111111111111111111111112";
 /** Pyth's SOL/USD feed id (the SDK's PYTH_SOL_USD_FEED_ID). */
 const FEED = "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d";
@@ -68,9 +71,8 @@ async function columns(c: pg.Client, table: string): Promise<Record<string, Col>
 }
 const col = (type: string, nullable = false, def: string | null = null): Col => ({ type, nullable, def });
 
-test("0009 is the last migration file", () => {
-  assert.equal(all.at(-1)!.version, PRICES);
-  assert.equal(all.at(-2)!.version, SIGNALS);
+test("0009 follows 0008 and is followed by 0010 and nothing else", () => {
+  assert.deepEqual(all.slice(-3).map((m) => m.version), [SIGNALS, PRICES, GROUNDWORK], "0010_groundwork (the builder index's own two tables) is the one file after 0009");
 });
 
 test("0009 text: one new table and one new index, inserts no row, references no other table, changes nothing that exists, and names nothing that was ruled out", () => {
@@ -119,14 +121,14 @@ test("0009 applies after 0008, twice in a row, can be piped in again by hand, an
     const hadIndexes = await indexes();
     const rows = await coins();
 
-    const r = await migrate(c, all);
+    const r = await migrate(c, upTo9);
     assert.deepEqual(r.applied, [PRICES]);
     assert.deepEqual(await others(), had, "no table that was there gained or lost a column or a constraint");
     assert.deepEqual(await indexes(), [...hadIndexes, "scan_coins_sender_idx"].sort(), "one new index on a table that was there");
     assert.deepEqual(await coins(), rows, "no row of scan_coins was rewritten");
     assert.equal((await c.query("SELECT count(*)::int AS n FROM scan_quote_prices")).rows[0]!.n, 0, "scan_quote_prices ships empty");
 
-    assert.deepEqual((await migrate(c, all)).applied, []);
+    assert.deepEqual((await migrate(c, upTo9)).applied, []);
     const before = await snapshot(c);
     await c.query(file.sql);
     await c.query(file.sql);
@@ -143,7 +145,7 @@ test("0009 on an empty database is every file in order, and it does not apply wi
     assert.equal((await c.query("SELECT to_regclass('scan_quote_prices') IS NULL AS absent")).rows[0]!.absent, true, "a file that fails leaves no table behind");
   });
   await withDb(async (c) => {
-    await migrate(c, all.filter((m) => m.version !== SIGNALS && m.version !== PRICES));
+    await migrate(c, upTo8.filter((m) => m.version !== SIGNALS));
     await assert.rejects(c.query(file.sql), /creator_sender.*does not exist/, "its index is over a column of 0008");
   });
 });

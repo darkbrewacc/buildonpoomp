@@ -57,6 +57,27 @@ test("the scanner views stay off unless NEXT_PUBLIC_SCANNER_ENABLED is exactly t
   assert.deepEqual((({ chain, launch, crank }) => [chain, launch, crank])(resolveConfig({ NEXT_PUBLIC_SCANNER_ENABLED: "true" })), [false, false, false]);
 });
 
+// The builder index (lib/groundwork/) reads the site's database and never the chain, so its switch needs no cluster
+// either. Off until the exact word says otherwise; a mainnet configuration without the approval phrase switches it off too.
+test("the builder index stays off unless NEXT_PUBLIC_GROUNDWORK_ENABLED is exactly true; mainnet without approval refuses it", () => {
+  assert.equal(resolveConfig({}).groundwork, false);
+  for (const v of [undefined, "", "1", "TRUE", "yes", "false", "True", "true!"]) {
+    assert.equal(resolveConfig({ NEXT_PUBLIC_GROUNDWORK_ENABLED: v }).groundwork, false, String(v));
+    assert.equal(resolveConfig({ ...local, NEXT_PUBLIC_GROUNDWORK_ENABLED: v }).groundwork, false, String(v));
+  }
+  assert.equal(resolveConfig({ NEXT_PUBLIC_GROUNDWORK_ENABLED: "true" }).groundwork, true);
+  assert.equal(resolveConfig({ NEXT_PUBLIC_GROUNDWORK_ENABLED: " true " }).groundwork, true);
+  assert.equal(resolveConfig({ ...local, NEXT_PUBLIC_GROUNDWORK_ENABLED: "true" }).groundwork, true);
+  // a devnet build whose RPC is refused is still that network's preview, and the index does not need the RPC
+  assert.deepEqual((({ chain, groundwork }) => [chain, groundwork])(resolveConfig({ NEXT_PUBLIC_CLUSTER: "devnet", NEXT_PUBLIC_RPC_URL: "nope", NEXT_PUBLIC_GROUNDWORK_ENABLED: "true" })), [false, true]);
+  const mainnet = { NEXT_PUBLIC_CLUSTER: "mainnet-beta", NEXT_PUBLIC_RPC_URL: "https://api.mainnet-beta.solana.com", NEXT_PUBLIC_BOP_VAULT_PROGRAM_ID: PROGRAM, NEXT_PUBLIC_GROUNDWORK_ENABLED: "true" };
+  assert.equal(resolveConfig(mainnet).groundwork, false);
+  assert.equal(resolveConfig({ ...mainnet, NEXT_PUBLIC_MAINNET_APPROVED: MAINNET_APPROVAL_PHRASE }).groundwork, true);
+  // its own switch: it turns on nothing that signs and not the coin scanner, and the coin scanner does not turn it on
+  assert.deepEqual((({ chain, launch, crank, scanner }) => [chain, launch, crank, scanner])(resolveConfig({ NEXT_PUBLIC_GROUNDWORK_ENABLED: "true" })), [false, false, false, false]);
+  assert.equal(resolveConfig({ NEXT_PUBLIC_SCANNER_ENABLED: "true" }).groundwork, false);
+});
+
 test("mainnet-beta is refused without the approval phrase, whatever else is set", () => {
   const main = { ...local, NEXT_PUBLIC_CLUSTER: "mainnet-beta", NEXT_PUBLIC_RPC_URL: "https://api.mainnet-beta.solana.com" };
   for (const v of [undefined, "", "true", "1", "yes", "approved"]) {

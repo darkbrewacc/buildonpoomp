@@ -1,9 +1,12 @@
+import Link from "next/link";
 import { connection } from "next/server";
 import { redirect } from "next/navigation";
+import { WIRING } from "@/lib/copy/groundwork-screens-wiring";
 import { HOME_LIST } from "@/lib/copy/home-list";
 import { SCAN } from "@/lib/copy/scan";
 import { SCORE } from "@/lib/copy/score";
 import { homePastEnd, listPath, mcRuleLine, parsePage, readAtLine, type HomeList, type ScanListRead, type ScanPage } from "@/lib/scan";
+import { scannerListHref } from "@/lib/scan-link";
 import { readScanList } from "@/lib/scan-read";
 import { HomeListView } from "./HomeListView";
 import { Status } from "./ScanParts";
@@ -50,7 +53,12 @@ export async function HomeListBody({ query, live }: { query?: Promise<Query>; li
   const foot = (
     <>
       <p>{SCORE.disclaimer}</p>
-      <p><Status scan={home.network} view="list" /></p>
+      {/* With the builder index on too the list is not home (lib/scan-link.ts): one link leads back to it. */}
+      {scannerListHref() ? (
+        <p><Status scan={home.network} view="list" />{" "}<Link href="/" scroll={false} prefetch={false} className={c.toIndex}>{WIRING.toIndex}</Link></p>
+      ) : (
+        <p><Status scan={home.network} view="list" /></p>
+      )}
       {rules ? (
         <>
           <p className={`${c.wide} nums`}>{rules}</p>
@@ -65,7 +73,7 @@ export async function HomeListBody({ query, live }: { query?: Promise<Query>; li
   return <HomeListView list={home} live={live} foot={foot} />;
 }
 
-/** /scan's old addresses: the same page of the list, now on home (spec S1.4). Read inside the page's Suspense. */
+/** /scan's old addresses while the list is home: the same page of the list there (spec S1.4). Read inside the page's Suspense. */
 export async function ToHome({ query }: { query: Promise<Query> }): Promise<null> {
   return redirect(listPath(parsePage(await query)));
 }

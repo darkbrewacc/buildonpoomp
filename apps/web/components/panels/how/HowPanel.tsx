@@ -16,10 +16,13 @@ import s from "./how.module.css";
  * How it works: the page's showpiece. One picture that plays the story of a coin's creator fees, in four beats.
  * With the coin scanner switched on (NEXT_PUBLIC_SCANNER_ENABLED, by the owner's decision of 2026-12-09) home is the
  * scanner's list, and the pitch home had (the note, the launch button, poomp, the twelve feature coins and the board
- * of coins launched here) moves here, unchanged, as a second view beside the story (HowViews). With the switch off
- * this panel is exactly what it was.
+ * of coins launched here) moves here, unchanged, as a second view beside the story (HowViews). The same holds while the
+ * builder index is home (NEXT_PUBLIC_GROUNDWORK_ENABLED, 2026-12-23). With both switches off this panel is exactly
+ * what it was.
  */
 export function HowPanel() {
+  // Home is a list (the coin scanner's or the builder index): the pitch and this site's own coin board live here then.
+  const withPitch = CONFIG.scanner || CONFIG.groundwork;
   const title = <PanelTitle panel="how" as="h2">how it works</PanelTitle>;
   const intro = (
     <>
@@ -33,13 +36,13 @@ export function HowPanel() {
   return (
     <Panel
       id="how"
-      className={CONFIG.scanner ? `${s.how} ${s.withViews}` : s.how}
+      className={withPitch ? `${s.how} ${s.withViews}` : s.how}
       decor={<>
         <ConfettiField density="low" seed={7} edgesOnly tones={["butter", "peach", "blush", "cream"]} className={s.confetti} />
         <PanelEdge kind="scallops" tone="var(--mint-soft)" />
       </>}
     >
-      {CONFIG.scanner ? (
+      {withPitch ? (
         <HowViews
           title={title}
           intro={intro}

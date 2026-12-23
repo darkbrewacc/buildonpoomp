@@ -9,6 +9,9 @@ const css = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url
 const root = css.slice(css.indexOf(":root {"), css.indexOf("\n}\n", css.indexOf(":root {")));
 const tokens = new Map();
 for (const m of root.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)) tokens.set(m[1], m[2].trim());
+// The badge pairs are named on the interface scope, not in :root: read from there, so the check follows them.
+const ui = css.slice(css.indexOf("[data-ui], [data-screen] {"), css.indexOf("\n}\n", css.indexOf("[data-ui], [data-screen] {")));
+for (const m of ui.matchAll(/(--pill-[a-z]+-(?:bg|ink))\s*:\s*([^;]+);/g)) tokens.set(m[1], m[2].trim());
 
 function resolve(name, depth = 0) {
   const raw = tokens.get(name);
@@ -63,6 +66,11 @@ add("deep", "mint-soft", 4.5, "quiet button, tag");
 add("deep", "cream", 4.5, "tile on a coloured field");
 add("muted-light", "green-light", 4.5, "disabled quiet button on the pill green");
 add("muted-light", "mint-soft", 4.5, "disabled quiet button, chip label");
+// The builder index: a paper sheet of mint-pale tiles, mint-soft under a fine pointer (--active), and a token's report.
+for (const f of ["mint-pale", "paper", "mint-soft"]) add("doodle-light", f, 3, "commit bars on a tile, the report and a hovered tile (non-text)");
+for (const v of ["positive", "negative", "warning", "neutral"]) add(`pill-${v}-ink`, `pill-${v}-bg`, 4.5, `score badge, ${v} pair`);
+for (const f of ["mint-pale", "mint-soft"]) { add("deep", f, 4.5, "score badge with no fill, a tile's name and verdict"); add("muted-light", f, 4.5, "a tile's ticker and newest push"); }
+add("muted-deep", "deep", 4.5, "the count in the current filter");
 
 let bad = 0;
 for (const p of pairs) {

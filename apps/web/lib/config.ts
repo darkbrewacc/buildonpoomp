@@ -23,6 +23,7 @@ export type PublicEnv = {
   NEXT_PUBLIC_LAUNCH_ENABLED?: string;
   NEXT_PUBLIC_CRANK_ENABLED?: string;
   NEXT_PUBLIC_SCANNER_ENABLED?: string;
+  NEXT_PUBLIC_GROUNDWORK_ENABLED?: string;
   NEXT_PUBLIC_MAINNET_APPROVED?: string;
   NEXT_PUBLIC_SITE_URL?: string;
 };
@@ -51,6 +52,14 @@ export type SiteConfig = {
    * the keeper's database only, never the chain, so this switch needs no cluster and switches nothing else on.
    */
   scanner: boolean;
+  /**
+   * True when the builder index (code name groundwork, lib/groundwork/) exists on the site: its list of tokens, a
+   * token's report and the route that serves a token's stored picture. Off by default: with it off none of them
+   * exists and nothing on the site names them. They read the site's database only, never the chain, so this switch
+   * needs no cluster and switches nothing else on. The background reader that fills the index has its own switch
+   * on the server (GROUNDWORK_READER), which this one does not turn on.
+   */
+  groundwork: boolean;
   /** Why chain or launch is off, for logs and tests. Never shown as a promise. */
   reason: string | null;
 };
@@ -66,7 +75,9 @@ export function resolveConfig(env: PublicEnv): SiteConfig {
   // A new feature is off until the exact word says so. It reads the database, not the chain, so it needs no cluster
   // and a bad RPC or program id does not refuse it. Mainnet without the approval phrase does: that switches nothing on.
   const scanner = clean(env.NEXT_PUBLIC_SCANNER_ENABLED) === "true";
-  const off = (reason: string | null, scan = scanner): SiteConfig => ({ cluster: null, rpcUrl: null, programId: null, lookupTable: null, siteUrl, chain: false, launch: false, crank: false, scanner: scan, reason });
+  // The builder index is the same kind of switch: its own exact word, the database only, refused with a refused mainnet.
+  const groundwork = clean(env.NEXT_PUBLIC_GROUNDWORK_ENABLED) === "true";
+  const off = (reason: string | null, scan = scanner, index = groundwork): SiteConfig => ({ cluster: null, rpcUrl: null, programId: null, lookupTable: null, siteUrl, chain: false, launch: false, crank: false, scanner: scan, groundwork: index, reason });
 
   const cluster = clean(env.NEXT_PUBLIC_CLUSTER);
   if (!cluster) return off(null);
@@ -74,7 +85,7 @@ export function resolveConfig(env: PublicEnv): SiteConfig {
 
   // The owner has not approved mainnet. Without the exact phrase, a mainnet configuration switches nothing on.
   if (cluster === "mainnet-beta" && clean(env.NEXT_PUBLIC_MAINNET_APPROVED) !== MAINNET_APPROVAL_PHRASE) {
-    return off("mainnet-beta is refused: NEXT_PUBLIC_MAINNET_APPROVED is not set to the approval phrase", false);
+    return off("mainnet-beta is refused: NEXT_PUBLIC_MAINNET_APPROVED is not set to the approval phrase", false, false);
   }
 
   const rpcUrl = clean(env.NEXT_PUBLIC_RPC_URL);
@@ -98,7 +109,7 @@ export function resolveConfig(env: PublicEnv): SiteConfig {
   const launch = clean(env.NEXT_PUBLIC_LAUNCH_ENABLED) === "true";
   // A new feature is off until the exact word says so, like every other switch here.
   const crank = clean(env.NEXT_PUBLIC_CRANK_ENABLED) === "true";
-  return { cluster: cluster as Cluster, rpcUrl, programId, lookupTable: lookupTable || null, siteUrl, chain: true, launch, crank, scanner, reason: launch ? null : "NEXT_PUBLIC_LAUNCH_ENABLED is not \"true\"" };
+  return { cluster: cluster as Cluster, rpcUrl, programId, lookupTable: lookupTable || null, siteUrl, chain: true, launch, crank, scanner, groundwork, reason: launch ? null : "NEXT_PUBLIC_LAUNCH_ENABLED is not \"true\"" };
 }
 
 // Each name is written out in full: Next.js replaces these exact expressions at build time.
@@ -110,6 +121,7 @@ export const CONFIG: SiteConfig = resolveConfig({
   NEXT_PUBLIC_LAUNCH_ENABLED: process.env.NEXT_PUBLIC_LAUNCH_ENABLED,
   NEXT_PUBLIC_CRANK_ENABLED: process.env.NEXT_PUBLIC_CRANK_ENABLED,
   NEXT_PUBLIC_SCANNER_ENABLED: process.env.NEXT_PUBLIC_SCANNER_ENABLED,
+  NEXT_PUBLIC_GROUNDWORK_ENABLED: process.env.NEXT_PUBLIC_GROUNDWORK_ENABLED,
   NEXT_PUBLIC_MAINNET_APPROVED: process.env.NEXT_PUBLIC_MAINNET_APPROVED,
   NEXT_PUBLIC_SITE_URL: process.env.NEXT_PUBLIC_SITE_URL,
 });

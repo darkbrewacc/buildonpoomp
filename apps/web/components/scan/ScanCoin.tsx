@@ -22,7 +22,7 @@ const Back = () => <form method="dialog"><Button type="submit" tone="soft" size=
 
 /**
  * What /scan/[mint] puts on top of the one page: one pump.fun coin as the scanner stored it, in a dialog that is a
- * route. Closing it leads to the list on home (the owner's decision of 2026-12-09), back to the page it was opened from. An address the scanner holds no creation row for, and records that did not
+ * route. Closing it leads to the list (HOME_LIST_PATH: home, or /scan while the builder index has home), back to the page it was opened from. An address the scanner holds no creation row for, and records that did not
  * answer, each get their own small dialog and no figure. Rendered here, not thrown with notFound(): this part streams
  * in after the page, as the coin dialog's does.
  * Nothing here is fetched from the coin's own uri: its picture is the site's own small copy (ScanPicture, from the
