@@ -670,7 +670,7 @@ Nothing extra at Render's list prices: there is no new service, no cron job and 
 - **A token a visitor asks for** that the index does not hold waits as a lookup (25 at most unread, 5,000 at most in all) and is read ahead of the list. An address Jupiter does not know is dropped again.
 
 - **Coming from the first version.** A database that ran the builder index holds about 1,500 rows of its longer list with no launchpad. They leave the list, the counts and the search the moment this version is deployed, and stay stored; the first tick after the deploy reads Jupiter's list and lists the pump.fun coins. Until that tick (the new server can wait up to about 60 seconds for the old one's lease) home says "Nothing has been read yet." No migration is needed: `links`, `links_at` and `contributors` stay in `gw_tokens`, unused.
-- **How long a first pass takes.** Simulated, not measured on Render: the real loop, store and rules on a local database with made-up site delays scored all 565 coins in 13 minutes at 2 seconds a site, and in 53 minutes with every site timing out. A coin whose site links to code can take longer without a GitHub token.
+- **How long a first pass takes.** Simulated, not measured on Render: the real loop, store and rules on a local database with made-up site delays scored all 565 coins in 13 minutes at 2 seconds a site, and in 53 minutes with every site timing out. A coin whose site links to code can take longer without a GitHub token. On Render, on 2026-12-23, the list appeared about three minutes after the deploy and 378 of 565 coins were scored within ten minutes of that; the end of the pass was not timed.
 
 Off switches (adds to 8.2):
 
@@ -682,7 +682,7 @@ Off switches (adds to 8.2):
 
 ### 14.4 Not verified for the pulse index
 
-- Anything on Render: the three variables, the reader's memory and CPU on the 512 MB plan, and how much of the 1 GB disk the index takes.
-- This version's reader against the real services: how many coins' sites answer, how many link to code, and so the real spread of verdicts. Its loop was run tick by tick against made-up answers only (`apps/web/test/groundwork-reader.test.ts`); the live paces, GitHub's budget with and without a token, and how long the first full pass takes were not measured.
+- On Render: the reader's memory and CPU on the 512 MB plan, and how much of the 1 GB disk the index takes.
+- How many coins' sites answer and link to code over a whole pass, and so the final spread of verdicts; GitHub's budget with and without a token.
 - That `register()` in `apps/web/instrumentation.ts` is called once on a `next start` server and not during `next build`: read from the Next.js 16 guide and source, not run.
-- Two servers overlapping during a deploy.
+- Two servers overlapping during a deploy were seen once, on 2026-12-23: the new one waited for the old one's lease, as designed.
