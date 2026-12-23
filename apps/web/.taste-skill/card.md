@@ -479,3 +479,7 @@ Direction, stated before the code: the site is the direction. Operate surface, n
 - Keyboard: Enter opens a report, Tab goes close, the three "?", the trend; Escape puts focus back on the tile. Console empty. The change's colours on the tile: 5.75:1 up, 7.86:1 down. Taste inspector (`--app`): home 1 FAIL `icon-chips` and 2 WARN, the known set; the report adds `covered-text` (the page behind the dialog) and `kpi-size` (the score). Lint 1 FAIL, the known hairline.
 - After a review: the KOL count says when it was read; the closed trend row names its line ("trend: price"); a price made more than a day before a reading is not drawn; the shares' rule says they can pass 100%; the tile's key leads "About these scores". With the coin scanner's switch on too, the foot has three links on one line, the first shortened to "About", and the same tile counts at all six sizes (built and measured).
 - Not checked: Solana Tracker's real answer, Lighthouse, a screen reader, a real phone, Safari and Firefox, impeccable `audit`, `/review-animations`, dark mode (the site has none).
+
+## Version 3 of the pulse index, seen live, 2026-12-23
+- On https://buildonpoomp.fun with real coins (headless Brave): whole tiles 33, 24, 18, 24, 7, 5 at the six sizes above; no page scroll, no sideways scroll, no cut figure, console empty. No design change since the section above.
+- The first real KOL count (Fartcoin, 23 wallets) fits its tile: four short lines under the figure at 1440x900. That closes "not checked: Solana Tracker's real answer" for one coin.

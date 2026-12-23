@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describeError } from "../lib/groundwork/reader-rules";
-import { LaunchRateLimited, readLaunch, type LaunchReadOptions } from "../lib/groundwork/launch";
+import { LaunchRateLimited, MAX_SUPPORTED_TRANSACTION_VERSION, readLaunch, type LaunchReadOptions } from "../lib/groundwork/launch";
 import { LAUNCH_RULES_VERSION, curveOf, measureLaunch, notBuyers, parseLaunchFacts, parseLaunchTx, type LaunchTx } from "../lib/groundwork/launch-rules";
 
 type Raw = { slot: number; blockTime: number; meta: Record<string, unknown>; transaction: unknown };
@@ -230,4 +230,9 @@ test("the facts file that ships with the site holds launch facts by coin and no 
   }
   // The only long base58 words in it are the coins themselves, one each.
   assert.equal((text.match(/[1-9A-HJ-NP-Za-km-z]{32,44}/g) ?? []).length, rows.length);
+});
+
+test("the version ceiling asked for is the SDK's", () => {
+  const sdk = readFileSync("../../packages/sdk/src/constants.ts", "utf8").match(/export const MAX_SUPPORTED_TRANSACTION_VERSION = (\d+);/);
+  assert.equal(MAX_SUPPORTED_TRANSACTION_VERSION, Number(sdk?.[1]));
 });

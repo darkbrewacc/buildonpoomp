@@ -22,6 +22,9 @@ import { LAUNCH_LAST_OFFSET, LAUNCH_RULES_VERSION, curveOf, measureLaunch, parse
 
 export type { LaunchFacts } from "./launch-rules";
 
+/** The SDK's constant of the same name. The SDK is ESM only, so the script and the test cannot load it: the test compares the two. */
+export const MAX_SUPPORTED_TRANSACTION_VERSION = 1;
+
 /** The public node, used when no other is set. It is slow and shared: ask it at a trickle. */
 export const PUBLIC_RPC_URL = "https://api.mainnet-beta.solana.com";
 
@@ -190,7 +193,7 @@ async function blockAfter(rpc: Rpc, time: number): Promise<{ signature: string; 
     }
     const at = answer.result;
     if (at >= time + 15 && at <= time + 240) {
-      const block = await rpc("getBlock", [slot, { transactionDetails: "signatures", rewards: false, maxSupportedTransactionVersion: 1, commitment: "finalized" }]);
+      const block = await rpc("getBlock", [slot, { transactionDetails: "signatures", rewards: false, maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION, commitment: "finalized" }]);
       const signatures = "result" in block ? (block.result as { signatures?: unknown } | null)?.signatures : null;
       const signature = Array.isArray(signatures) ? signatures[0] : null;
       if (typeof signature === "string") {
@@ -238,7 +241,7 @@ async function launchBefore(rpc: Rpc, mint: string, curve: string, before: { sig
   const signatures = await history(rpc, curve, before?.signature ?? null);
   if (!signatures) throw new Failed("too-busy");
   const read = async (s: Signature): Promise<LaunchTx> => {
-    const tx = parseLaunchTx(resultOf(await rpc("getTransaction", [s.signature, { encoding: "json", maxSupportedTransactionVersion: 1, commitment: "finalized" }])), s.signature, mint, curve);
+    const tx = parseLaunchTx(resultOf(await rpc("getTransaction", [s.signature, { encoding: "json", maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION, commitment: "finalized" }])), s.signature, mint, curve);
     if (!tx || tx.slot !== s.slot) throw new Failed("incomplete");
     return tx;
   };
