@@ -13,11 +13,11 @@ import {
   malformedFacts, pumpPage, scoreColumns, searchWords, toTokenRow, verdictParam, weeklyCounts, weeksOf, type DbTokenRow,
 } from "../lib/groundwork/rows";
 import { grade } from "../lib/groundwork/score";
-import { INDEX_BATCH, type Dev, type Grades, type Market, type Site } from "../lib/groundwork/types";
+import { NO_FIGURES, INDEX_BATCH, type Dev, type Grades, type Market, type Site } from "../lib/groundwork/types";
 
 const A = "So11111111111111111111111111111111111111112";
 const market: Market = { symbol: "SMP", name: "sample token", icon: null, website: "https://sample.example", twitter: null, verified: true, holders: 1200, firstPoolAt: null, mintDisabled: true, freezeDisabled: true, topHoldersPct: 18.5,
-  launchpad: "pump.fun", graduatedAt: "2025-01-01T00:00:00.000Z", telegram: null, discord: null, traders24h: 40, creatorCoins: 2, creatorPct: null };
+  launchpad: "pump.fun", graduatedAt: "2025-01-01T00:00:00.000Z", telegram: null, discord: null, traders24h: 40, creatorCoins: 2, creatorPct: null, ...NO_FIGURES };
 const site: Site = { url: "https://sample.example", ok: true, status: 200, textLen: 2400, githubLinks: ["https://github.com/sample-owner/sample-repo"], docsLink: null, mentionsMint: true, error: null };
 const weeks52 = Array.from({ length: 52 }, (_, i): [number, number] => [1_700_000_000 + i * 604_800, i % 5]);
 const dev: Dev = {
@@ -204,11 +204,13 @@ test("a source's link is https with a host and no credentials, GitHub's and pump
 // ---- the statements, as text ------------------------------------------------------------------------------------------
 const code = (file: string) => readFileSync(file, "utf8").split("\n").filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join("\n");
 
-test("no market figure is stored or read, and the caps of a lookup are the plan's", () => {
-  for (const file of ["lib/groundwork/store.ts", "lib/groundwork/read.ts", "lib/groundwork/rows.ts", "../../packages/db/migrations/0010_groundwork.sql"]) {
-    const text = file.endsWith(".sql") ? readFileSync(file, "utf8").split("\n").filter((line) => !line.trimStart().startsWith("--")).join("\n") : code(file);
-    assert.ok(!/mcap|market_cap|marketcap|liquidity|volume|price|usd/i.test(text), file);
-  }
+test("the first migration names no market figure, the list's statements read no launch and no known wallet, and the caps of a lookup are the plan's", () => {
+  const first = readFileSync("../../packages/db/migrations/0010_groundwork.sql", "utf8").split("\n").filter((line) => !line.trimStart().startsWith("--")).join("\n");
+  assert.ok(!/mcap|market_cap|marketcap|liquidity|volume|price|usd/i.test(first));
+  // both are a report's alone: a row's own columns, which the reader and the list go by, hold neither
+  for (const file of ["lib/groundwork/store.ts", "lib/groundwork/read.ts"]) assert.doesNotMatch(/const COLUMNS =[^;]*;/.exec(code(file))?.[0] ?? "launch", /launch|kols/, file);
+  // no wallet and no name of anybody is a thing this side can write
+  assert.doesNotMatch(code("lib/groundwork/store.ts"), /identity|twitter_name|wallet/i);
   assert.deepEqual([LOOKUP_WAITING_MAX, LOOKUP_TOTAL_MAX, ICON_MAX_BYTES], [25, 5_000, 65_536]);
   assert.match(readFileSync("../../packages/db/migrations/0010_groundwork.sql", "utf8"), /octet_length\(icon\) <= 65536/);
 });

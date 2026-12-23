@@ -2,6 +2,7 @@
 // function that needs the time takes `now` (milliseconds) as an argument and none reads the clock, so a server render
 // and a test print the same words. A value that does not read comes back as null and the deck says so in words
 // ("not read"): nothing here prints a dash for a missing figure.
+import { HISTORY_MIN_POINTS, type HistoryPoint } from "./types";
 
 /** A whole number with thousands separators: "12,345". */
 export const int = (v: number): string => Math.round(v).toLocaleString("en-US");
@@ -20,6 +21,49 @@ export const plural = (n: number, one: string, many = `${one}s`): string => `${i
 
 /** A share to one decimal: "12.3%". */
 export const percent = (v: number): string => `${v.toFixed(1)}%`;
+
+// ---- money ----------------------------------------------------------------------------------------------------------
+/** A number in plain digits to `digits` significant ones, with no exponent and no zeros at the end: 0.0000016538. */
+function plain(v: number, digits: number): string {
+  const places = Math.max(0, Math.min(20, digits - 1 - Math.floor(Math.log10(v))));
+  const text = v.toFixed(places);
+  return places > 0 ? text.replace(/0+$/, "").replace(/\.$/, "") : text;
+}
+/**
+ * A price in US dollars, the same form everywhere: plain digits, three that count under a dollar and cents above:
+ * "$0.0227", "$0.00000165", "$1.23", "$1,234.50". Null: not a price (nothing is ever printed as $0).
+ */
+export function usd(v: number | null | undefined): string | null {
+  if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return null;
+  // 0.9996 rounds to 1, which is a dollar and reads as one
+  return Number(v.toPrecision(3)) >= 1 ? `$${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : `$${plain(Number(v.toPrecision(3)), 3)}`;
+}
+/** The same price in full, for the spoken form: up to ten digits that count. */
+export function usdFull(v: number | null | undefined): string | null {
+  return typeof v !== "number" || !Number.isFinite(v) || v <= 0 ? null : `$${plain(v, 10)}`;
+}
+/** An amount of dollars in its short form, three digits at most: "$560", "$8.7K", "$26.7M", "$145M", "$1.2B". Null: not an amount. */
+export function usdShort(v: number | null | undefined): string | null {
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0) return null;
+  if (v < 999.5) return `$${Math.round(v)}`;
+  // a figure that would round to 1,000 of a unit is one of the next
+  const [of, unit] = v < 999_500 ? [v / 1e3, "K"] : v < 999_500_000 ? [v / 1e6, "M"] : [v / 1e9, "B"];
+  return `$${of < 99.95 ? String(Math.round(of * 10) / 10) : int(of)}${unit}`;
+}
+/** A change in percent with its sign: "+2.3%", "-12.1%", "0.0%", "+1,204%". Null: no figure. */
+export function change(v: number | null | undefined): string | null {
+  if (typeof v !== "number" || !Number.isFinite(v)) return null;
+  const size = Math.abs(v) < 999.95 ? Math.abs(v).toFixed(1) : int(Math.abs(v));
+  return `${way(v) === "flat" ? "" : v > 0 ? "+" : "-"}${size}%`;
+}
+/** Which way a change goes, by the figure as it is printed: 0.04 prints as 0.0% and is flat. */
+export const way = (v: number): "up" | "down" | "flat" => (Math.abs(v) < 0.05 ? "flat" : v > 0 ? "up" : "down");
+
+/** The points of a coin's line for one figure, or null when there are too few to draw one. A point without the figure is left out, never filled in. */
+export function lineOf(points: readonly HistoryPoint[], key: "priceUsd" | "holders"): { at: number; value: number }[] | null {
+  const line = points.flatMap((p) => { const value = p[key]; return value === null ? [] : [{ at: Date.parse(p.at), value }]; });
+  return line.length < HISTORY_MIN_POINTS ? null : line;
+}
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -66,6 +110,12 @@ export function span(iso: string | null | undefined, now: number): string | null
 export function agoShort(iso: string | null | undefined, now: number): string | null {
   const e = elapsed(iso, now);
   return e === null ? null : e.count === 0 ? "now" : `${e.count}${SHORT[e.unit]}`;
+}
+
+/** The day a time falls on, by the clock in Greenwich: "16 Jun 2026". Null: not a time. */
+export function day(iso: string | null | undefined): string | null {
+  const at = Date.parse(iso ?? "");
+  return Number.isFinite(at) ? new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : null;
 }
 
 /** A site's host without "www.": "example.com". Text that is not an address comes back as it is. */

@@ -93,11 +93,16 @@ services:
       - key: METADATA_TRUSTED_PROXY_HOPS
         sync: false
       # The pulse index (docs/DEPLOY.md section 14): exactly "true" shows it; exactly "true" runs its reader inside this service; an optional read-only GitHub token (60 to 5,000 requests an hour), typed by the owner, never in a file.
+      # Two more are optional and typed by the owner in Render: LAUNCH_RPC_URL (an https Solana node for reading launches, else the public one) and SOLANA_TRACKER_KEY (the KOL counts; without it a report says "not measured yet").
       - key: NEXT_PUBLIC_GROUNDWORK_ENABLED
         sync: false
       - key: GROUNDWORK_READER
         sync: false
       - key: GITHUB_TOKEN
+        sync: false
+      - key: LAUNCH_RPC_URL
+        sync: false
+      - key: SOLANA_TRACKER_KEY
         sync: false
 
   # ---------------------------------------------------------------- the keeper

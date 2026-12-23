@@ -9,13 +9,14 @@ import type { Dev, Market, Site } from "./types";
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
+export const DAY_MS = DAY;
 
 /** The loop wakes this often. Most ticks find nothing due and ask the database one or two short questions. */
 export const TICK_MS = 2_500;
 /** One process reads at a time. The lease is renewed every tick, so a process that stops gives it up within a minute. */
 export const LEASE_MS = 60_000;
-/** Jupiter's verified list is read whole this often. */
-export const MARKET_EVERY_MS = 30 * MIN;
+/** Jupiter's verified list is read whole this often: it carries the prices. */
+export const MARKET_EVERY_MS = 10 * MIN;
 /** A failed read of the list is tried again after this long, not on the next tick. */
 export const MARKET_RETRY_MS = 2 * MIN;
 /** After GitHub says "too many", the token it was asked for waits this long. */
@@ -43,6 +44,20 @@ export const LOOKUP_KEEP_MS = 30 * DAY;
 export const EXPIRE_EVERY_MS = 60 * MIN;
 /** A coin's code is given up for the day after this many answers of "still counting" in a row, or this many other failures. */
 export const DEV_TRIES = { pending: 5, other: 3 } as const;
+/** A coin's launch is read from the chain at this pace at most, and not at all for this long after the node says "too many". */
+export const LAUNCH_EVERY_MS = MIN;
+export const LAUNCH_LIMITED_MS = 60 * MIN;
+/** A launch that could not be made out is tried again after this long; one the node did not answer for, after the second. */
+export const LAUNCH_STALE_MS = 3 * DAY;
+export const LAUNCH_RETRY_MS = 60 * MIN;
+/** The known wallets' trades are asked for at this pace: about 1,660 coins in 30 days, inside a free plan of 2,500. */
+export const KOLS_EVERY_MS = 26 * MIN;
+/** After Solana Tracker refuses (no such key, nothing left, too many) it is not asked for this long. */
+export const KOLS_REFUSED_MS = DAY;
+/** The points of a coin's line: hourly for this long, then the first of each day for this long. They are thinned this often. */
+export const POINTS_HOURLY_MS = 8 * DAY;
+export const POINTS_KEEP_MS = 400 * DAY;
+export const POINTS_THIN_EVERY_MS = 60 * MIN;
 /** A repeating failure is logged at most this often. */
 export const LOG_EVERY_MS = MIN;
 /** The same number as store.ts LOOKUP_PRIORITY: a listed token's priority always stays below a visitor's lookup. */
@@ -61,7 +76,7 @@ export function metaTime(value: string | null | undefined): number | null {
   return Number.isFinite(ms) && ms > 978_307_200_000 ? ms : null;
 }
 
-/** True when the verified list was never read, was read 30 minutes ago or longer, or is stamped in the future. */
+/** True when the verified list was never read, was read 10 minutes ago or longer, or is stamped in the future. */
 export function marketDue(lastAt: number | null, now: number): boolean {
   if (lastAt === null) return true;
   return now - lastAt >= MARKET_EVERY_MS || lastAt > now + MIN;

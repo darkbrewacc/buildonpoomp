@@ -11,8 +11,10 @@ import { loadMigrations, migrate } from "../migrate.ts";
 const url = process.env.TEST_DATABASE_URL;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const skip = url ? false : "TEST_DATABASE_URL not set";
-const all = loadMigrations(path.resolve(here, ".."));
+const every = loadMigrations(path.resolve(here, ".."));
 const GROUNDWORK = "0010_groundwork";
+// 0011_groundwork_market.sql adds to these tables and has its own test: this file stops at 0010.
+const all = every.filter((m) => m.version <= GROUNDWORK);
 const file = all.find((m) => m.version === GROUNDWORK)!;
 const upTo9 = all.filter((m) => m.version !== GROUNDWORK);
 
@@ -47,7 +49,7 @@ async function columns(c: pg.Client, table: string): Promise<Record<string, Col>
 const col = (type: string, nullable = false, def: string | null = null): Col => ({ type, nullable, def });
 const INDEXES = ["gw_tokens_rank_idx", "gw_tokens_verdict_rank_idx", "gw_tokens_links_queue_idx", "gw_tokens_site_queue_idx", "gw_tokens_dev_queue_idx", "gw_tokens_icon_queue_idx", "gw_tokens_lookup_idx"];
 
-test("0010 is the last migration file", () => {
+test("0010 follows 0009", () => {
   assert.equal(all.at(-1)!.version, GROUNDWORK);
   assert.equal(all.at(-2)!.version, "0009_scanner_prices");
 });

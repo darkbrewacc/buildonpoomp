@@ -4,11 +4,13 @@ import { useId } from "react";
 import { ABOUT, LIST, SCORE } from "@/lib/copy/groundwork";
 import { CloseIcon } from "@/components/ui/icons";
 import { INDEX } from "@/lib/copy/groundwork-screens-home";
+import { REPORT, SOURCES } from "@/lib/copy/groundwork-screens-report";
 import { INDEX_LIST_ID, parseIndexPage } from "@/lib/groundwork/list";
 import { readIndexList } from "@/lib/groundwork/read";
 import type { IndexList } from "@/lib/groundwork/types";
 import { scannerListHref } from "@/lib/scan-link";
 import { IndexView } from "./IndexView";
+import { JUPITER_URL } from "./parts";
 import { Row } from "./Row";
 import c from "./index-list.module.css";
 
@@ -54,7 +56,7 @@ export async function IndexListBody({ query, live }: { query?: Promise<Query>; l
   );
 }
 
-/** What the score is and that it is not advice, always; the key to the bars and the sources on a wide screen, and in the box the button opens on every screen. */
+/** What the score is and that it is not advice, always; the key to a tile's figures and the sources on a wide screen, and in the box the button opens on every screen. */
 function Foot({ list }: { list: IndexList }) {
   const id = useId();
   const scanner = scannerListHref();
@@ -64,19 +66,20 @@ function Foot({ list }: { list: IndexList }) {
       <p>
         {SCORE.line}{" "}
         <span className={c.footLinks}>
-          <button type="button" className={c.footLink} popoverTarget={id}>{INDEX.about}</button>
+          <button type="button" className={c.footLink} popoverTarget={id} aria-label={scanner ? INDEX.about : undefined}>{scanner ? INDEX.aboutShort : INDEX.about}</button>
+          <a className={c.footLink} href={JUPITER_URL} target="_blank" rel="noopener noreferrer">{SOURCES.jupiter}<span className="sr-only">{REPORT.newTab}</span></a>
           {scanner ? <Link href={scanner} scroll={false} prefetch={false} className={c.footLink}>{INDEX.scanner}</Link> : null}
         </span>
       </p>
-      <p className={c.wide}>{INDEX.bars} {SCORE.sources}</p>
+      <p className={c.wide}>{INDEX.key} {SCORE.sources}</p>
       <div id={id} popover="auto" className={c.about} role="group" aria-labelledby={`${id}-title`}>
         <div className={c.aboutHead}>
           <h3 id={`${id}-title`} className={c.aboutTitle}>{ABOUT.title}</h3>
           <button type="button" className={c.aboutClose} popoverTarget={id} popoverTargetAction="hide" aria-label={INDEX.aboutClose}><CloseIcon className={c.clearIcon} /></button>
         </div>
         <ul className={c.rules}>
+          <li>{INDEX.key}</li>
           {ABOUT.rules.map((rule) => <li key={rule}>{rule}</li>)}
-          <li>{INDEX.barsNamed}</li>
           <li>{SCORE.sources}</li>
           {unread ? <li>{LIST.readerNever}</li> : null}
         </ul>

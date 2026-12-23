@@ -124,6 +124,26 @@ test("every file in lib/copy exports ALL, and ALL covers every string and every 
 const USD_SHAPE = /^\$\d{1,3}(\.\d{1,2})?[KMB]?$/;
 const USD_FIGURE = /(?<![\w$])\$\d{1,3}(?:\.\d{1,2})?[KMB]?(?![\w.])/g;
 
+/**
+ * The one shape of a dollar figure in the pulse index's decks (lib/groundwork/format.ts, usd, usdFull and usdShort):
+ * "$0.00000165", "$1,234.50", "$26.7M". The owner's decision of 2026-12-23 lets those decks print a price; every other
+ * word about one stays banned there too.
+ */
+const INDEX_FIGURE = /(?<![\w$])\$(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?[KMB]?(?![\w$])/g;
+const isIndexDeck = (file: string) => /^groundwork(-[a-z-]+)?\.ts$/.test(file);
+/** A line of the deck `file` with the figures that deck may print taken out. */
+const withoutFigures = (file: string, line: string) => (isIndexDeck(file) ? line.replace(INDEX_FIGURE, "the figure") : line);
+
+test("the pulse index's dollar figure passes in its own decks only, and lets nothing else through", () => {
+  const problems = (file: string, line: string) => copyProblems(withoutFigures(file, line));
+  for (const line of ["Price $0.00000165, up 2.3% in 24 hours.", "highest $1,234.50", "$26.7M"]) {
+    assert.deepEqual(problems("groundwork-screens-home.ts", line), [], line);
+    for (const file of ["links.ts", "scan.ts", "form.ts", "home-list.ts"]) assert.ok(problems(file, line).includes("price talk"), `${file} may not print a price: ${line}`);
+  }
+  for (const line of ["Cheap at $0.02.", "It is worth $5.", "You should look at $0.02.", "$SMP", "$ 5", "$5x", "$$5", "A price in dollars.", "This coin will moon."]) assert.ok(problems("groundwork.ts", line).length > 0, line);
+  assert.deepEqual(copyFiles.filter(isIndexDeck), ["groundwork-screens-home.ts", "groundwork-screens-report.ts", "groundwork-screens-wiring.ts", "groundwork.ts"]);
+});
+
 test("copy files: no dash, no banned word, no price talk, no advice, and holders never earn", async () => {
   for (const file of copyFiles) {
     const deck = (await import(`../${COPY_DIR}/${file}`)) as { ALL: string[]; WHALE_PHRASE?: string; MCAP?: { usd: (figure: string) => string } };
@@ -141,7 +161,7 @@ test("copy files: no dash, no banned word, no price talk, no advice, and holders
       for (const sample of ["12.4K", "980", "1.23M", "123B"]) assert.match(deck.MCAP?.usd(sample) ?? "", USD_SHAPE, "the market cap deck's one figure in US dollars");
       for (const line of deck.ALL) if (line.includes("$")) assert.match(line, USD_SHAPE, `a "$" outside the market cap figure: ${line}`);
     }
-    const lines = phrase ? deck.ALL.map((line) => line.replaceAll(phrase, "at the rule's line")) : figure ? deck.ALL.map((line) => line.replace(figure, "the figure")) : deck.ALL;
+    const lines = phrase ? deck.ALL.map((line) => line.replaceAll(phrase, "at the rule's line")) : figure ? deck.ALL.map((line) => line.replace(figure, "the figure")) : deck.ALL.map((line) => withoutFigures(file, line)); // a third exception: the pulse index's own figure, above
     hold(lines, `${COPY_DIR}/${file}`);
   }
 });
@@ -261,7 +281,7 @@ const NEW_COMPONENTS = [
   "app/(site)/@list/page.tsx", "app/(site)/@list/default.tsx", "components/panels/how/HowViews.tsx", "components/panels/home/HomePanel.tsx",
   // the pulse index's screens, and what its switch changes around them (the owner's change of 2026-12-23)
   "components/groundwork/parts.tsx", "components/groundwork/IndexList.tsx", "components/groundwork/Row.tsx", "components/groundwork/IndexView.tsx", "components/groundwork/IndexSearch.tsx",
-  "components/groundwork/Report.tsx", "components/groundwork/ReportView.tsx", "components/groundwork/YearChart.tsx", "components/groundwork/LookupButton.tsx", "components/groundwork/links.tsx",
+  "components/groundwork/Report.tsx", "components/groundwork/ReportView.tsx", "components/groundwork/YearChart.tsx", "components/groundwork/Figures.tsx", "components/groundwork/Trend.tsx", "components/groundwork/LookupButton.tsx", "components/groundwork/links.tsx",
   "app/(site)/check/[mint]/page.tsx", "app/(site)/@list/scan/page.tsx",
 ];
 /** Attributes whose text a visitor reads or hears. */

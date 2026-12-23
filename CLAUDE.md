@@ -34,8 +34,8 @@ Words on the site (`apps/web/test/copy-rules.test.ts` enforces many of these):
 - "devnet preview" and "not affiliated with pump.fun" stay visible while the site runs on devnet.
 - No em dashes or en dashes in site copy. Never the word "retard" or any variant, no slurs, no disability jokes.
 - No lottery, presale, fixed-price first buy, paid promotion, points or platform token. No price talk and no buy or sell advice.
-- No claim that users or a community own, run or govern the platform. No "market cap" on home, except that the coin scanner's list on home shows each coin's market cap, by the owner's decision of 2026-12-09. Holders are always "eligible holders". A release goes "to buy and burn".
-- The pulse index shows no price and no market cap, never calls a coin safe or good, and "It is not advice." stands beside its scores.
+- No claim that users or a community own, run or govern the platform. No "market cap" on home, except that the coin scanner's list on home shows each coin's market cap, by the owner's decision of 2026-12-09. Holders are always "eligible holders", except on the pulse index, where "holders" means any wallet that holds the coin; "eligible holders" stays the word for the vault's fee split. A release goes "to buy and burn".
+- The pulse index shows price, market cap and other market and launch figures, by the owner's decision of 2026-12-23. They are printed as figures with their rule and their age, a missing one is said and never printed as 0, and none of them enters the score except the holders and shares it already used. It never calls a coin safe or good, never predicts or urges a trade, and "It is not advice." stands beside its scores. The no price talk rule holds everywhere else on the site.
 - poomp's voice is lowercase, short and misspelled ("am brick", "stil", "bilding"); labels, figures and facts are spelled right.
 - The logo stays a brick with a face. Memes name pump.fun in words only (never its logo, pill or capsule), carry no bottom labels, and show no prices, stats, advice, real people or allegations. A pump.fun parody is the default meme angle.
 

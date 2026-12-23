@@ -5,7 +5,9 @@ import { CRITERIA_COPY, NOT_READ, SCORE, VERDICT_LABELS, checkLine, finding, not
 import { PARTS, REPORT, SOURCES } from "@/lib/copy/groundwork-screens-report";
 import { ago, int } from "@/lib/groundwork/format";
 import type { Check, Criterion, IndexReport } from "@/lib/groundwork/types";
-import { TokenPic } from "./parts";
+import { LaunchFigures, MarketFigures } from "./Figures";
+import { JUPITER_URL, TokenPic } from "./parts";
+import { Trend } from "./Trend";
 import { YearChart } from "./YearChart";
 import c from "./report.module.css";
 
@@ -96,9 +98,10 @@ function Pages({ report: { sources, grades, times } }: { report: FullReport }) {
 }
 
 /**
- * A coin's report, from one stored read: the verdict and what was found, the year of commits when its site links to
- * code that was read, the five parts of the score with their checks, and where each fact was read and when. No clock is read here: every length of time counts
- * to the moment of the read.
+ * A coin's report, from one stored read: the verdict and what was found, the market's figures and the
+ * launch's beside it, the line of price and holders, the year of
+ * commits when its site links to code that was read, the five parts of the score with their checks, and where each fact
+ * was read and when. No clock is read here: every length of time counts to the moment of the read.
  */
 export function ReportView({ report, names }: { report: FullReport; names: SourceNames }) {
   const { tile, grades, sources, plainSite, times } = report;
@@ -121,6 +124,10 @@ export function ReportView({ report, names }: { report: FullReport; names: Sourc
         )}
       </div>
 
+      <MarketFigures report={report} now={now} />
+      <LaunchFigures report={report} now={now} />
+
+      <Trend history={report.history} now={now} />
       {tile.weeks === null ? null : <YearChart weeks={tile.weeks} verdict={tile.verdict} />}
 
       <section className={c.section} aria-labelledby="report-parts">
@@ -140,7 +147,7 @@ export function ReportView({ report, names }: { report: FullReport; names: Sourc
           <Source label={SOURCES.website} href={sources.website} name={names.website} fixed={siteWords} unread={sources.website === null && plainSite === null} at={times.site} now={now} />
           {/* Only where its site links to code: read, or waiting for GitHub's turn. Any other coin has no repository to name. */}
           {sources.repository === null && !codeWaits ? null : <Source label={SOURCES.repository} href={sources.repository} name={names.repository} fixed={SOURCES.linked} at={times.dev} now={now} />}
-          <Source label={SOURCES.figures} fixed={SOURCES.jupiter} at={times.market} now={now} />
+          <Source label={SOURCES.figures} href={times.market === null ? null : JUPITER_URL} name={SOURCES.jupiter} fixed={SOURCES.jupiter} at={times.market} now={now} />
           <Pages report={report} />
         </dl>
       </section>

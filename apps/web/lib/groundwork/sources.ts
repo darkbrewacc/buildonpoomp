@@ -2,7 +2,7 @@
 // website links to code, and a coin's picture. The background reader (lib/groundwork/reader.ts) calls these; no page
 // ever does.
 //
-// Two kinds of address are asked, and they are kept apart. The two API hosts are fixed in this file (lite-api.jup.ag,
+// Two kinds of address are asked, and they are kept apart. The two API hosts are fixed in this file (api.jup.ag,
 // api.github.com) and are asked directly, each with a time limit and a size cap, and an answer that came from any other
 // host is not read. Every address a stranger chose (a website, a picture) goes through lib/groundwork/guarded-fetch.ts
 // and nothing else.
@@ -12,13 +12,14 @@
 // sent to api.github.com only, as `Authorization: Bearer`, and is never logged: no error made here holds a header or
 // a word of an answer's body, only the service's name and the status it gave.
 //
-// No price is kept: Jupiter's market figures are read for one thing, the `size` beside each row of the list, which
-// orders the reading queue and is never stored or printed.
+// The price and the market figures are Jupiter's own and are kept as it gives them (types.ts, MarketFigures); one that
+// cannot be right (a price of 0, a count under 0) is dropped, never mended. The "KOL" list is asked from
+// lib/groundwork/kols.ts and the chain from lib/groundwork/launch.ts.
 import "server-only";
 import { isAddress } from "../base58";
 import { cleanImage } from "../server/image";
 import { USER_AGENT, guardedFetch } from "./guarded-fetch";
-import { PUMP_FUN, type Dev, type Market, type Site } from "./types";
+import { PUMP_FUN, type Dev, type Market, type MarketFigures, type Site } from "./types";
 
 const MB = 1024 * 1024;
 const WEEK = 7 * 24 * 60 * 60;
@@ -34,12 +35,12 @@ export class Pending extends Error {}
 
 type ApiAnswer = { status: number; ok: boolean; headers: Headers; /** The parsed body of a 2xx answer; null for any other status or an empty body. */ json: unknown };
 
-/** One GET to a fixed API host. The body is read off the stream under `maxBytes` and only for a success. */
-async function api(what: string, url: string, headers: Record<string, string>, timeoutMs: number, maxBytes: number): Promise<ApiAnswer> {
+/** One GET to a fixed API host. The body is read off the stream under `maxBytes` and only for a success. A call that carries a key in a header of its own passes `redirect` "error", so the key follows no redirect. */
+export async function api(what: string, url: string, headers: Record<string, string>, timeoutMs: number, maxBytes: number, redirect: "follow" | "error" = "follow"): Promise<ApiAnswer> {
   const host = new URL(url).host;
   let res: Response;
   try {
-    res = await fetch(url, { headers: { accept: "application/json", "user-agent": USER_AGENT, ...headers }, signal: AbortSignal.timeout(timeoutMs), cache: "no-store" });
+    res = await fetch(url, { headers: { accept: "application/json", "user-agent": USER_AGENT, ...headers }, signal: AbortSignal.timeout(timeoutMs), cache: "no-store", ...(redirect === "error" ? { redirect } : {}) });
   } catch {
     // The cause is dropped on purpose: a fetch error can quote the request.
     throw new Error(`${what}: no answer`);
@@ -108,7 +109,41 @@ function word(v: unknown, max: number): string {
  */
 const NOT_PROJECTS = new Set(["stocks", "xstocks", "equities", "prestocks", "pre-ipo", "commodities", "ondo", "rwa", "stable", "lst"]);
 
-function toMarket(t: Record<string, unknown>): Market {
+/**
+ * How long a slot of the chain lasts, in milliseconds. Measured on 2026-12-23 against block times: 0.2166 s over the day
+ * before, 0.2148 to 0.2167 over the ten weeks before (the 0.4 s of older documents is wrong now). With it, no price older
+ * than 24 hours carried a 24 hour change in Jupiter's own answer; with 0.4 s, 20 did. Measure it again if the chain's pace changes.
+ */
+export const SLOT_MS = 216;
+/** The newest slot any price in an answer was made in: "now", as that answer has it. Null: none is given. */
+const newestSlot = (tokens: Record<string, unknown>[]): number | null => {
+  const slots = tokens.map((t) => num(t.priceBlockId)).filter((slot) => slot !== null);
+  return slots.length === 0 ? null : slots.reduce((a, b) => Math.max(a, b), 0);
+};
+/**
+ * When a price was made, as an estimate: Jupiter names the slot, and the slots between it and the newest one in the same
+ * answer are counted back from the moment of the read. The answer must hold a token that is always traded (the whole list
+ * does, and jupiterOne asks for wrapped SOL beside the token), or a quiet coin's own slot would pass for now.
+ */
+function pricedAt(slot: number | null, newest: number | null, readAt: number): string | null {
+  return slot === null || slot <= 0 || newest === null ? null : new Date(readAt - (newest - slot) * SLOT_MS).toISOString();
+}
+
+function figuresOf(t: Record<string, unknown>, newest: number | null, readAt: number): MarketFigures {
+  const [hour, day] = [record(t.stats1h), record(t.stats24h)];
+  const above = (v: unknown): number | null => { const n = num(v); return n !== null && n > 0 ? n : null; };
+  const count = (v: unknown): number | null => { const n = num(v); return n !== null && n >= 0 ? Math.floor(n) : null; };
+  // nothing falls by more than all of it, and a rise past a million percent is a broken base, not a rise
+  const moved = (v: unknown): number | null => { const n = num(v); return n !== null && n >= -100 && n <= 1_000_000 ? n : null; };
+  const priceUsd = above(t.usdPrice);
+  return {
+    priceUsd, priceAt: priceUsd === null ? null : pricedAt(num(t.priceBlockId), newest, readAt), marketCapUsd: above(t.mcap),
+    change1h: moved(hour.priceChange), change24h: moved(day.priceChange), holderChange24h: moved(day.holderChange),
+    buys24h: count(day.numBuys), sells24h: count(day.numSells), liquidityUsd: above(t.liquidity),
+  };
+}
+
+function toMarket(t: Record<string, unknown>, newest: number | null, readAt: number): Market {
   const audit = record(t.audit);
   const flag = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);
   const icon = word(t.icon, MAX_URL + 1);
@@ -133,27 +168,30 @@ function toMarket(t: Record<string, unknown>): Market {
     discord: cleanUrl(str(t.discord)),
     traders24h: whole(record(t.stats24h).numTraders),
     creatorCoins: whole(audit.devMints),
-    creatorPct: share(audit.devBalancePercentage),
+    // Jupiter leaves the share out when the creator's wallet holds none (checked on the chain, 20 of 20). Without a creator it is not known.
+    creatorPct: share(audit.devBalancePercentage) ?? (audit.devBalancePercentage === undefined && isAddress(str(t.dev) ?? "") ? 0 : null),
+    ...figuresOf(t, newest, readAt),
   };
 }
 
 /**
  * The coins of Jupiter's verified list that it says launched on pump.fun (the field `launchpad`, exactly; an address
  * that ends in "pump" proves nothing), without the tokens that wrap another asset. `size` is how large Jupiter says the token
- * is, used only to put larger tokens earlier in the reading queue: it is never stored and never printed.
+ * is, used only to put larger tokens earlier in the reading queue.
  */
 export async function jupiterVerified(): Promise<{ mint: string; market: Market; size: number }[]> {
-  const res = await api("Jupiter verified list", "https://lite-api.jup.ag/tokens/v2/tag?query=verified", {}, 60_000, 16 * MB);
+  const res = await api("Jupiter verified list", "https://api.jup.ag/tokens/v2/tag?query=verified", {}, 60_000, 16 * MB);
   if (!res.ok || !Array.isArray(res.json)) throw new Error(`Jupiter verified list: HTTP ${res.status}`);
   const rows: { mint: string; market: Market; size: number }[] = [];
   const seen = new Set<string>();
-  for (const item of res.json) {
-    const t = record(item);
+  const tokens = res.json.map(record);
+  const [newest, readAt] = [newestSlot(tokens), Date.now()];
+  for (const t of tokens) {
     const mint = str(t.id) ?? "";
     if (!isAddress(mint) || seen.has(mint)) continue;
     if (t.launchpad !== PUMP_FUN) continue;
     if (list(t.tags).some((tag) => typeof tag === "string" && NOT_PROJECTS.has(tag))) continue;
-    const market = toMarket(t);
+    const market = toMarket(t, newest, readAt);
     if (market.symbol === "") continue;
     seen.add(mint);
     rows.push({ mint, market, size: Math.max(0, num(t.mcap) ?? num(t.liquidity) ?? 0) });
@@ -161,13 +199,17 @@ export async function jupiterVerified(): Promise<{ mint: string; market: Market;
   return rows;
 }
 
+/** Priced in every slot, so its price says which slot is now. */
+const WRAPPED_SOL = "So11111111111111111111111111111111111111112";
 /** One token by its address, as Jupiter's search knows it. Null: Jupiter does not know the address. */
 export async function jupiterOne(mint: string): Promise<Market | null> {
   if (!isAddress(mint)) return null;
-  const res = await api("Jupiter search", `https://lite-api.jup.ag/tokens/v2/search?query=${encodeURIComponent(mint)}`, {}, 20_000, 4 * MB);
+  const res = await api("Jupiter search", `https://api.jup.ag/tokens/v2/search?query=${mint === WRAPPED_SOL ? mint : `${mint},${WRAPPED_SOL}`}`, {}, 20_000, 4 * MB);
   if (!res.ok) throw new Error(`Jupiter search: HTTP ${res.status}`);
-  const found = list(res.json).map(record).find((t) => t.id === mint);
-  return found ? toMarket(found) : null;
+  const tokens = list(res.json).map(record);
+  const found = tokens.find((t) => t.id === mint);
+  // The price's age is told by wrapped SOL's; without it in the answer there is nothing to tell it by.
+  return found ? toMarket(found, tokens.some((t) => t.id === WRAPPED_SOL) ? newestSlot(tokens) : null, Date.now()) : null;
 }
 
 // ---- addresses ------------------------------------------------------------------------------------------------------

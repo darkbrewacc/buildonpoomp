@@ -14,7 +14,9 @@ import { META, createReader, type ReaderSources } from "../lib/groundwork/reader
 import { TICK_MS } from "../lib/groundwork/reader-rules";
 import { META_KEYS, parseLease } from "../lib/groundwork/rows";
 import { RULES_VERSION, grade } from "../lib/groundwork/score";
+import { LAUNCH_RULES_VERSION, type LaunchFacts } from "../lib/groundwork/launch-rules";
 import { parseHouseWords } from "../lib/scan";
+import { NO_FIGURES } from "../lib/groundwork/types";
 import type { Dev, IndexPage, Market, Site } from "../lib/groundwork/types";
 
 const ADMIN = process.env.TEST_DATABASE_URL;
@@ -69,6 +71,7 @@ beforeEach(async () => {
   if (skip) return;
   await db.query("DELETE FROM gw_tokens");
   await db.query("DELETE FROM gw_meta");
+  await db.query("DELETE FROM gw_points");
 });
 
 const DIGITS = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -80,12 +83,14 @@ function mintOf(n: number): string {
   return out;
 }
 const market = (over: Partial<Market> = {}): Market => ({ symbol: "SMP", name: "sample token", icon: null, website: "https://sample.example", twitter: null, verified: true, holders: 10, firstPoolAt: null, mintDisabled: true, freezeDisabled: true, topHoldersPct: 12,
-  launchpad: "pump.fun", graduatedAt: "2025-06-01T00:00:00.000Z", telegram: null, discord: null, traders24h: 40, creatorCoins: 1, creatorPct: null, ...over });
+  launchpad: "pump.fun", graduatedAt: "2025-06-01T00:00:00.000Z", telegram: null, discord: null, traders24h: 40, creatorCoins: 1, creatorPct: null, ...NO_FIGURES, ...over });
 const site: Site = { url: "https://sample.example/", ok: true, status: 200, textLen: 4_000, githubLinks: ["https://github.com/sample/core"], docsLink: null, mentionsMint: false, error: null };
 const dev: Dev = {
   repo: "sample/core", url: "https://github.com/sample/core", source: "website", fork: false, license: "MIT", createdAt: "2024-01-01T00:00:00.000Z", pushedAt: "2026-12-19T00:00:00.000Z",
   stars: 10, weeks: [], repos: ["sample/core"], homepage: null, confirmed: true,
 };
+/** Nothing beside the score is read: no file, no chain, no key. */
+const BESIDE: Pick<ReaderSources, "launches" | "readLaunch" | "kolsOn" | "readKols"> = { launches: () => [], readLaunch: async () => { throw new Error("no node"); }, kolsOn: () => false, readKols: async () => { throw new Error("no key"); } };
 const NOW = new Date();
 const agoMs = (ms: number) => new Date(NOW.getTime() - ms);
 const HOUR = 3_600_000;
@@ -190,7 +195,7 @@ test("the reader's loop over stored rows: of three GitHub turns one goes to a wa
   await store.setMeta(META.rules, String(RULES_VERSION));
   const lookups = new Set([50, 51, 52, 53].map(mintOf));
   const sources: ReaderSources = {
-    githubBudget: { remaining: 5_000, resetAt: 0 }, githubReady: () => true, siteKey: (u) => u ?? null, failureOf: () => "other",
+    githubBudget: { remaining: 5_000, resetAt: 0 }, githubReady: () => true, siteKey: (u) => u ?? null, failureOf: () => "other", ...BESIDE,
     jupiterVerified: async () => { throw new Error("not due"); }, jupiterOne: async () => null, readIcon: async () => null, readSite: async (url) => ({ ...site, url }),
     readRepo: async (url) => { const mint = url.split("/").at(-1) ?? ""; assert.ok(all.includes(mint)); asked.push(lookups.has(mint) ? "lookup" : "list"); return dev; },
   };
@@ -300,6 +305,21 @@ test("the demo's rows: the reader's own meta rows are there, every verdict is, a
   const all = await read.readIndexList(page());
   assert.equal(all.counts?.all, 238);
   assert.equal(all.total, 238);
+  // the figures beside the score: some of each case, so every empty state can be looked at
+  const reports = await Promise.all((await db.query("SELECT mint FROM gw_tokens WHERE market_at IS NOT NULL ORDER BY mint LIMIT 120")).rows.map((r) => read.readIndexReport(r.mint)));
+  const ok = reports.flatMap((r) => (r.state === "ok" ? [r] : []));
+  const some = (what: string, is: (r: (typeof ok)[number]) => boolean) => assert.ok(ok.some(is) && !ok.every(is), what);
+  some("a price", (r) => r.figures.priceUsd !== null);
+  some("an old price", (r) => r.tile.priceOld === true && r.tile.change24h === null);
+  some("a fresh price with no change", (r) => r.tile.priceOld === false && r.tile.change24h === null);
+  some("a creator who holds none", (r) => r.figures.creatorPct === 0);
+  some("measured", (r) => r.launch?.state === "measured");
+  some("the whole curve", (r) => r.launch?.state === "wholeCurve");
+  some("not measured", (r) => r.launch === null);
+  some("known wallets", (r) => (r.kols?.buyers ?? 0) > 0);
+  some("no known wallet", (r) => r.kols?.buyers === 0);
+  some("a line", (r) => r.history.points.length > 100);
+  some("too few points", (r) => r.history.points.length === 3);
   for (const [verdict, least] of [["active", 25], ["some", 70], ["thin", 50], ["scanning", 25]] as const) assert.ok((all.counts?.[verdict] ?? 0) >= least, `${verdict}: ${all.counts?.[verdict]}`);
 });
 
@@ -348,7 +368,7 @@ test("the upgrade: 1,529 rows of the first list leave the list and the counts at
   let now = Date.now();
   let answer = PUMP;
   const sources: ReaderSources = {
-    githubBudget: { remaining: 60, resetAt: 0 }, githubReady: () => true, siteKey: (u) => u ?? null, failureOf: () => "other",
+    githubBudget: { remaining: 60, resetAt: 0 }, githubReady: () => true, siteKey: (u) => u ?? null, failureOf: () => "other", ...BESIDE,
     jupiterVerified: async () => { asked.list += 1; return answer.map((n) => ({ mint: mintOf(n), size: n, market: market({ name: `coin ${n}`, symbol: `C${n}`, website: n % 2 ? "https://sample.example" : null }) })); },
     jupiterOne: async () => market({ name: "asked again", verified: true, launchpad: null }), readIcon: async () => null,
     readSite: async (url) => { asked.site += 1; return { ...site, url, githubLinks: [] }; }, readRepo: async () => { asked.repo += 1; return dev; },
@@ -410,7 +430,7 @@ test("the upgrade: lookups that were read through never fill the 25 waiting plac
   let now = Date.now();
   const linksCode = mintOf(3);
   const sources: ReaderSources = {
-    githubBudget: { remaining: 60, resetAt: 0 }, githubReady: () => true, siteKey: (u) => u ?? null, failureOf: () => "other",
+    githubBudget: { remaining: 60, resetAt: 0 }, githubReady: () => true, siteKey: (u) => u ?? null, failureOf: () => "other", ...BESIDE,
     jupiterVerified: async () => { throw new Error("not due"); }, jupiterOne: async () => market({ launchpad: null }), readIcon: async () => null,
     readSite: async (url, mint) => ({ ...(mint === linksCode ? site : plain), url, parked: false, namesCoin: true }), readRepo: async () => dev,
   };
@@ -445,7 +465,7 @@ test("tokens Jupiter knows no more never hold up the daily refresh of the ones b
   let now = NOW.getTime();
   const asked: string[] = [];
   const sources: ReaderSources = {
-    githubBudget: { remaining: 60, resetAt: 0 }, githubReady: () => true, siteKey: (u) => u ?? null, failureOf: () => "other", jupiterVerified: async () => { throw new Error("not due"); },
+    githubBudget: { remaining: 60, resetAt: 0 }, githubReady: () => true, siteKey: (u) => u ?? null, failureOf: () => "other", ...BESIDE, jupiterVerified: async () => { throw new Error("not due"); },
     jupiterOne: async (mint) => { asked.push(mint); return mint === mintOf(26) ? market({ verified: false, holders: 77 }) : null; }, readIcon: async () => null, readSite: async (url) => ({ ...site, url, githubLinks: [] }), readRepo: async () => null,
   };
   const reader = createReader({ id: "gone", now: () => now, log: () => {}, rulesVersion: RULES_VERSION, githubToken: () => false, store, sources, grade });
@@ -490,4 +510,153 @@ test("the lease goes by the database's clock: a process whose own clock runs ahe
   assert.equal(await store.takeLease("two", 60_000, agoMs(10 * DAY)), true, "it ran out by the database's clock");
   const both = await Promise.all(["a", "b", "c"].map((id) => store.takeLease(id, 60_000, NOW)));
   assert.deepEqual(both, [false, false, false]);
+});
+
+// ---- the figures beside the score (0011) -------------------------------------------------------------------------------
+const measured = (readAt: string, rules = LAUNCH_RULES_VERSION): LaunchFacts => ({ state: "measured", rules, createdAt: "2025-05-01T00:00:00.000Z", slot: 337_000_000, creatorBuyPct: 4.2, bundled: { wallets: 3, pct: 7.5, together: 1 }, snipers: { wallets: 2, pct: 1.25 }, readAt });
+const failed = (readAt: string): LaunchFacts => ({ state: "failed", rules: LAUNCH_RULES_VERSION, reason: "incomplete", readAt });
+const reportOf = async (n: number) => {
+  const report = await read.readIndexReport(mintOf(n));
+  assert.ok(report.state === "ok");
+  return report;
+};
+
+test("the upgrade from version 2: 565 rows with none of the new fields keep showing, get launches from the file and prices from the first list read, and are scored anew", { skip }, async () => {
+  const ids = Array.from({ length: 565 }, (_, i) => i + 1);
+  const { priceUsd: _p, priceAt: _a, marketCapUsd: _m, change1h: _1, change24h: _2, holderChange24h: _h, buys24h: _b, sells24h: _s, liquidityUsd: _l, ...v2 } = market();
+  void [_p, _a, _m, _1, _2, _h, _b, _s, _l];
+  await db.query(
+    `INSERT INTO gw_tokens (mint, symbol, name, source, priority, market, site, market_at, site_at, dev_at, score, verdict, scored_at)
+     SELECT u.mint, 'C' || u.n, 'coin ' || u.n, 'list', u.n, $3::jsonb, $4::jsonb, now(), now(), now(), 61, 'some', now() FROM unnest($1::text[], $2::int[]) AS u(mint, n)`,
+    [ids.map(mintOf), ids, JSON.stringify(v2), JSON.stringify({ ...site, githubLinks: [], parked: false })]); // `parked`: every page version 2 read says it
+  await db.query("INSERT INTO gw_meta (key, value) VALUES ($1, $2), ($3, '2')", [META.market, new Date().toISOString(), META.rules]);
+
+  // the new code on the old rows, before the reader's first tick
+  const before = await read.readIndexList(page());
+  assert.deepEqual([before.state, before.counts?.all, before.counts?.some, before.tiles[0].score], ["ok", 565, 565, 61]);
+  assert.deepEqual([before.tiles[0].priceUsd, before.tiles[0].priceAt, before.tiles[0].priceOld, before.tiles[0].change24h], [null, null, null, null]);
+  const bare = await reportOf(1);
+  assert.deepEqual([bare.figures.priceUsd, bare.figures.holders, bare.launch, bare.kols, bare.history], [null, 10, null, null, { points: [], since: null }]);
+
+  const lines: string[] = [];
+  let now = Date.now();
+  let lists = 0;
+  let sites = 0;
+  let fail = true;
+  const chain: string[] = [];
+  const priced = (n: number) => market({ name: `coin ${n}`, symbol: `C${n}`, creatorPct: 0, priceUsd: 0.00000165 * n, priceAt: new Date(now - (n === 2 ? 30 * HOUR : HOUR)).toISOString(), marketCapUsd: 1_650 * n, change24h: 2.5, change1h: 0.5, buys24h: 3, sells24h: 0, liquidityUsd: 900 });
+  const sources: ReaderSources = {
+    githubBudget: { remaining: 60, resetAt: 0 }, githubReady: () => true, siteKey: (u) => u ?? null, failureOf: () => "other", ...BESIDE,
+    jupiterVerified: async () => { lists += 1; if (fail) throw new Error("down"); return ids.map((n) => ({ mint: mintOf(n), size: n, market: priced(n) })); },
+    jupiterOne: async () => null, readIcon: async () => null, readSite: async (url) => { sites += 1; return { ...site, url, githubLinks: [], parked: false }; }, readRepo: async () => dev,
+    launches: () => ids.slice(0, 560).map((n) => ({ mint: mintOf(n), launch: measured(NOW.toISOString()) })),
+    readLaunch: async (mint) => { chain.push(mint); return measured(new Date(now).toISOString()); },
+  };
+  const reader = createReader({ id: "v3", now: () => now, log: (line) => lines.push(line), rulesVersion: RULES_VERSION, githubToken: () => false, store, sources, grade });
+  const tick = async () => { await reader.tick(); await reader.settled(); now += TICK_MS; };
+  await tick();
+  // the list could not be read on the first tick: nothing is lost, and the launches are there already
+  assert.equal(lists, 1, "the stamp of the list is fresh, and it is read all the same");
+  assert.equal((await read.readIndexList(page())).counts?.all, 565);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM gw_tokens WHERE launch ->> 'state' = 'measured'")).rows[0].n >= 560, true);
+  assert.deepEqual((await reportOf(1)).launch, measured(NOW.toISOString()));
+
+  fail = false;
+  now += 5 * 60_000;
+  await tick();
+  const priceds = await read.readIndexList(page());
+  assert.equal(priceds.counts?.all, 565);
+  assert.equal(priceds.counts?.scanning, 0, "and none goes back to not read yet");
+  assert.equal(priceds.tiles.every((t) => t.priceUsd !== null), true, "every coin of the list has its price at the first read");
+  for (let i = 0; i < 60; i += 1) await tick();
+  const done = await read.readIndexList(page());
+  assert.deepEqual([done.counts?.all, done.counts?.scanning, await store.getMeta(META.rules)], [565, 0, String(RULES_VERSION)]);
+  assert.equal(sites, 0, "no website is asked again for an upgrade");
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM gw_tokens WHERE score = 61")).rows[0].n, 0, "no score of version 2 is left");
+  assert.equal(done.tiles[0].score, grade((await store.getToken(done.tiles[0].mint))!, now).score);
+  assert.deepEqual(chain.every((m) => ids.slice(560).map(mintOf).includes(m)), true, "the chain is asked only for the coins the file lacks");
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM gw_points")).rows[0].n % 565, 0);
+  const one = await reportOf(1);
+  assert.deepEqual([one.figures.priceUsd, one.figures.creatorPct, one.figures.sells24h, one.figures.change24h, one.figures.priceOld], [0.00000165, 0, 0, 2.5, false]);
+  assert.ok(one.history.points.length >= 1 && one.history.since === one.history.points[0].at);
+  // a price made 30 hours ago is marked, and no change stands beside it
+  const two = await reportOf(2);
+  assert.deepEqual([two.figures.priceUsd, two.figures.priceOld, two.figures.change24h, two.figures.change1h, two.tile.priceOld, two.tile.change24h], [0.0000033, true, null, null, true, null]);
+  assert.deepEqual(lines, ["groundwork: market failed (Error). The reader goes on."]);
+});
+
+test("launches: the file fills what is missing, failed or made by an older rule, and never writes over a read of the same rule; the chain's turn goes by the list", { skip }, async () => {
+  const at = NOW.toISOString();
+  await list([1, 2, 3, 4, 5]);
+  await store.saveLaunch(mintOf(1), failed(at), NOW);
+  await store.saveLaunch(mintOf(2), measured("2026-01-01T00:00:00.000Z"), NOW);
+  await store.saveLaunch(mintOf(3), measured(at, 1), NOW);
+  await db.query("UPDATE gw_tokens SET launch = '\"text\"', launch_at = now() WHERE mint = $1", [mintOf(4)]);
+  assert.equal((await reportOf(4)).launch, null, "broken JSON is not measured, and the report still shows");
+  const file = [1, 2, 3, 4, 9].map((n) => ({ mint: mintOf(n), launch: measured(at) }));
+  assert.equal(await store.fillLaunches(file), 3);
+  assert.equal(await store.fillLaunches(file), 0);
+  assert.equal(await store.fillLaunches([]), 0);
+  const two = (await reportOf(2)).launch;
+  assert.equal(two?.readAt, "2026-01-01T00:00:00.000Z");
+  // 5 is the one without; a lookup comes after it; one whose read failed comes last, and only when it is old enough
+  await readLookup(50);
+  await store.saveLaunch(mintOf(1), failed(at), agoMs(4 * DAY));
+  const next = async (failedBefore: Date, exclude: number[] = []) => (await store.nextLaunch(failedBefore, exclude.map(mintOf)))?.mint ?? null;
+  assert.equal(await next(agoMs(3 * DAY)), mintOf(5));
+  assert.equal(await next(agoMs(3 * DAY), [5]), mintOf(50));
+  assert.equal(await next(agoMs(3 * DAY), [5, 50]), mintOf(1));
+  assert.equal(await next(agoMs(5 * DAY), [5, 50]), null);
+  assert.equal((await reportOf(1)).launch, null, "a read that failed is not measured yet");
+});
+
+test("known wallets: never asked first and larger first, then the one asked longest ago; stored as counts", { skip }, async () => {
+  await list([1, 2, 3]);
+  await readLookup(50);
+  assert.equal(await store.nextKols(), mintOf(1));
+  const kols = { buyers: 4, newestAt: NOW.toISOString(), truncated: false, readAt: NOW.toISOString() };
+  await store.saveKols(mintOf(1), kols, agoMs(HOUR));
+  await store.saveKols(mintOf(2), kols, agoMs(2 * HOUR));
+  assert.equal(await store.nextKols(), mintOf(3));
+  assert.equal(await store.nextKols([mintOf(3)]), mintOf(2));
+  assert.deepEqual((await reportOf(1)).kols, kols);
+  assert.equal((await reportOf(3)).kols, null);
+});
+
+test("the points: one an hour from the list's own read, thinned to the first of each older day, gone after 400 days", { skip }, async () => {
+  const hour = new Date(Math.floor(NOW.getTime() / HOUR) * HOUR);
+  await list([1], { priceUsd: 0.00000165, holders: 12 });
+  await list([2], { priceUsd: null, holders: null });
+  await list([3], { priceUsd: null, holders: 7 });
+  await readLookup(50, { priceUsd: 1 });
+  await store.savePoints(NOW);
+  await list([1], { priceUsd: 9, holders: 99 });
+  await store.savePoints(NOW);
+  const stored = (await db.query("SELECT mint, at, price_usd, holders FROM gw_points ORDER BY mint")).rows;
+  assert.deepEqual(stored, [{ mint: mintOf(1), at: hour, price_usd: 0.00000165, holders: 12 }, { mint: mintOf(3), at: hour, price_usd: null, holders: 7 }].sort((a, b) => (a.mint < b.mint ? -1 : 1)), "the hour's first read; no lookup; no point without a figure");
+  // a coin nobody trades keeps its last price in the list: past a day only its holders are a reading
+  await db.query("DELETE FROM gw_points");
+  const priced = (ms: number) => ({ priceUsd: 2, holders: 5, priceAt: agoMs(ms).toISOString() });
+  await list([1], priced(25 * HOUR));
+  await list([2], priced(23 * HOUR));
+  await store.savePoints(NOW);
+  const read = (await db.query("SELECT mint, price_usd, holders FROM gw_points WHERE mint = ANY($1) ORDER BY price_usd NULLS LAST", [[mintOf(1), mintOf(2)]])).rows;
+  assert.deepEqual(read, [{ mint: mintOf(2), price_usd: 2, holders: 5 }, { mint: mintOf(1), price_usd: null, holders: 5 }]);
+  await db.query("DELETE FROM gw_points WHERE mint <> ALL($1)", [[mintOf(1), mintOf(2)]]);
+  await store.savePoints(agoMs(HOUR));
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM gw_points")).rows[0].n, 2, "a time the list was not read at adds nothing");
+
+  await db.query("DELETE FROM gw_points");
+  await db.query("INSERT INTO gw_points (at, price_usd, holders, mint) SELECT g, 1, 1, $1 FROM generate_series($2::timestamptz - interval '410 days', $2::timestamptz, interval '1 hour') g", [mintOf(1), hour]);
+  const thin = () => store.thinPoints(agoMs(8 * DAY), agoMs(400 * DAY));
+  assert.ok((await thin()) > 9_000);
+  assert.equal(await thin(), 0, "a second run finds nothing");
+  const edge = Math.floor(agoMs(8 * DAY).getTime() / DAY) * DAY;
+  const points = (await reportOf(1)).history.points.map((p) => Date.parse(p.at));
+  const [older, newer] = [points.filter((t) => t < edge), points.filter((t) => t >= edge)];
+  assert.equal(newer.length, (hour.getTime() - edge) / HOUR + 1, "every hour of the last 8 days and the day they began in");
+  assert.equal(new Set(older.map((t) => Math.floor(t / DAY))).size, older.length, "one a day before that");
+  assert.ok(older.slice(1).every((t) => t % DAY === 0), "the first of its day");
+  assert.ok(older[0] >= agoMs(400 * DAY).getTime() && older.length >= 391 && older.length <= 392, String(older.length));
+  assert.deepEqual([...points].sort((a, b) => a - b), points, "oldest first");
 });

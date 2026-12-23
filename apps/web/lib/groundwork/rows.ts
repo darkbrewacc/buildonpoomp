@@ -1,9 +1,11 @@
-// The pulse index's rows, between PostgreSQL and the shapes of types.ts (packages/db/migrations/0010_groundwork.sql).
+// The pulse index's rows, between PostgreSQL and the shapes of types.ts (packages/db/migrations/0010_groundwork.sql and
+// 0011_groundwork_market.sql).
 // Pure: no database, no clock and no server-only import, so the store (store.ts), the site's reads (read.ts), the
 // local demo seed (scripts/seed-groundwork-demo.ts) and the tests (test/groundwork-store.test.ts) all share one
 // mapping. The SQL itself is in store.ts and read.ts; nothing here builds a statement.
 import { isAddress } from "../base58";
-import { PUMP_FUN, VERDICTS, type Dev, type Grades, type IndexFilter, type Market, type Site, type TokenRow, type Verdict } from "./types";
+import { parseLaunchFacts, type LaunchFacts } from "./launch-rules";
+import { NO_FIGURES, PUMP_FUN, VERDICTS, type Dev, type Grades, type HistoryPoint, type IndexFilter, type IndexReport, type Kols, type Market, type Site, type TokenRow, type Verdict } from "./types";
 
 // ---- the named values of gw_meta ------------------------------------------------------------------------------------
 /**
@@ -51,9 +53,10 @@ const isNumber = (v: unknown): v is number => typeof v === "number" && Number.is
 const isFlag = (v: unknown): v is boolean => typeof v === "boolean";
 const isTexts = (v: unknown): v is string[] => Array.isArray(v) && v.every(isText);
 const orNull = (is: (v: unknown) => boolean) => (v: unknown): boolean => v === null || v === undefined || is(v);
+const FIGURES = (Object.keys(NO_FIGURES) as (keyof typeof NO_FIGURES)[]).filter((key) => key !== "priceAt");
 const FACTS = {
-  market: (f: Json) => isText(f.symbol) && isText(f.name) && isFlag(f.verified) && [f.icon, f.website, f.twitter, f.firstPoolAt, f.launchpad, f.graduatedAt, f.telegram, f.discord].every(orNull(isText)) &&
-    [f.mintDisabled, f.freezeDisabled].every(orNull(isFlag)) && [f.holders, f.topHoldersPct, f.traders24h, f.creatorCoins, f.creatorPct].every(orNull(isNumber)),
+  market: (f: Json) => isText(f.symbol) && isText(f.name) && isFlag(f.verified) && [f.icon, f.website, f.twitter, f.firstPoolAt, f.launchpad, f.graduatedAt, f.telegram, f.discord, f.priceAt].every(orNull(isText)) &&
+    [f.mintDisabled, f.freezeDisabled].every(orNull(isFlag)) && [f.holders, f.topHoldersPct, f.traders24h, f.creatorCoins, f.creatorPct, ...FIGURES.map((key) => f[key])].every(orNull(isNumber)),
   site: (f: Json) => isText(f.url) && isFlag(f.ok) && isNumber(f.textLen) && isTexts(f.githubLinks) && isFlag(f.mentionsMint) && [f.parked, f.namesCoin].every(orNull(isFlag)) && orNull(isNumber)(f.status) && [f.docsLink, f.error].every(orNull(isText)),
   dev: (f: Json) => [f.repo, f.url, f.createdAt, f.pushedAt].every(isText) && (f.source === "coingecko" || f.source === "website") && isFlag(f.fork) && isFlag(f.confirmed) && isNumber(f.stars) &&
     isTexts(f.repos) && Array.isArray(f.weeks) && f.weeks.every((w) => Array.isArray(w) && w.length === 2 && w.every(isNumber)) &&
@@ -70,7 +73,7 @@ const retiredDev = (v: unknown): boolean => v !== null && typeof v === "object" 
 const marketOf = (v: unknown): Market | null => (v === null || v === undefined ? null : typeof v !== "object" ? (v as Market) : { ...NO_MARKET, ...(v as Market) });
 const NO_MARKET = {
   icon: null, website: null, twitter: null, holders: null, firstPoolAt: null, mintDisabled: null, freezeDisabled: null, topHoldersPct: null,
-  launchpad: null, graduatedAt: null, telegram: null, discord: null, traders24h: null, creatorCoins: null, creatorPct: null,
+  launchpad: null, graduatedAt: null, telegram: null, discord: null, traders24h: null, creatorCoins: null, creatorPct: null, ...NO_FIGURES,
 } as const;
 /** The 52 weeks of commits, or null when the column does not hold exactly 52 whole counts. */
 export function weeksOf(v: unknown): number[] | null {
@@ -108,6 +111,35 @@ function rowOf(r: DbTokenRow): TokenRow {
     marketAt: isoOf(r.market_at), siteAt: isoOf(r.site_at), devAt: isoOf(r.dev_at), scoredAt: isoOf(r.scored_at), hasIcon: r.has_icon === true,
   };
 }
+
+// ---- beside the score -----------------------------------------------------------------------------------------------
+// Read by a report alone. One that does not hold what it should is "not measured yet" and touches nothing else of the row.
+export type DbBesideRow = { launch: unknown; kols: unknown };
+/** The launch as a report prints it. A read that failed is not a fact of the coin: null, as with none at all. */
+export function launchOf(v: unknown): Extract<IndexReport, { state: "ok" }>["launch"] {
+  const facts = parseLaunchFacts(v);
+  return facts === null || facts.state === "failed" ? null : facts;
+}
+/** The file of launches read beforehand, mint by mint: the ones that were made out. Anything else in it is passed over. */
+export function launchesOf(file: unknown): { mint: string; launch: LaunchFacts }[] {
+  if (file === null || typeof file !== "object" || Array.isArray(file)) return [];
+  return Object.entries(file).flatMap(([mint, value]) => {
+    const launch = isAddress(mint) ? launchOf(value) : null;
+    return launch === null ? [] : [{ mint, launch }];
+  });
+}
+export function kolsOf(v: unknown): Kols | null {
+  if (v === null || typeof v !== "object") return null;
+  const { buyers, newestAt, truncated, readAt } = v as Json;
+  const [newest, read] = [isoOf(newestAt), isoOf(readAt)];
+  return isNumber(buyers) && Number.isInteger(buyers) && buyers >= 0 && isFlag(truncated) && read !== null && (newestAt === null || newest !== null) ? { buyers, newestAt: newest, truncated, readAt: read } : null;
+}
+export type DbPointRow = { at: Date | string; price_usd: number | null; holders: number | null };
+/** The stored points, oldest first. */
+export const pointsOf = (rows: DbPointRow[]): HistoryPoint[] => rows.flatMap((r) => {
+  const at = isoOf(r.at);
+  return at === null ? [] : [{ at, priceUsd: isNumber(r.price_usd) && r.price_usd > 0 ? r.price_usd : null, holders: wholeOrNull(r.holders) }];
+});
 
 /** A fact as the parameter of a jsonb column: its JSON text, or null. (pg would write a JavaScript array as a PostgreSQL array, so the text is made here.) */
 export const jsonParam = (v: object | null | undefined): string | null => (v === null || v === undefined ? null : JSON.stringify(v));

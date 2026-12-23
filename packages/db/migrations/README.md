@@ -12,7 +12,8 @@ that has been applied anywhere: the runner compares checksums and refuses.
 | `0007_scanner_labels.sql` | the scanner's labelled wallets and its network (`docs/SCANNER.md` section 8): `scan_holders.labelled` (the labelled wallets that held the coin in the same read, at most 500), `scan_cursors.cluster` (the network a source reads), `'provider'` as a third `wallet_labels.source_kind`, and `scan_identity_checks` (which addresses the identity lookup was asked about, when, and yes or no). |
 | `0008_scanner_signals.sql` | the scanner's facts about how a coin was bought (`docs/SCANNER.md`): `scan_trades.tx_index` and `fee_payer` (where the transaction sat in its block, who paid its fee), `scan_coins.creator_sender` and `created_tx_index` with an index on `creator`, six columns on `scan_wallets` (the first buy's position, fee payer, amount and tip, and the slots of the first and the newest sale), `scan_holders.early` and `early_capped` (what the coin's early wallets held in the same read, at most 500), and two tables of what a provider's documented wallet lookups answered: `scan_funders` (the first funder of a wallet) and `scan_wallet_values` (what the provider values a wallet's holdings at, in US dollars). |
 | `0009_scanner_prices.sql` | the price of the scanner's quote token in US dollars, and one index (the owner's decision of 2026-12-09 on market caps and the safety score): `scan_quote_prices` (one row per quote mint, the newest Pyth SOL/USD read the keeper took, as the integers Pyth stores, with the account, feed, network and slots it was read at) and `scan_coins_sender_idx` on `scan_coins (creator_sender, created_slot DESC, mint)` (the other coins one wallet sent the creation of). |
-| `0010_groundwork.sql` | the builder index (code name groundwork, `apps/web/lib/groundwork/`): `gw_tokens` (one row per token the index reads: what Jupiter's verified list, CoinGecko, the project's own website and GitHub said, each as JSON with the time it was read, the score from 0 to 100 and the verdict made from them, the 52 weeks of commits, and the reader's own 96 px copy of the token's picture) and `gw_meta` (a few named values the background reader keeps: the version of the scoring rules, its lease). Two indexes for the list's order, four for the reader's queues and one for visitors' lookups. No market figure is stored. |
+| `0010_groundwork.sql` | the builder index (code name groundwork, `apps/web/lib/groundwork/`): `gw_tokens` (one row per token the index reads: what Jupiter's verified list, CoinGecko, the project's own website and GitHub said, each as JSON with the time it was read, the score from 0 to 100 and the verdict made from them, the 52 weeks of commits, and the reader's own 96 px copy of the token's picture) and `gw_meta` (a few named values the background reader keeps: the version of the scoring rules, its lease). Two indexes for the list's order, four for the reader's queues and one for visitors' lookups. It stores no market figure; `0011` does. |
+| `0011_groundwork_market.sql` | the index's market and launch data (the owner's decision of 2026-12-23): four columns on `gw_tokens`, `launch` and `launch_at` (what the chain says of the coin's first ten slots, read once), `kols` and `kols_at` (how many wallets of Solana Tracker's list of known wallets bought it), and `gw_points` (the price and the number of holders of each listed coin, one point an hour for 8 days and one a day for 400). |
 
 Notes on `0005_growth_v3.sql`:
 
@@ -69,7 +70,7 @@ Notes on `0009_scanner_prices.sql`:
 Notes on `0010_groundwork.sql`:
 
 - It needs no earlier migration: two new tables and seven indexes, all `IF NOT EXISTS`, so piping the file in again changes nothing. It changes no table that exists, inserts no row, drops nothing and references no other table (a token of the index needs no coin, no vault and no scanner row).
-- **No market figure is stored**: no price, market cap, volume or liquidity, in a column or inside `gw_tokens.market`. `priority` is the reading order only (the reader ranks the listed tokens into it, a visitor's lookup gets 1,000,000 until it was read and 0 after that, a token that left the list gets 0); it is never printed.
+- **It has no column for a market figure.** Since `0011` the price, the market cap and the like are inside `gw_tokens.market` (its own notes are below). `priority` is the reading order only (the reader ranks the listed tokens into it, a visitor's lookup gets 1,000,000 until it was read and 0 after that, a token that left the list gets 0); it is never printed.
 - **NULL means not read, never zero and never "none".** `market_at`, `links_at`, `site_at` and `dev_at` say when each source was last read. `site` NULL with `site_at` set is "no website named"; `dev` NULL with `dev_at` set is "no public code found"; `icon` NULL with `icon_at` set is "tried, and there is no picture". `score` is NULL until every source was read, and `verdict` is `scanning` until then.
 - `market`, `links`, `site` and `dev` are JSON in the shapes of `apps/web/lib/groundwork/types.ts` (`Market`, `Links`, `Site`, `Dev`). The table does not read inside them. `score`, `verdict`, `commits90`, `pushed_at`, `confirmed`, `weeks` and `contributors` are made from them by `apps/web/lib/groundwork/score.ts` and stored beside them so the list can be ordered, filtered and printed without opening the JSON.
 - `weeks` is exactly 52 entries (commits per week, oldest first) or NULL; the CHECK counts the entries. The store pads a shorter history at its old end with zeros and keeps the newest 52 of a longer one.
@@ -80,6 +81,16 @@ Notes on `0010_groundwork.sql`:
 - `gw_meta.value` is short text. `reader_lease` holds `<process id> <expiry in milliseconds>`, and its `updated_at` is when a reader last took or renewed it, which the site prints as "the reader last worked here". No row: no reader has run against this database.
 - The list's order is `score DESC NULLS LAST, priority DESC, mint`, which is `gw_tokens_rank_idx`; under one verdict it is `gw_tokens_verdict_rank_idx`. Only a token on the verified list is in the list, its counts and a search by name (`source = 'list' AND market_at IS NOT NULL AND (market ->> 'verified') IS DISTINCT FROM 'false'`): a lookup, or a token that left the list, is found by its whole address and has its own report.
 - The site and code queues put every token never read before any re-read (`gw_tokens_site_queue_idx`, `gw_tokens_dev_queue_idx`); links and pictures go by priority first.
+
+Notes on `0011_groundwork_market.sql`:
+
+- It needs `0010`. Four nullable columns with no default and one table, all `IF NOT EXISTS`: no stored row is rewritten, no row is inserted, nothing is dropped and no other table is referenced. Rows written before it stay valid and read as "not measured yet".
+- The newest price, its time, the market cap, the changes, the counts of buys and sells and the liquidity are inside `gw_tokens.market` (`MarketFigures` in `apps/web/lib/groundwork/types.ts`). A row written before 2026-12-23 lacks them until the list is read again. None of them, and nothing in this file, enters the score.
+- `launch` is `LaunchFacts` of `apps/web/lib/groundwork/launch-rules.ts`: counts and shares of supply, or `{"state":"failed","reason":...}`, which prints as "not measured yet" and is tried again. A launch that was made out is never read again, unless the file that ships with the site was made by a newer rule. No wallet is stored.
+- `kols` is `Kols` of `types.ts`: a count, a time and whether the answer was cut. No name and no address is stored. It stays NULL while no Solana Tracker key is set.
+- `gw_points.at` is on the hour, UTC. The first read of the list in an hour makes the point and later ones add nothing. The reader thins the table once an hour: of every whole UTC day older than 8 days only the first point stays, and nothing older than 400 days. A lookup, or a coin that left the list, gets no new point.
+- `gw_points.price_usd` is `REAL`: about seven digits, which a line needs no more than. The exact price is in `market`. It is NULL in a reading made more than a day after the price itself: a coin nobody trades keeps its last price in the list, and only its holders are a new reading.
+- Size: measured with 600 coins, 26 MB with the index once the hourly days are full and 79 MB (365,000 rows) after 400 days, before what deleted rows leave behind.
 
 Queries the website needs:
 
@@ -162,5 +173,9 @@ SELECT mint FROM gw_tokens WHERE links_at IS NOT NULL AND site_at IS NOT NULL AN
  ORDER BY (dev_at IS NULL) DESC, priority DESC, dev_at, mint LIMIT 1;
 -- builder index: when a reader last worked here (no row: none has)
 SELECT updated_at FROM gw_meta WHERE key = 'reader_lease';
+-- pulse index: a coin's points for its line, oldest first ($1 = mint)
+SELECT at, price_usd, holders FROM gw_points WHERE mint = $1 ORDER BY at;
+-- pulse index: what a report says of the launch and of known wallets ($1 = mint)
+SELECT launch, kols FROM gw_tokens WHERE mint = $1;
 ```
 

@@ -10,8 +10,11 @@ import {
   SITE_STALE_MS, SWEEP_BATCH, TICK_MS, codeTied, confirmedBy, describeError, iconUrlOf, limiter, marketDue, metaTime, rankPriorities, repoCandidates, retryDelay, shouldLog, siteUrlOf,
   staleBefore, stillWaiting, type Failure,
 } from "../lib/groundwork/reader-rules";
+import { DAY_MS, KOLS_EVERY_MS, KOLS_REFUSED_MS, LAUNCH_EVERY_MS, LAUNCH_LIMITED_MS, LAUNCH_RETRY_MS, LAUNCH_STALE_MS, POINTS_HOURLY_MS, POINTS_KEEP_MS, POINTS_THIN_EVERY_MS } from "../lib/groundwork/reader-rules";
 import { DEV_TRIES, GITHUB_CALLS_PER_TOKEN, LISTED_TURNS_PER_LOOKUP, LOOKUP_KEEP_MS, LOOKUP_STALE_MS, bornOf, chatLinkOf, openedOf, ownSite, sameSite, socialsOf, uncounted, wholeHost, xLinkOf } from "../lib/groundwork/reader-rules";
-import type { Dev, Grades, Market, Site, TokenRow } from "../lib/groundwork/types";
+import { NO_FIGURES } from "../lib/groundwork/types";
+import type { LaunchFacts } from "../lib/groundwork/launch-rules";
+import type { Dev, Grades, Kols, Market, Site, TokenRow } from "../lib/groundwork/types";
 
 const T0 = Date.parse("2026-12-20T12:00:00.000Z");
 const MIN = 60_000;
@@ -21,7 +24,7 @@ const MIN = 60_000;
 test("the paces are the ones the plan names", () => {
   assert.equal(TICK_MS, 2_500);
   assert.equal(LEASE_MS, 60_000);
-  assert.equal(MARKET_EVERY_MS, 30 * MIN);
+  assert.equal(MARKET_EVERY_MS, 10 * MIN);
   assert.equal(SITE_STALE_MS, 24 * 60 * MIN);
   assert.equal(DEV_STALE_MS, 24 * 60 * MIN);
   assert.equal(ICON_STALE_MS, 30 * 24 * 60 * MIN);
@@ -36,7 +39,7 @@ test("a time kept in gw_meta reads as milliseconds, and anything else as never",
   for (const bad of [null, undefined, "", "   ", "soon", "0", "12", "NaN", "{}"]) assert.equal(metaTime(bad), null, String(bad));
 });
 
-test("the verified list is due when it was never read, after 30 minutes, and when its stamp is in the future", () => {
+test("the verified list is due when it was never read, after 10 minutes, and when its stamp is in the future", () => {
   assert.equal(marketDue(null, T0), true);
   assert.equal(marketDue(T0, T0), false);
   assert.equal(marketDue(T0, T0 + MARKET_EVERY_MS - 1), false);
@@ -270,7 +273,7 @@ test("the limiter lets two calls run at once and the rest wait their turn in ord
 const market = (over: Partial<Market> = {}): Market => ({
   symbol: "SMP", name: "sample token", icon: null, website: "https://sample.example", twitter: null, verified: true, holders: 1200, firstPoolAt: "2025-01-01T00:00:00.000Z",
   mintDisabled: true, freezeDisabled: true, topHoldersPct: 12,
-  launchpad: "pump.fun", graduatedAt: "2025-01-01T01:00:00.000Z", telegram: null, discord: null, traders24h: 40, creatorCoins: 1, creatorPct: null, ...over,
+  launchpad: "pump.fun", graduatedAt: "2025-01-01T01:00:00.000Z", telegram: null, discord: null, traders24h: 40, creatorCoins: 1, creatorPct: null, ...NO_FIGURES, ...over,
 });
 const site = (over: Partial<Site> = {}): Site => ({ url: "https://sample.example/", ok: true, status: 200, textLen: 4000, githubLinks: [], docsLink: null, mentionsMint: false, error: null, ...over });
 const repoRead = (over: Partial<Omit<Dev, "confirmed">> = {}): Omit<Dev, "confirmed"> => ({
@@ -283,6 +286,9 @@ const row = (mint: string, over: Partial<TokenRow> = {}): TokenRow => ({
 });
 /** A stand-in for the scoring rule: the score says which facts the row held when it was graded. */
 const grade = (t: TokenRow): Grades => ({ criteria: [], score: (t.site ? 2 : 0) + (t.dev ? 4 : 0) + (t.market ? 8 : 0), verdict: t.dev ? "some" : "scanning", commits90: null });
+
+const measured: LaunchFacts = { state: "measured", rules: 1, createdAt: "2025-01-01T00:00:00.000Z", slot: 1, creatorBuyPct: 3, bundled: { wallets: 2, pct: 4, together: 1 }, snipers: { wallets: 0, pct: 0 }, readAt: "2026-12-20T12:00:00.000Z" };
+const counted: Kols = { buyers: 3, newestAt: null, truncated: false, readAt: "2026-12-20T12:00:00.000Z" };
 
 class RateLimited extends Error { override name = "RateLimited"; }
 class Pending extends Error { override name = "Pending"; }
@@ -316,6 +322,16 @@ function world(start: { held?: boolean; meta?: Record<string, string> } = {}) {
     repo: (async () => null) as ReaderSources["readRepo"],
     picture: (async () => null) as ReaderSources["readIcon"],
     failStore: null as string | null,
+    /** The file of launches, the coins the chain is to be read for, and what the two reads answer. */
+    file: [] as { mint: string; launch: LaunchFacts }[],
+    chain: [] as string[],
+    launch: (async () => measured) as ReaderSources["readLaunch"],
+    launchSaved: [] as { mint: string; state: string }[],
+    key: false,
+    kols: (async () => counted) as ReaderSources["readKols"],
+    kolsSaved: [] as { mint: string; kols: Kols }[],
+    points: [] as string[],
+    thinned: [] as string[][],
   };
   const call = (name: string) => {
     w.calls.push(name);
@@ -368,6 +384,13 @@ function world(start: { held?: boolean; meta?: Record<string, string> } = {}) {
       return [...w.tokens.values()].filter((t) => t.scoredAt !== null && t.mint > cursor).map((t) => t.mint).sort().slice(0, limit);
     },
     async forgetRetired() { call("forgetRetired"); return 0; },
+    async fillLaunches(entries) { call("fillLaunches"); const mints = new Set(entries.map((e) => e.mint)); w.chain = w.chain.filter((m) => !mints.has(m)); return entries.length; },
+    async nextLaunch(before, exclude) { call("nextLaunch"); assert.equal(before.getTime(), w.now - LAUNCH_STALE_MS); const mint = w.chain.find((m) => !exclude.includes(m)); return mint ? { mint, firstPoolAt: "2025-01-01T00:00:00.000Z" } : null; },
+    async saveLaunch(mint, launch) { call(`saveLaunch ${mint}`); w.launchSaved.push({ mint, state: launch.state }); w.chain = w.chain.filter((m) => m !== mint); },
+    async nextKols(exclude) { call("nextKols"); return ["k1", "k2", "k3"].filter((m) => !exclude.includes(m)).sort((a, b) => w.kolsSaved.filter((s) => s.mint === a).length - w.kolsSaved.filter((s) => s.mint === b).length)[0] ?? null; },
+    async saveKols(mint, kols) { call(`saveKols ${mint}`); w.kolsSaved.push({ mint, kols }); },
+    async savePoints(at) { call("savePoints"); w.points.push(at.toISOString()); },
+    async thinPoints(hourly, keep) { call("thinPoints"); w.thinned.push([hourly.toISOString(), keep.toISOString()]); return 0; },
   };
   const sources: ReaderSources = {
     githubBudget: w.budget,
@@ -378,6 +401,10 @@ function world(start: { held?: boolean; meta?: Record<string, string> } = {}) {
     readSite: (url, mint) => { w.calls.push(`readSite ${url}`); return w.page(url, mint, null); },
     readRepo: (url) => { w.calls.push(`readRepo ${url}`); return w.repo(url); },
     readIcon: (url) => { w.calls.push(`readIcon ${url}`); return w.picture(url); },
+    launches: () => w.file,
+    readLaunch: (mint, at) => { w.calls.push(`readLaunch ${mint}`); return w.launch(mint, at); },
+    kolsOn: () => w.key,
+    readKols: (mint) => { w.calls.push(`readKols ${mint}`); return w.kols(mint); },
     failureOf: (error): Failure => (error instanceof RateLimited ? "limited" : error instanceof Pending ? "pending" : "other"),
   };
   const deps: ReaderDeps = { id: "test-process", now: () => w.now, log: (line) => w.lines.push(line), rulesVersion: 1, githubToken: () => w.token, store, sources, grade };
@@ -424,7 +451,7 @@ test("a holder renews its lease every tick, leaves GitHub's budget, and writes t
   assert.deepEqual(outside(w), [], "with nothing due, nothing outside is asked");
 });
 
-test("the verified list is read when due, ranked larger first, and not again for 30 minutes", async () => {
+test("the verified list is read when due, ranked larger first, and not again for 10 minutes", async () => {
   const w = world({ meta: { [META.rules]: "1" } });
   w.verified = async () => [{ mint: "small", market: market({ name: "small one" }), size: 10 }, { mint: "large", market: market({ name: "large one" }), size: 5000 }];
   await w.tick();
@@ -873,6 +900,7 @@ function storeOf(w: World): ReaderStore {
     pendingLookups: async () => [],
     dropLookup: async () => {},
     forgetRetired: async () => 0,
+    fillLaunches: async () => 0, nextLaunch: async () => null, saveLaunch: async () => {}, nextKols: async () => null, saveKols: async () => {}, savePoints: async () => {}, thinPoints: async () => 0,
     scoredAfter: async (cursor, limit) => [...w.tokens.values()].filter((t) => t.scoredAt !== null && t.mint > cursor).map((t) => t.mint).sort().slice(0, limit),
   };
 }
@@ -880,6 +908,127 @@ function sourcesOf(w: World): ReaderSources {
   return {
     githubBudget: w.budget, githubReady: () => true, siteKey,
     jupiterVerified: async () => [], jupiterOne: async () => null, readSite: async (url) => site({ url }), readRepo: async () => null, readIcon: async () => null,
+    launches: () => [], readLaunch: async () => measured, kolsOn: () => false, readKols: async () => counted,
     failureOf: () => "other",
   };
 }
+
+// ---- beside the score --------------------------------------------------------------------------------------------------
+
+test("a change of rule reads the list at once, whatever its stamp says", async () => {
+  const w = world({ meta: { [META.market]: new Date(T0).toISOString(), [META.rules]: "0" } });
+  w.verified = async () => [{ mint: "one", market: market(), size: 1 }];
+  await w.tick();
+  assert.equal(w.count("jupiterVerified"), 1);
+  for (let i = 0; i < 3; i += 1) await w.tick();
+  assert.equal(w.count("jupiterVerified"), 1);
+  assert.equal(w.meta.get(META.rules), "1");
+});
+
+test("every read of the list leaves one point, after the rows it is made from; a point that cannot be written costs nothing else", async () => {
+  const w = world({ meta: { [META.rules]: "1" } });
+  w.verified = async () => [{ mint: "one", market: market(), size: 1 }];
+  await w.tick();
+  assert.deepEqual(w.points, [new Date(T0).toISOString()], "the same moment the rows were stamped with");
+  assert.ok(w.calls.indexOf("upsertListed") < w.calls.indexOf("savePoints"));
+  w.failStore = "savePoints";
+  w.now = T0 + MARKET_EVERY_MS;
+  await w.tick();
+  assert.deepEqual(w.lines, ["groundwork: points failed (Error 57P01). The reader goes on."]);
+  assert.equal(w.meta.get(META.market), new Date(T0 + MARKET_EVERY_MS).toISOString());
+});
+
+test("the points are thinned once an hour: hourly for 8 days, and nothing past 400", async () => {
+  const w = world();
+  await w.tick();
+  await w.tick();
+  assert.deepEqual([POINTS_HOURLY_MS, POINTS_KEEP_MS], [8 * DAY_MS, 400 * DAY_MS]);
+  assert.deepEqual(w.thinned, [[new Date(T0 - 8 * DAY_MS).toISOString(), new Date(T0 - 400 * DAY_MS).toISOString()]]);
+  w.now = T0 + POINTS_THIN_EVERY_MS;
+  await w.tick();
+  assert.equal(w.thinned.length, 2);
+});
+
+test("launches: the file is used at once, even when the list cannot be read; the chain is asked for the rest, one coin a minute", async () => {
+  const w = world({ meta: { [META.rules]: "1" } });
+  w.verified = async () => { throw new Error("down"); };
+  w.file = [{ mint: "in-file", launch: measured }];
+  w.chain = ["in-file", "a", "b", "c"];
+  await w.tick();
+  assert.equal(w.count("fillLaunches"), 1);
+  for (let i = 0; i < 120_000 / TICK_MS; i += 1) await w.tick();
+  assert.deepEqual(w.launchSaved, [{ mint: "a", state: "measured" }, { mint: "b", state: "measured" }]);
+  assert.equal(LAUNCH_EVERY_MS, MIN);
+  assert.equal(w.count("fillLaunches"), 1, "not every tick");
+  w.verified = async () => [{ mint: "new", market: market(), size: 1 }];
+  w.now = T0 + 10 * MIN;
+  await w.tick();
+  assert.equal(w.count("fillLaunches"), 2, "a coin new to the list may be in the file");
+});
+
+test("launches: a 429 pauses the chain for an hour, a node that does not answer stores nothing, a launch that cannot be made out is stored as failed", async () => {
+  const w = world();
+  w.chain = ["a", "b"];
+  let answer: () => Promise<LaunchFacts> = async () => { throw new RateLimited("https://node.example/?key=SECRET"); };
+  w.launch = () => answer();
+  await w.tick();
+  await w.tick();
+  assert.deepEqual(w.lines, ["groundwork: launch failed (RateLimited). The reader goes on."]);
+  w.now = T0 + LAUNCH_LIMITED_MS - MIN;
+  await w.tick();
+  assert.equal(w.count("readLaunch"), 1);
+  answer = async () => ({ state: "failed", rules: 1, reason: "no-answer", readAt: "2026-12-20T12:00:00.000Z" });
+  w.now = T0 + LAUNCH_LIMITED_MS + 2 * TICK_MS;
+  await w.tick();
+  assert.deepEqual([w.count("readLaunch"), w.launchSaved.length], [2, 0]);
+  answer = async () => ({ state: "failed", rules: 1, reason: "incomplete", readAt: "2026-12-20T12:00:00.000Z" });
+  w.now += LAUNCH_EVERY_MS;
+  await w.tick();
+  assert.deepEqual(w.launchSaved, [{ mint: "b", state: "failed" }], "the one the node did not answer for waits");
+  answer = async () => measured;
+  w.now += LAUNCH_RETRY_MS;
+  await w.tick();
+  assert.deepEqual(w.launchSaved.at(-1), { mint: "a", state: "measured" });
+});
+
+test("known wallets: nothing is asked without a key; with one, a coin every 26 minutes, and a restart does not spend a turn", async () => {
+  const w = world();
+  for (let i = 0; i < 5; i += 1) await w.tick();
+  assert.deepEqual([w.count("nextKols"), w.count("readKols"), w.meta.has(META.kols)], [0, 0, false]);
+  w.key = true;
+  const start = w.now;
+  await w.tick();
+  assert.deepEqual(w.kolsSaved, [{ mint: "k1", kols: counted }]);
+  assert.equal(w.meta.get(META.kols), new Date(start + KOLS_EVERY_MS).toISOString());
+  for (let i = 0; i < 20; i += 1) await w.tick();
+  assert.equal(w.count("readKols"), 1);
+  const again = world({ meta: Object.fromEntries(w.meta) });
+  again.key = true;
+  again.now = start + MIN;
+  await again.tick();
+  assert.equal(again.count("readKols"), 0, "another process keeps to the stamp");
+  again.now = start + KOLS_EVERY_MS;
+  await again.tick();
+  assert.equal(again.count("readKols"), 1);
+  assert.ok((30 * DAY_MS) / KOLS_EVERY_MS < 1_700, "a month's turns are inside the free plan");
+});
+
+test("known wallets: a refusal stops it for a day; any other failure leaves the coin and goes on with the next at the next turn", async () => {
+  const w = world();
+  w.key = true;
+  w.kols = async () => { throw new RateLimited("x-api-key: SECRET"); };
+  await w.tick();
+  w.now = T0 + KOLS_REFUSED_MS - MIN;
+  await w.tick();
+  assert.equal(w.count("readKols"), 1);
+  assert.deepEqual(w.lines.filter((l) => l.includes("kols")), ["groundwork: kols failed (RateLimited). The reader goes on."]);
+  assert.ok(!w.lines.join().includes("SECRET"));
+  w.now = T0 + KOLS_REFUSED_MS;
+  w.kols = async () => { throw new Error("odd answer"); };
+  await w.tick();
+  w.kols = async () => counted;
+  w.now += KOLS_EVERY_MS;
+  await w.tick();
+  assert.deepEqual(w.calls.filter((c) => c.startsWith("readKols")), ["readKols k1", "readKols k1", "readKols k2"]);
+  assert.deepEqual(w.kolsSaved.map((s) => s.mint), ["k2"]);
+});

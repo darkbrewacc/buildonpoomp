@@ -46,11 +46,11 @@ async function columns(c: pg.Client, table: string): Promise<Map<string, { type:
   return new Map(r.rows.map((x) => [String(x.column_name), { type: String(x.data_type), nullable: x.is_nullable === "YES", def: x.column_default === null ? null : String(x.column_default) }]));
 }
 
-test("the migration files are 0000 to 0010, in order, and 0010 is the last", () => {
+test("the migration files are 0000 to 0011, in order, and 0011 is the last", () => {
   assert.deepEqual(
     all.map((m) => m.version),
-    ["0000_schema", "0001_coin_metadata", "0002_metadata_limits", "0003_vault_v2", "0004_trades", V3, "0006_scanner", "0007_scanner_labels", "0008_scanner_signals", "0009_scanner_prices", "0010_groundwork"],
-    "0009_scanner_prices (the price of a quote token and the sender index, for the owner's decision of 2026-12-09 on market caps and the safety score) follows 0008, and 0010_groundwork (the builder index's own two tables) follows 0009; nothing else may be added or reordered",
+    ["0000_schema", "0001_coin_metadata", "0002_metadata_limits", "0003_vault_v2", "0004_trades", V3, "0006_scanner", "0007_scanner_labels", "0008_scanner_signals", "0009_scanner_prices", "0010_groundwork", "0011_groundwork_market"],
+    "0009_scanner_prices (the price of a quote token and the sender index, for the owner's decision of 2026-12-09 on market caps and the safety score) follows 0008, and 0010_groundwork (the builder index's own two tables) follows 0009, and 0011_groundwork_market (that index's prices, points and launches, the owner's decision of 2026-12-23) follows 0010; nothing else may be added or reordered",
   );
 });
 

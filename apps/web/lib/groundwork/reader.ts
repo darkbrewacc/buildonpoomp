@@ -1,7 +1,8 @@
 // The pulse index's background reader. Server only. It runs inside the web server for as long as the server is up
 // (instrumentation.ts starts it, and only when GROUNDWORK_READER is exactly "true" and a database is configured), and
 // works through the pump.fun coins of Jupiter's verified list, each coin's own website, GitHub where that website links to
-// code, and the coins' pictures, each at its own pace, writing what it reads to gw_tokens (packages/db/migrations/0010_groundwork.sql).
+// code, the coins' pictures, what the chain says of their launches and, with a key, what known wallets bought, each at its
+// own pace, writing what it reads to gw_tokens and gw_points (packages/db/migrations/0010_groundwork.sql and 0011).
 // A page view never waits for it and never asks an outside service anything: the site prints only stored rows.
 //
 // This file is the wiring and the timer. The loop is lib/groundwork/reader-loop.ts and its rules are
@@ -12,15 +13,22 @@
 // at most once a minute as one line starting "groundwork:" that carries no secret and no piece of anyone's answer.
 import "server-only";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { databaseConfigured, query } from "../server/db";
+import { KolsRefused, kolsOn, readKols } from "./kols";
+import { LaunchRateLimited, PUBLIC_RPC_URL, readLaunch } from "./launch";
 import { META, createReader } from "./reader-loop";
 import { TICK_MS } from "./reader-rules";
-import { META_KEYS } from "./rows";
+import { META_KEYS, launchesOf } from "./rows";
 import { RULES_VERSION, grade } from "./score";
 import {
   Pending, RateLimited, githubBudget, githubReady, jupiterOne, jupiterVerified, readIcon, readRepo, readSite, siteKey,
 } from "./sources";
-import { dropLookup, expireLookups, forgetRetired, getMeta, getToken, nextFor, pendingLookups, saveFacts, saveIcon, saveScore, scoredAfter, setMeta, takeLease, unlistMissing, upsertListed } from "./store";
+import {
+  dropLookup, expireLookups, fillLaunches, forgetRetired, getMeta, getToken, nextFor, nextKols, nextLaunch, pendingLookups, saveFacts, saveIcon, saveKols, saveLaunch, savePoints, saveScore, scoredAfter, setMeta,
+  takeLease, thinPoints, unlistMissing, upsertListed,
+} from "./store";
 
 declare global {
   // one reader per server process, kept across hot reloads in development
@@ -29,6 +37,23 @@ declare global {
 
 /** True when a GitHub token is set. The token itself is read only by sources.ts and is never logged or stored. */
 const githubToken = () => Boolean(process.env.GITHUB_TOKEN?.trim());
+
+/** The launches read beforehand (scripts/read-launches.ts). It lies in the folder the server is started in, like every file of the site. */
+const LAUNCHES_FILE = ["data", "groundwork-launches.json"];
+/** What the file holds of coins whose launch was made out. A file that is not there or does not read holds none: the chain is then read at its own pace. */
+function launches() {
+  try {
+    return launchesOf(JSON.parse(readFileSync(path.join(/* turbopackIgnore: true */ process.cwd(), ...LAUNCHES_FILE), "utf8")));
+  } catch {
+    console.error("groundwork: the launches that ship with the site could not be read (data/groundwork-launches.json). The reader goes on.");
+    return [];
+  }
+}
+/** The node the launches are read from: the owner's own when one is set (its address may hold a key, so it is never logged), else the public one. */
+function launchNode(): string {
+  const own = process.env.LAUNCH_RPC_URL?.trim() ?? "";
+  return /^https:\/\//i.test(own) && URL.canParse(own) ? own : PUBLIC_RPC_URL;
+}
 
 /** Starts the loop once in this process. Returns at once; the first tick comes a second later. */
 export function startReader(): void {
@@ -40,10 +65,11 @@ export function startReader(): void {
     log: (line) => console.error(line),
     rulesVersion: RULES_VERSION,
     githubToken,
-    store: { upsertListed, unlistMissing, getToken, saveFacts, saveScore, saveIcon, nextFor, pendingLookups, dropLookup, expireLookups, getMeta, setMeta, takeLease, scoredAfter, forgetRetired },
+    store: { upsertListed, unlistMissing, getToken, saveFacts, saveScore, saveIcon, nextFor, pendingLookups, dropLookup, expireLookups, getMeta, setMeta, takeLease, scoredAfter, forgetRetired, fillLaunches, nextLaunch, saveLaunch, nextKols, saveKols, savePoints, thinPoints },
     sources: {
       githubBudget, githubReady, siteKey, jupiterVerified, jupiterOne, readSite, readRepo, readIcon,
-      failureOf: (error) => (error instanceof RateLimited ? "limited" : error instanceof Pending ? "pending" : "other"),
+      launches, readLaunch: (mint, firstPoolAt) => readLaunch(mint, firstPoolAt, { rpcUrl: launchNode() }), kolsOn, readKols,
+      failureOf: (error) => (error instanceof RateLimited || error instanceof LaunchRateLimited || error instanceof KolsRefused ? "limited" : error instanceof Pending ? "pending" : "other"),
     },
     grade,
   });

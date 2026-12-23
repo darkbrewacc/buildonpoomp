@@ -10,13 +10,13 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ALL as DECK_LINES, CRITERIA_COPY } from "../lib/copy/groundwork";
-import { ALL as HOME_LINES, INDEX, STRIP, oldShort, rowFacts, walletsShort } from "../lib/copy/groundwork-screens-home";
-import { ALL as REPORT_LINES } from "../lib/copy/groundwork-screens-report";
+import { ALL as DECK_LINES } from "../lib/copy/groundwork";
+import { ALL as HOME_LINES, INDEX, STRIP, holdersShort, oldPrice, rowFacts } from "../lib/copy/groundwork-screens-home";
+import { ALL as REPORT_LINES, FIGURES, KOL, LAUNCH, TREND } from "../lib/copy/groundwork-screens-report";
 import { WIRING } from "../lib/copy/groundwork-screens-wiring";
 import { listPath, parsePage } from "../lib/scan";
 import { grade } from "../lib/groundwork/score";
-import { CRITERIA, type IndexReport, type IndexTile, type Market, type Site, type Verdict } from "../lib/groundwork/types";
+import { NO_FIGURES, type IndexReport, type IndexTile, type Market, type Site, type Verdict } from "../lib/groundwork/types";
 
 type FullReport = Extract<IndexReport, { state: "ok" }>;
 
@@ -107,7 +107,7 @@ test("the 404 speaks of the index only while the index has home", () => {
 
 // ---- the pieces a row and a report share (components/groundwork/parts.tsx) ---------------------------------------------
 type Parts = {
-  PartBars: (p: { criteria: IndexTile["criteria"]; className?: string }) => ReactElement | null;
+  Move: (p: { value: number; words?: string }) => ReactElement;
   TokenPic: (p: { tile: Pick<IndexTile, "mint" | "letters" | "tone" | "icon">; size: "row" | "report" }) => ReactElement;
   ScoreBadge: (p: { verdict: Verdict; score: number | null }) => ReactElement | null;
 };
@@ -117,36 +117,30 @@ const parts = (): Parts => {
   require.extensions[".css"] = (module) => { module.exports = new Proxy({}, { get: (_, name) => (name === "__esModule" ? false : String(name)) }); };
   return require("../components/groundwork/parts.tsx") as Parts;
 };
-/** The height of each bar, out of the drawing's one path. */
-const bars = (markup: string): number[] => [...(/ d="([^"]+)"/.exec(markup)?.[1] ?? "").matchAll(/v-([\d.]+)/g)].map((m) => Number(m[1]));
-const scored = (...scores: (number | null)[]): IndexTile["criteria"] => CRITERIA.map((key, i) => ({ key, score: scores[i] ?? null }));
+/** What an element says to everyone, and what it says to a screen reader alone, without the markup. */
+const textOf = (html: string) => html.replace(/<[^>]*>/g, " ").replaceAll("&#x27;", "'").replace(/\s+/g, " ").trim();
 
-test("the five bars: one for each part in the report's order, 0 to 100 on one scale, a tick for nothing, none until every part has a score", () => {
-  const { PartBars } = parts();
-  const draw = (criteria: IndexTile["criteria"]) => renderToStaticMarkup(createElement(PartBars, { criteria }));
-  const markup = draw(scored(100, 50, 0, 1, 100));
-  assert.match(markup, /^<svg [^>]*aria-hidden="true"/, "the row says the five figures in words");
-  assert.equal((markup.match(/<path/g) ?? []).length, 1, "one path");
-  const [full, half, none, least, last] = bars(markup);
-  assert.equal(bars(markup).length, 5);
-  assert.deepEqual([full, half, none, last], [14, 7, 1, 14]);
-  assert.ok(least > none && least < half, "a part that scored a little never reads as a part with nothing");
-  assert.equal(draw(scored(90, 80, null, 60, 50)), "", "a coin still being read has no bars");
-  assert.equal(draw([]), "");
+test("a change carries its sign and an arrow, never its colour alone; a flat one has no arrow", () => {
+  const { Move } = parts();
+  const draw = (value: number, words?: string) => renderToStaticMarkup(createElement(Move, { value, words }));
+  assert.match(draw(2.25), /data-way="up".*<svg[^>]*aria-hidden="true".*\+2\.3%/);
+  assert.match(draw(-12.14), /data-way="down".*<svg.*-12\.1%/);
+  assert.ok(!/<svg/.test(draw(0.01)) && /data-way="flat".*0\.0%/.test(draw(0.01)));
+  assert.match(draw(-12.14, "down 12.1%"), /aria-hidden="true">-12\.1%<\/span><span class="sr-only">down 12\.1%/);
 });
 
-test("a row in words: the verdict, the score, the wallets, the age and the five figures the bars draw; nothing that was not read", () => {
+test("a tile in words: the verdict, the score, the holders, the price in full and its change; what was not given is said, never 0", () => {
   const now = Date.parse("2026-12-01T00:00:00Z");
-  const words = rowFacts({ verdict: "active", score: 78, holders: 8712, openedAt: "2025-10-01T00:00:00Z", bornAt: "2025-10-01T00:00:00Z", born: "graduated", criteria: scored(88, 76, 65, 85, 82) }, now);
-  assert.equal(words, "Strong signs. Score 78 of 100. 8,712 wallets hold it. It graduated 14 months ago. Parts of the score: community 88, staying power 76, own website 65, creator's wallet 85, token settings 82.");
-  assert.equal(rowFacts({ verdict: "scanning", score: 40, holders: null, openedAt: null, bornAt: null, born: null, criteria: scored(88) }, now), "Not read yet.");
-  // the tile prints the age from the first pool, so the words say it too when the coin graduated much later
-  assert.match(rowFacts({ verdict: "active", score: 78, holders: null, openedAt: "2024-10-25T00:00:00Z", bornAt: "2026-04-08T00:00:00Z", born: "graduated", criteria: [] }, now), /Its first pool opened 2\.1 years ago\. It graduated 8 months ago\./);
-  assert.match(code("components/groundwork/Row.tsx"), /agoShort\(tile\.openedAt, now\)/);
-  assert.deepEqual([walletsShort(1), walletsShort(8712), oldShort("14mo"), oldShort("now")], ["1 wallet", "8.7K wallets", "14mo old", "new"]);
-  for (const key of CRITERIA) assert.ok(INDEX.barsNamed.includes(CRITERIA_COPY[key].name), `About these scores names the bar of ${key}`);
+  const base = { verdict: "active", score: 78, holders: 53_211, priceUsd: 0.02267392422928215, priceAt: "2026-11-30T21:00:00Z", priceOld: false, change24h: 2.25 } as const;
+  assert.equal(rowFacts(base, now), "Strong signs. Score 78 of 100. 53,211 holders. Price $0.02267392423, up 2.3% in 24 hours.");
+  assert.match(rowFacts({ ...base, change24h: -12.14 }, now), /, down 12\.1% in 24 hours\.$/);
+  assert.match(rowFacts({ ...base, change24h: 0 }, now), /, not moved in 24 hours\.$/);
+  assert.match(rowFacts({ ...base, change24h: null }, now), /, no 24h figure\.$/);
+  assert.match(rowFacts({ ...base, priceUsd: 0.00000165, priceAt: "2026-11-28T00:00:00Z", priceOld: true, change24h: null }, now), /Price \$0\.00000165, priced 3 days ago\.$/);
+  assert.equal(rowFacts({ verdict: "scanning", score: 40, holders: null, priceUsd: null, priceAt: null, priceOld: null, change24h: null }, now), "Not read yet. No price given.");
+  assert.deepEqual([holdersShort(1), holdersShort(53_211), oldPrice.wide("3d"), oldPrice.narrow("3d")], ["1 holder", "53K holders", "priced 3d ago", "old, 3d"]);
   const row = code("components/groundwork/Row.tsx");
-  assert.ok(!/weeks|pushedAt|confirmed/.test(row), "a row says nothing of code: most of these coins have none");
+  assert.ok(!/weeks|pushedAt|confirmed|criteria/.test(row), "a tile says nothing of code or of the score's parts: the report does");
 });
 
 test("the index speaks of pump.fun in plain words and never as its own, and calls itself by one name", () => {
@@ -155,6 +149,7 @@ test("the index speaks of pump.fun in plain words and never as its own, and call
   for (const line of [...HOME_LINES, ...REPORT_LINES, ...DECK_LINES, WIRING.lost, WIRING.toIndex]) {
     assert.doesNotMatch(line, /builder|still being built|coingecko/i, line);
     assert.doesNotMatch(line, /\b(safe|legit|scam|rug|buy|sell)\b/i, line);
+    assert.doesNotMatch(line, /smart money|bullish|bearish|\bgems?\b|\bhype|\bwill (rise|fall|go|grow|drop)\b|about 4 seconds|about four seconds/i, line);
   }
 });
 
@@ -164,21 +159,92 @@ test("a report links a coin's own pages only from the rebuilt addresses, and sho
   assert.ok(!/market\b|twitter/.test(view.replace(/times\.market/g, "")), "no address straight from the list");
 });
 
+const DRAWN_AT = "2026-12-01T00:00:00.000Z";
+/** A report of a coin nothing was given for but that the list was read. */
+const emptyReport = (): FullReport => {
+  const grades = grade({ market: null, site: null, dev: null, siteAt: null, devAt: null }, Date.parse(DRAWN_AT));
+  const tile: IndexTile = { mint: MINT, href: "/", name: "sample", ticker: "SMP", listed: true, launchedOn: "pump", letters: "SM", tone: "mint", icon: false, verdict: grades.verdict, score: grades.score, holders: null, traders24h: null, openedAt: null, bornAt: null, born: null, priceUsd: null, priceAt: null, priceOld: null, change24h: null, commits90: null, pushedAt: null, weeks: null, confirmed: null, criteria: [] };
+  const sources = { website: null, repository: null, x: null, telegram: null, discord: null, pumpfun: null };
+  return { state: "ok", tile, grades, figures: { ...NO_FIGURES, priceOld: null, holders: null, creatorPct: null, topHoldersPct: null }, launch: null, kols: null, history: { points: [], since: null }, sources, plainSite: null, repos: [], times: { market: DRAWN_AT, site: null, dev: null, scored: null }, readAt: DRAWN_AT };
+};
+
+test("the report's figures: a missing one is said in words and never 0, an old price says its age, and each group has its rules", () => {
+  parts();
+  const require = createRequire(path.resolve("test/groundwork-screens.test.ts"));
+  const { ReportView } = require("../components/groundwork/ReportView.tsx") as { ReportView: (p: { report: FullReport; names: { website: null; repository: null } }) => ReactElement };
+  const { pathOf } = require("../components/groundwork/Trend.tsx") as { pathOf: (line: { at: number; value: number }[]) => string };
+  const draw = (more: Partial<FullReport>) => renderToStaticMarkup(createElement(ReportView, { report: { ...emptyReport(), ...more }, names: { website: null, repository: null } }));
+  const part = (html: string, id: string) => textOf(new RegExp(`aria-labelledby="${id}">(.*?)</section>`).exec(html)?.[1] ?? "");
+  /** The figures of a group, by name, without the rules behind its "?". */
+  const cells = (html: string, id: string) => Object.fromEntries([...(new RegExp(`aria-labelledby="${id}">(.*?)</section>`).exec(html)?.[1] ?? "").matchAll(/<dt>(.*?)<\/dt>(.*?)<\/div>/g)].map((m) => [m[1], textOf(m[2])]));
+
+  const bare = draw({});
+  for (const [name, value] of Object.entries(cells(bare, "report-market"))) assert.equal(value, name === FIGURES.change24h ? FIGURES.no24h : FIGURES.notGiven, name);
+  assert.equal(Object.keys(cells(bare, "report-market")).length, 8);
+  assert.ok(part(bare, "report-launch").endsWith(LAUNCH.notMeasured) && part(bare, "report-kols").endsWith(LAUNCH.notMeasured));
+  assert.match(textOf(bare), /No reading is stored yet\. The line starts at 6 readings\./);
+  assert.ok(Object.values(cells(draw({ times: { market: null, site: null, dev: null, scored: null } }), "report-market")).filter((v) => v === "not read").length === 8);
+
+  const figures = { ...emptyReport().figures, priceUsd: 0.00000165, priceAt: "2026-11-28T00:00:00.000Z", priceOld: true, marketCapUsd: 26_700_000, holders: 53_211, holderChange24h: -1.2, buys24h: 1_204, sells24h: null, creatorPct: 0, topHoldersPct: 18.4 };
+  const launch = { state: "measured", rules: 1, createdAt: "2026-06-16T12:03:54.000Z", slot: 1, creatorBuyPct: 5.11, bundled: { wallets: 6, pct: 13.65, together: 2 }, snipers: { wallets: 0, pct: 0 }, readAt: DRAWN_AT } as const;
+  const kols = { buyers: 3, newestAt: "2026-11-29T00:00:00.000Z", truncated: true, readAt: "2026-11-22T00:00:00.000Z" };
+  const full = draw({ figures, launch, kols });
+  const market = cells(full, "report-market");
+  assert.equal(market[FIGURES.price], "$0.00000165 $0.00000165 priced 3 days ago");
+  assert.match(full, /data-old="">priced 3 days ago/);
+  assert.equal(market[FIGURES.trades], "1,204 / not given");
+  assert.equal(market[FIGURES.holders], "53,211 -1.2% down 1.2% in 24h");
+  assert.equal(market[FIGURES.creator], "none", "0 is a figure: it holds none");
+  const first = cells(full, "report-launch");
+  assert.deepEqual([first[LAUNCH.bundled], first[LAUNCH.snipers], first[LAUNCH.creator]], ["6 wallets 13.7% of the supply 2 shared a transaction or a payer", "none", "5.1% of the supply"]);
+  assert.match(part(full, "report-launch"), /on 16 Jun 2026/);
+  assert.equal(cells(full, "report-kols")[KOL.bought], `3 wallets ${KOL.source}; ${KOL.older} newest trade 2 days ago`);
+  // a count can be days old: its age stands in its head, for a count of 0 too, and not where nothing was read
+  assert.match(part(full, "report-kols"), /read 9 days ago/);
+  assert.match(part(draw({ kols: { ...kols, buyers: 0, newestAt: null, truncated: false } }), "report-kols"), /read 9 days ago.*none/);
+  assert.doesNotMatch(part(bare, "report-kols"), /read \d/);
+  const tiny = cells(draw({ launch: { ...launch, creatorBuyPct: 0.01, bundled: { wallets: 1, pct: 0.01, together: 0 } } }), "report-launch");
+  assert.deepEqual([tiny[LAUNCH.bundled], tiny[LAUNCH.creator]], ["1 wallet under 0.1% of the supply", "under 0.1% of the supply"]);
+  for (const [group, deck] of [["report-market", FIGURES], ["report-launch", LAUNCH], ["report-kols", KOL]] as const) for (const [, rule] of deck.rules) assert.ok(full.includes(rule.replaceAll("'", "&#x27;")), `${group}: ${rule}`);
+
+  // a curve that was bought whole: that alone is said, with no count and no share
+  const whole = draw({ launch: { state: "wholeCurve", rules: 1, createdAt: launch.createdAt, slot: 1, creatorBuyPct: 79.31, soldOutAfter: 0, readAt: DRAWN_AT } });
+  assert.match(part(whole, "report-launch"), /The whole curve was bought at creation, so bundled wallets and snipers are not counted\.$/);
+  assert.ok(!/79\.3/.test(whole) && Object.keys(cells(whole, "report-launch")).length === 0);
+
+  // a line only from six readings on, joined only where readings were made
+  const hour = (h: number) => Date.parse(DRAWN_AT) - (240 - h) * 3_600_000;
+  const points = (n: number) => Array.from({ length: n }, (_, i) => ({ at: new Date(hour(i)).toISOString(), priceUsd: 1 + i, holders: 10 }));
+  const history = (n: number) => ({ points: points(n), since: points(n)[0].at });
+  assert.match(textOf(draw({ history: history(5) })), /The line starts at 6 readings\. There are 5 so far, the first on 21 Nov 2026\./);
+  assert.ok(!/data-part="trend"/.test(draw({ history: history(5) })) && /data-part="trend"/.test(draw({ history: history(6) })));
+  // the closed row names the line it draws
+  const row = (html: string) => textOf(/data-part="trend"><summary[^>]*>(.*?)<\/summary>/.exec(html)?.[1] ?? "");
+  assert.ok(row(draw({ history: history(6) })).startsWith(TREND.of("price")));
+  const unpriced = { points: points(6).map((p, i) => (i < 3 ? p : { ...p, priceUsd: null })), since: points(6)[0].at };
+  assert.ok(row(draw({ history: unpriced })).startsWith(TREND.of("holders")));
+  assert.equal(pathOf([{ at: hour(0), value: 1 }, { at: hour(1), value: 3 }, { at: hour(100), value: 2 }]), "M0 100h0L1 0M100 50h0");
+});
+
+test("Jupiter is named and linked wherever its figures stand: under the list and in a report's sources", () => {
+  assert.match(code("components/groundwork/parts.tsx"), /JUPITER_URL = "https:\/\/jup\.ag"/);
+  assert.match(code("components/groundwork/IndexList.tsx"), /href=\{JUPITER_URL\}[^>]*>\{SOURCES\.jupiter\}/);
+  assert.match(code("components/groundwork/ReportView.tsx"), /JUPITER_URL\} name=\{SOURCES\.jupiter\}/);
+});
+
 test("the report's sources say only what was read: not read, none, a plain host, and a repository only where a site links to one", () => {
   parts(); // the stylesheets stand in by name from here on
   const require = createRequire(path.resolve("test/groundwork-screens.test.ts"));
   const { ReportView } = require("../components/groundwork/ReportView.tsx") as { ReportView: (p: { report: FullReport; names: { website: string | null; repository: string | null } }) => ReactElement };
-  const AT = "2026-12-01T00:00:00.000Z";
   const market: Market = { symbol: "SMP", name: "sample", icon: null, website: "https://sample.example", twitter: null, verified: true, holders: 10, firstPoolAt: null, mintDisabled: true, freezeDisabled: true, topHoldersPct: 12,
-    launchpad: "pump.fun", graduatedAt: null, telegram: null, discord: null, traders24h: 4, creatorCoins: 1, creatorPct: null };
+    launchpad: "pump.fun", graduatedAt: null, telegram: null, discord: null, traders24h: 4, creatorCoins: 1, creatorPct: null, ...NO_FIGURES };
   const site: Site = { url: "https://sample.example/", ok: true, status: 200, textLen: 4_000, githubLinks: [], docsLink: null, mentionsMint: false, parked: false, namesCoin: true, error: null };
   /** The words of each source, by its label. */
+  const AT = DRAWN_AT;
   const draw = (row: { market: Market | null; site: Site | null; marketAt?: string | null; siteAt?: string | null; devAt?: string | null }, more: Partial<FullReport> = {}) => {
     const full = { marketAt: AT, siteAt: AT, devAt: AT, dev: null, ...row };
     const grades = grade(full, Date.parse(AT));
-    const tile: IndexTile = { mint: MINT, href: "/", name: "sample", ticker: "SMP", listed: true, launchedOn: "pump", letters: "SM", tone: "mint", icon: false, verdict: grades.verdict, score: grades.score, holders: null, traders24h: null, openedAt: null, bornAt: null, born: null, commits90: null, pushedAt: null, weeks: null, confirmed: null, criteria: [] };
-    const sources = { website: null, repository: null, x: null, telegram: null, discord: null, pumpfun: null };
-    const report: FullReport = { state: "ok", tile, grades, sources, plainSite: null, repos: [], times: { market: full.marketAt, site: full.siteAt, dev: full.devAt, scored: null }, readAt: AT, ...more };
+    const report: FullReport = { ...emptyReport(), tile: { ...emptyReport().tile, verdict: grades.verdict, score: grades.score }, grades, times: { market: full.marketAt, site: full.siteAt, dev: full.devAt, scored: null }, ...more };
     const html = renderToStaticMarkup(createElement(ReportView, { report, names: { website: null, repository: null } }));
     const list = html.slice(html.lastIndexOf("<dl"));
     return Object.fromEntries([...list.matchAll(/<dt>(.*?)<\/dt>(.*?)(?=<div|<\/dl>)/g)].map((m) => [m[1], [...m[2].matchAll(/<dd[^>]*>(.*?)<\/dd>/g)].map((d) => d[1].replace(/<[^>]*>/g, ""))]));
@@ -237,6 +303,9 @@ test("the index keeps the owner's lines: not advice beside every score, links ou
   assert.match(code("components/groundwork/ReportView.tsx"), /target: "_blank", rel: "noopener noreferrer nofollow ugc"/);
   const list = code("components/groundwork/IndexList.tsx");
   assert.match(list, /const scanner = scannerListHref\(\);/);
+  // with that third link the button is "About", so all three keep to one line; its name stays whole
+  assert.match(list, /aria-label=\{scanner \? INDEX\.about : undefined\}>\{scanner \? INDEX\.aboutShort : INDEX\.about\}/);
+  assert.match(read("components/groundwork/index-list.module.css"), /\.footLinks \{[^}]*flex-wrap: wrap;/);
   assert.match(list, /\{scanner \? <Link href=\{scanner\} [^>]*>\{INDEX\.scanner\}<\/Link> : null\}/);
   // the open list refreshes only at home's own address and while home shows
   assert.match(code("components/groundwork/IndexView.tsx"), /const FRESH_MS = 5 \* 60_000;/);

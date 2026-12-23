@@ -1,28 +1,28 @@
 import type { ReactNode } from "react";
 import { SCORE } from "@/lib/copy/groundwork";
-import { int } from "@/lib/groundwork/format";
+import { change, int, way } from "@/lib/groundwork/format";
 import { iconPath } from "@/lib/groundwork/list";
 import type { IndexTile, Verdict } from "@/lib/groundwork/types";
 import c from "./index-list.module.css";
 
-// The three small pieces the index's list and a token's report share. No hooks and no state: they draw on the server.
+// The small pieces the index's list and a token's report share. No hooks and no state: they draw on the server.
 
-const HEIGHT = 14;        // a bar's full height, in pixels
-const LEAST = 3;          // the shortest bar of a part that scored, so it never reads as a part with nothing (1px)
-const barHeight = (score: number): number => (score > 0 ? Math.max(LEAST, Math.round((HEIGHT * Math.min(score, 100)) / 100)) : 1);
+/** The link Jupiter's licence asks for, wherever its figures are printed. */
+export const JUPITER_URL = "https://jup.ag";
 
 /**
- * The five parts of a coin's score as five bars, in the order the report lists them, each from 0 to 100. One path of
- * upright strokes, one unit apart: the bar's width and the gap are the stylesheet's. Decorative: whatever draws it
- * says the five figures in words. Nothing until every part has a score.
+ * A change in percent: a small arrow, the sign and the figure, so its colour never carries the meaning alone. A flat one
+ * has no arrow. `words`: the same for a screen reader; without them the figure is read as it stands (a tile's link has
+ * its own name).
  */
-export function PartBars({ criteria, className }: { criteria: IndexTile["criteria"]; className?: string }): ReactNode {
-  if (criteria.length === 0 || criteria.some((part) => part.score === null)) return null;
-  const d = criteria.map((part, i) => `M${i + 0.5} ${HEIGHT}v-${barHeight(part.score ?? 0)}`).join("");
+export function Move({ value, words }: { value: number; words?: string }): ReactNode {
+  const to = way(value);
   return (
-    <svg className={className ? `${c.partBars} ${className}` : c.partBars} viewBox={`0 0 ${criteria.length} ${HEIGHT}`} preserveAspectRatio="none" aria-hidden="true" focusable="false">
-      <path d={d} vectorEffect="non-scaling-stroke" />
-    </svg>
+    <span className={`${c.move} nums`} data-way={to}>
+      {to === "flat" ? null : <svg className={c.arrow} viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M5 1.5 9 8.5H1z" /></svg>}
+      <span aria-hidden={words ? "true" : undefined}>{change(value)}</span>
+      {words ? <span className="sr-only">{words}</span> : null}
+    </span>
   );
 }
 

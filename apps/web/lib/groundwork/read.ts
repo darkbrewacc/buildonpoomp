@@ -1,5 +1,5 @@
 // The pulse index's reads for the site: one page of the list and one token's report, from gw_tokens and gw_meta
-// (packages/db/migrations/0010_groundwork.sql). Server only. A page view asks no outside service anything: everything
+// (packages/db/migrations/0010_groundwork.sql) and, for a report, the points of gw_points (0011). Server only. A page view asks no outside service anything: everything
 // here is a row the background reader stored. Cached like lib/scan-read.ts ("use cache"), under the tag "groundwork".
 // A read that fails answers "down" and the page prints no figure: never a guess.
 //
@@ -16,11 +16,14 @@ import { databaseConfigured, transaction, type Tx } from "../server/db";
 import { shortMint } from "./format";
 import { lettersOf, reportPath, toneOf } from "./list";
 import { bornOf, openedOf, siteUrlOf, socialsOf, wholeHost } from "./reader-rules";
-import { META_KEYS, fromInside, githubPage, httpsLink, isoOf, malformedFacts, pumpPage, searchWords, toTokenRow, verdictParam, type DbTokenRow } from "./rows";
+import {
+  META_KEYS, fromInside, githubPage, httpsLink, isoOf, kolsOf, launchOf, malformedFacts, pointsOf, pumpPage, searchWords, toTokenRow, verdictParam, type DbBesideRow, type DbPointRow, type DbTokenRow,
+} from "./rows";
 import { grade, launchedOn } from "./score";
 import { HELD, LISTED } from "./store";
 import {
-  CRITERIA, INDEX_BATCH, INDEX_FILTERS, PUMP_FUN, VERDICTS, type Check, type Grades, type IndexCounts, type IndexList, type IndexPage, type IndexReport, type IndexTile, type TokenRow, type Verdict,
+  CRITERIA, INDEX_BATCH, INDEX_FILTERS, NO_FIGURES, PRICE_OLD_MS, PUMP_FUN, VERDICTS,
+  type Check, type Grades, type IndexCounts, type IndexFigures, type IndexList, type IndexPage, type IndexReport, type IndexTile, type Market, type TokenRow, type Verdict,
 } from "./types";
 
 /** The tag every read of the index carries. */
@@ -54,7 +57,8 @@ const COUNTS_SQL = `SELECT t.verdict, count(*)::int AS n FROM gw_tokens t WHERE 
 const TOTAL_SQL = `SELECT count(*)::int AS n FROM gw_tokens t WHERE ${MATCH}`;
 const PAGE_SQL = `SELECT ${COLUMNS} FROM gw_tokens t WHERE ${MATCH} ${ORDER} LIMIT $3 OFFSET $4`;
 const HELD_SQL = `SELECT EXISTS (SELECT 1 FROM gw_tokens t WHERE t.mint = $1 AND ${HELD}) AS held`;
-const ONE_SQL = `SELECT ${COLUMNS} FROM gw_tokens t WHERE t.mint = $1 AND ${HELD}`;
+const ONE_SQL = `SELECT ${COLUMNS}, t.launch, t.kols FROM gw_tokens t WHERE t.mint = $1 AND ${HELD}`;
+const POINTS_SQL = "SELECT p.at, p.price_usd, p.holders FROM gw_points p WHERE p.mint = $1 ORDER BY p.at";
 // The time of the read (inside the snapshot now() is when it began) and when a reader last took or renewed its lease.
 const STAND_SQL = "SELECT now() AS read_at, (SELECT m.updated_at FROM gw_meta m WHERE m.key = $1) AS seen_at";
 type StandRow = { read_at: Date; seen_at: Date | null };
@@ -75,16 +79,34 @@ function noteMalformed(rows: ListRow[]): void {
   if (bad.length > 0) console.error("groundwork: stored rows that do not read as written, shown as not read yet:", bad.length, "first:", bad[0].mint, malformedFacts(bad[0]).join(", "));
 }
 
+/**
+ * The market's figures as they may be printed at `now`. A price made more than 24 hours ago is marked as old and has no
+ * change beside it: nothing was priced in the hours such a change would be about.
+ */
+function figuresOf(m: Market | null, now: number): IndexFigures {
+  const f = m ?? NO_FIGURES;
+  const priceAt = f.priceUsd === null ? null : isoOf(f.priceAt);
+  const priceOld = priceAt === null ? null : now - Date.parse(priceAt) > PRICE_OLD_MS;
+  const still = f.priceUsd === null || priceOld === true;
+  return {
+    priceUsd: f.priceUsd, priceAt, priceOld, marketCapUsd: f.marketCapUsd, change1h: still ? null : f.change1h, change24h: still ? null : f.change24h,
+    holders: m?.holders ?? null, holderChange24h: f.holderChange24h, buys24h: f.buys24h, sells24h: f.sells24h, liquidityUsd: f.liquidityUsd,
+    creatorPct: m?.creatorPct ?? null, topHoldersPct: m?.topHoldersPct ?? null,
+  };
+}
+
 /** One token as a row of the list may show it. The verdict and the score are the stored ones the list is ordered by; the five criteria are graded from the stored facts. */
-function tileOf(row: TokenRow, grades: Grades, words: HouseWords | null): IndexTile {
+function tileOf(row: TokenRow, grades: Grades, words: HouseWords | null, now: number): IndexTile {
   const name = shownName(row.name, words) ?? shortMint(row.mint);
   const ticker = shownSymbol(row.symbol, words);
   const scores = new Map(grades.criteria.map((c) => [c.key, c.score]));
   const born = bornOf(row.market);
+  const { priceUsd, priceAt, priceOld, change24h } = figuresOf(row.market, now);
   return {
     mint: row.mint, href: reportPath(row.mint), name, ticker, listed: row.market ? row.market.verified && row.market.launchpad === PUMP_FUN : null, launchedOn: row.market ? launchedOn(row.market) : null,
     letters: lettersOf(name, ticker), tone: toneOf(row.mint), icon: row.hasIcon,
     verdict: row.verdict, score: row.score, holders: row.market?.holders ?? null, traders24h: row.market?.traders24h ?? null, openedAt: openedOf(row.market), bornAt: born?.at ?? null, born: born?.from ?? null,
+    priceUsd, priceAt, priceOld, change24h,
     commits90: row.commits90, pushedAt: row.pushedAt, weeks: row.weeks, confirmed: row.confirmed,
     criteria: CRITERIA.map((key) => ({ key, score: scores.get(key) ?? null })),
   };
@@ -124,7 +146,7 @@ export async function readIndexList(page: IndexPage): Promise<IndexList> {
     noteMalformed(read.rows);
     const tiles = read.rows.map((r) => {
       const row = toTokenRow(r);
-      return tileOf(row, grade(row, nowMs), list);
+      return tileOf(row, grade(row, nowMs), list, nowMs);
     });
     cacheLife(FRESH);
     return {
@@ -177,8 +199,8 @@ export async function readIndexReport(mint: string): Promise<IndexReport> {
   try {
     const read = await snapshot(async (q) => {
       const [stand] = await q<StandRow>(STAND_SQL, [META_KEYS.lease]);
-      const [row] = await q<ListRow>(ONE_SQL, [asked]);
-      return { stand, row };
+      const [row] = await q<ListRow & DbBesideRow>(ONE_SQL, [asked]);
+      return { stand, row, points: row ? await q<DbPointRow>(POINTS_SQL, [asked]) : [] };
     });
     if (!read.row) {
       cacheLife(RETRY);
@@ -187,14 +209,17 @@ export async function readIndexReport(mint: string): Promise<IndexReport> {
     const list = houseWords();
     noteMalformed([read.row]);
     const row = toTokenRow(read.row);
-    const grades = grade(row, read.stand.read_at.getTime());
+    const nowMs = read.stand.read_at.getTime();
+    const grades = grade(row, nowMs);
+    const points = pointsOf(read.points);
     const { x, telegram, discord } = socialsOf(row.market);
     // The coin's own website only: a social page or a market page it names instead is no source of this index.
     const own = siteUrlOf(row.market);
     const website = own === null ? null : httpsLink(row.site?.url) ?? httpsLink(own);
     cacheLife(FRESH);
     return {
-      state: "ok", tile: tileOf(row, grades, list), grades: printable(grades, list),
+      state: "ok", tile: tileOf(row, grades, list, nowMs), grades: printable(grades, list),
+      figures: figuresOf(row.market, nowMs), launch: launchOf(read.row.launch), kols: kolsOf(read.row.kols), history: { points, since: points[0]?.at ?? null },
       sources: {
         website, repository: githubPage(row.dev?.url), x: x?.href ?? null, telegram, discord, pumpfun: pumpPage(row.mint, row.market?.launchpad),
       },

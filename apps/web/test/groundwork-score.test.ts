@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { COMMUNITY_POINTS, CREATOR_POINTS, RULES_VERSION, SETTINGS_POINTS, SITE_POINTS, STAYING_POINTS, TURNED_AWAY_SCORE, TURNED_AWAY_STATUS, VERDICT_RULE, WEIGHTS, commits90, grade } from "../lib/groundwork/score";
 import { scoreColumns } from "../lib/groundwork/rows";
-import { CRITERIA, VERDICTS, type Check, type CheckId, type CriterionKey, type Dev, type Grades, type Market, type Site, type TokenRow } from "../lib/groundwork/types";
+import { NO_FIGURES, CRITERIA, VERDICTS, type Check, type CheckId, type CriterionKey, type Dev, type Grades, type Market, type Site, type TokenRow } from "../lib/groundwork/types";
 import { ABOUT, ALL, CHECKS, CRITERIA_COPY, FILTER_LABELS, FINDING, LAUNCH_UNKNOWN, LIST, LOOKUP, NOT_LISTED, NOT_PUMP_FUN, NOT_READ, SCORE, SITE_ERRORS, VERDICT_LABELS, VERDICT_SPOKEN, checkLine, finding, notListed, siteError } from "../lib/copy/groundwork";
 
 const NOW = Date.parse("2026-12-01T00:00:00Z");
@@ -19,7 +19,7 @@ const weeks = (n: number): [number, number][] => Array.from({ length: 52 }, (_, 
 /** A coin that scores 100 on every part. */
 const market = (over: Partial<Market> = {}): Market => ({
   symbol: "SMP", name: "sample token", icon: null, website: "https://sample.example", twitter: "https://x.com/sample", verified: true, holders: 48_211, firstPoolAt: daysAgo(500),
-  mintDisabled: true, freezeDisabled: true, topHoldersPct: 12.5, launchpad: "pump.fun", graduatedAt: daysAgo(400), telegram: "https://t.me/sample_group", discord: null, traders24h: 219, creatorCoins: 1, creatorPct: 0.4, ...over,
+  mintDisabled: true, freezeDisabled: true, topHoldersPct: 12.5, launchpad: "pump.fun", graduatedAt: daysAgo(400), telegram: "https://t.me/sample_group", discord: null, traders24h: 219, creatorCoins: 1, creatorPct: 0.4, ...NO_FIGURES, ...over,
 });
 const LINK = "https://github.com/sample-org/sample-repo";
 const site = (over: Partial<Site> = {}): Site => ({ url: "https://sample.example/", ok: true, status: 200, textLen: 4000, githubLinks: [LINK], docsLink: null, mentionsMint: true, error: null, ...over });
@@ -42,10 +42,10 @@ const checkOf = (g: Grades, id: CheckId): Check => {
 const of = (key: CriterionKey) => (over: Partial<Market>) => part(grade(row({ market: market(over) }), NOW), key).score;
 
 // ---- the weights and the shape ----------------------------------------------------------------------------------------
-test("the weights are 25, 25, 20, 15 and 15, sum to 100, and the rules are version 2", () => {
+test("the weights are 25, 25, 20, 15 and 15, sum to 100, and the rules are version 3", () => {
   assert.deepEqual(WEIGHTS, { community: 25, staying: 25, site: 20, creator: 15, settings: 15 });
   assert.equal(Object.values(WEIGHTS).reduce((a, b) => a + b, 0), 100);
-  assert.equal(RULES_VERSION, 2);
+  assert.equal(RULES_VERSION, 3);
   assert.deepEqual(VERDICT_RULE, { activeScore: 70, someScore: 45 });
 });
 
@@ -184,9 +184,14 @@ test("token settings: 20, 20, and the ten largest wallets on a ladder of 60, 42,
 });
 
 test("no market figure is read, even from a row that carries one", () => {
-  const stray = { ...market(), liquidity: 5_000_000, mcap: 9_000_000_000 } as Market;
+  const stray = { ...market({ priceUsd: 0.02, priceAt: daysAgo(3), marketCapUsd: 9e9, change1h: -40, change24h: 900, holderChange24h: -60, buys24h: 1, sells24h: 9_000, liquidityUsd: 5e6 }), launch: { state: "measured" }, kols: { buyers: 40 } } as Market;
   assert.deepEqual(grade(row({ market: stray }), NOW), grade(row(), NOW));
-  assert.doesNotMatch(JSON.stringify(grade(row({ market: stray }), NOW)), /liquidity|mcap|price|volume/i);
+  assert.doesNotMatch(JSON.stringify(grade(row({ market: stray }), NOW)), /liquidity|marketCap|price|volume|buys|sells|kols|bundle|sniper/i);
+});
+
+test("a creator who holds none is a fact, 0%, and scores above one whose share is not known", () => {
+  assert.ok((of("creator")({ creatorPct: 0 }) ?? 0) > (of("creator")({ creatorPct: null }) ?? 0));
+  assert.equal(of("creator")({ creatorPct: 0 }), 100);
 });
 
 // ---- the verdict ------------------------------------------------------------------------------------------------------
@@ -321,10 +326,10 @@ test("the finding is one sentence of facts, and a token outside the list is told
   assert.match(LAUNCH_UNKNOWN, /does not say where this token launched/, "a list that names no launchpad is never quoted as a no");
 });
 
-test("the index never says holders, speaks of no price, judges no coin, and prints no dash", () => {
+test("the score's own deck never says holders, names a price only to say it is not in the score, judges no coin, and prints no dash", () => {
   for (const line of ALL) {
     assert.doesNotMatch(line, /\bholders?\b/i, line);
-    assert.doesNotMatch(line, /market cap|liquidity|\bprice|volume|\bbuy|\bsell|\bsafe|legit|\bscam|\brug/i, line);
+    if (!line.startsWith("Beside the score and never in it: the price")) assert.doesNotMatch(line, /market cap|liquidity|\bprice|volume|\bbuy|\bsell|\bsafe|legit|\bscam|\brug/i, line);
     assert.doesNotMatch(line, /CoinGecko|pulse index|[‒-―−]/i, line);
   }
 });

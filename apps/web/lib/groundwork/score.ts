@@ -7,16 +7,17 @@
 //
 // What a rule here may and may not say: it counts signs that people are still behind a coin (links to its community,
 // wallets that hold it or traded it, its age, a website that answers) and four facts of the token. It says nothing
-// about anyone's intent or about what a coin will do, and nothing about a price: no market figure reaches this file
-// (types.ts, Market).
+// about anyone's intent or about what a coin will do, and nothing about a price: the market fact carries figures now
+// (types.ts, MarketFigures), and no rule here reads one, nor the launch, nor what known wallets bought.
 import { bornOf, codeTied, ownSite, sameSite, socialsOf, uncounted, wholeHost } from "./reader-rules";
 import { PUMP_FUN, type Check, type CheckId, type Criterion, type CriterionKey, type Dev, type Grades, type LaunchedOn, type Market, type Site, type Tone, type TokenRow, type Verdict } from "./types";
 
 /**
  * The version of the rules below. The reader keeps it in gw_meta and rescores every row once when the stored value
- * differs, so a change of rule never leaves old scores in the list. Raise it with any change to the arithmetic.
+ * differs, so a change of rule never leaves old scores in the list. Raise it with any change to the arithmetic, or to
+ * what a figure it reads means. 3: a creator's wallet the list names and gives no share for holds 0% (sources.ts).
  */
-export const RULES_VERSION = 2;
+export const RULES_VERSION = 3;
 
 /** What each part counts for in the score. They sum to 100 (test/groundwork-score.test.ts). */
 export const WEIGHTS = { community: 25, staying: 25, site: 20, creator: 15, settings: 15 } as const satisfies Record<CriterionKey, number>;

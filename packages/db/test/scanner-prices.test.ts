@@ -19,7 +19,8 @@ const SIGNALS = "0008_scanner_signals";
 const file = all.find((m) => m.version === PRICES)!;
 /** The file after it (test/groundwork.test.ts): the builder index's two tables. The tests of 0009 on its own stop before it. */
 const GROUNDWORK = "0010_groundwork";
-const upTo9 = all.filter((m) => m.version !== GROUNDWORK);
+const MARKET = "0011_groundwork_market";
+const upTo9 = all.filter((m) => m.version !== GROUNDWORK && m.version !== MARKET);
 const upTo8 = upTo9.filter((m) => m.version !== PRICES);
 const WSOL = "So11111111111111111111111111111111111111112";
 /** Pyth's SOL/USD feed id (the SDK's PYTH_SOL_USD_FEED_ID). */
@@ -71,8 +72,8 @@ async function columns(c: pg.Client, table: string): Promise<Record<string, Col>
 }
 const col = (type: string, nullable = false, def: string | null = null): Col => ({ type, nullable, def });
 
-test("0009 follows 0008 and is followed by 0010 and nothing else", () => {
-  assert.deepEqual(all.slice(-3).map((m) => m.version), [SIGNALS, PRICES, GROUNDWORK], "0010_groundwork (the builder index's own two tables) is the one file after 0009");
+test("0009 follows 0008 and is followed by 0010 and 0011 and nothing else", () => {
+  assert.deepEqual(all.slice(-4).map((m) => m.version), [SIGNALS, PRICES, GROUNDWORK, MARKET], "0010_groundwork and 0011_groundwork_market (the index's own tables) are the files after 0009");
 });
 
 test("0009 text: one new table and one new index, inserts no row, references no other table, changes nothing that exists, and names nothing that was ruled out", () => {

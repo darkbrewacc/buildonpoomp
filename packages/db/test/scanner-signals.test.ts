@@ -18,7 +18,8 @@ const file = all.find((m) => m.version === SIGNALS)!;
 const PRICES = "0009_scanner_prices";
 /** And the last (test/groundwork.test.ts): the builder index's two tables, which touch no scanner table. */
 const GROUNDWORK = "0010_groundwork";
-const upTo8 = all.filter((m) => m.version !== PRICES && m.version !== GROUNDWORK);
+const MARKET = "0011_groundwork_market";
+const upTo8 = all.filter((m) => m.version !== PRICES && m.version !== GROUNDWORK && m.version !== MARKET);
 const U64 = "18446744073709551615";
 
 /** A fresh database for one test, dropped afterwards. */
@@ -59,8 +60,8 @@ async function columns(c: pg.Client, table: string): Promise<Record<string, Col>
 }
 const col = (type: string, nullable = false, def: string | null = null): Col => ({ type, nullable, def });
 
-test("0008 is followed by 0009 and 0010 and nothing else", () => {
-  assert.deepEqual(all.slice(-3).map((m) => m.version), [SIGNALS, PRICES, GROUNDWORK], "0010_groundwork (the builder index's own two tables) is the one file after 0009");
+test("0008 is followed by 0009, 0010 and 0011 and nothing else", () => {
+  assert.deepEqual(all.slice(-4).map((m) => m.version), [SIGNALS, PRICES, GROUNDWORK, MARKET], "0010_groundwork and 0011_groundwork_market (the index's own tables) are the files after 0009");
 });
 
 test("0008 text: additive, inserts no row, references no other table, drops nothing, and names nothing that was ruled out", () => {

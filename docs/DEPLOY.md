@@ -636,19 +636,23 @@ Local validators on private ports with their own ledgers, a throwaway PostgreSQL
 
 ## 14. The pulse index (added 2026-12-23, about pump.fun coins since the same day)
 
-The pulse index (code name groundwork, `apps/web/lib/groundwork/`; called the builder index at first) is a list of pump.fun coins that says, from public signals, how many signs there are that a coin still has people behind it. It lists the coins whose launchpad is exactly `pump.fun` on Jupiter's verified list: 565 of 3,872 tokens in the sample of 2026-12-23. It keeps and prints no market figure. The first version went live on `bop-web` on 2026-12-23: its switches and `DATABASE_URL` are set there, its build command also installs `packages/db`, and its pre-deploy command runs `node ../../packages/db/migrate.ts` (migrations 0000 to 0010 applied). The pump.fun version was rehearsed on a local production build over 1,529 rows shaped like the first version's: 565 coins listed at once, and 16 to 24 websites read a minute.
+The pulse index (code name groundwork, `apps/web/lib/groundwork/`; called the builder index at first) is a list of pump.fun coins that says, from public signals, how many signs there are that a coin still has people behind it. It lists the coins whose launchpad is exactly `pump.fun` on Jupiter's verified list: 565 of 3,872 tokens in the sample of 2026-12-23. Since version 3 (built 2026-12-23, not deployed when this was written) it also shows price, market cap, trades, holders, launch figures, KOL counts and a trend line; none of the new figures enters the score. The first version went live on `bop-web` on 2026-12-23: its switches and `DATABASE_URL` are set there, its build command also installs `packages/db`, and its pre-deploy command runs `node ../../packages/db/migrate.ts` (migrations 0000 to 0010 applied). The pump.fun version was rehearsed on a local production build over 1,529 rows shaped like the first version's: 565 coins listed at once, and 16 to 24 websites read a minute.
 
 ### 14.1 What the owner sets to turn it on
 
-All three belong on `bop-web` (on 2026-12-23 the two switches are set there and `GITHUB_TOKEN` is not), and all three are `sync: false` in `render.yaml`, so a blueprint sync never changes them.
+All five belong on `bop-web` (on 2026-12-23 the two switches are set there and the three optional ones are not), and all five are `sync: false` in `render.yaml`, so a blueprint sync never changes them.
 
 | Variable | What to enter | Which button |
 |---|---|---|
 | `GROUNDWORK_READER` | Exactly `true` starts the background reader. Anything else, or no value: nothing is read. | "Save and deploy" (it is read when the server starts, not compiled in) |
 | `GITHUB_TOKEN` | Optional. A read-only GitHub token raises GitHub's limit from 60 to 5,000 requests an hour (a repository takes about two; GitHub is asked only when a coin's own site links to code). The owner makes it in their own GitHub account (public repositories, read only, no other permission) and types it into Render. It never goes into a file, a commit or a chat. | "Save and deploy" |
+| `SOLANA_TRACKER_KEY` | Optional. Turns on the count of KOL wallets that bought a coin. The owner makes a Solana Tracker account and key, then types the key into Render: `bop-web`, "Environment", "Add Environment Variable". It never goes into a file, a commit or a chat. Without it every report says "not measured yet" under KOL wallets. The first counts come one coin every 26 minutes, so the 565 coins take about ten days. | "Save and deploy" |
+| `LAUNCH_RPC_URL` | Optional, `https://` only. The Solana node to read launches from, for coins that are not in the file the site ships with. Not set: the public mainnet node, one coin a minute at most, with an hour's pause when it refuses (too many requests, or an address or a key it turns away). The log says which: `groundwork: launch failed (LaunchRateLimited HTTP_403)`. An address from a provider holds a key: treat it like one. | "Save and deploy" |
 | `NEXT_PUBLIC_GROUNDWORK_ENABLED` | Exactly `true` shows the index on the site. | "Save, rebuild, and deploy" (every `NEXT_PUBLIC_*` value is compiled in) |
 
-The order that leaves no empty list on the live site:
+**Migration 0011 must be applied before the version 3 code serves.** The pre-deploy command does that, so a normal deploy is in the right order: check that it says `0011_groundwork_market.sql` was applied. The old code runs on the migrated database, so the moment between the two is harmless, and so is going back to the old commit.
+
+The order that leaves no empty list on the live site, for a first start:
 
 1. Deploy the commit. The pre-deploy command applies `0010_groundwork.sql` like any other migration (8.1). It only adds the `gw_tokens` and `gw_meta` tables and touches nothing else.
 2. Set `GROUNDWORK_READER=true` (and `GITHUB_TOKEN` if there is one). The first tick comes a second after the server starts and reads Jupiter's verified list. The loop logs failures only: one line starting `groundwork:`, at most once a minute for each job.
@@ -658,15 +662,15 @@ The order that leaves no empty list on the live site:
 
 Nothing extra at Render's list prices: there is no new service, no cron job and no new database. The reader runs inside the `bop-web` web service that is already paid for (section 1), and its rows live in `bop-db`. What it does use of those two:
 
-- **The database's 1 GB disk.** One row for each token, with four small JSON facts and, where a picture was read, the reader's own 96 px WebP copy, which the table refuses above 64 KB. The disk is shared with the coin pictures (`METADATA_TOTAL_BYTES`). How much the index takes on the real list was not measured.
-- **The site's memory and CPU.** One list read every 30 minutes (Jupiter's whole verified list as one JSON answer), one small page or API read every few seconds, and one picture resized each tick at most. Not measured on the 0.5 CPU, 512 MB plan.
-- **Outbound requests.** To `lite-api.jup.ag`, `api.github.com`, each coin's own website and each coin's picture address, all as a generic client (`token-index-reader/0.1`): no request carries this site's name, its address or anyone's name or email. Jupiter is used without a key, at its public limit.
+- **The database's 1 GB disk.** One row for each token, with four small JSON facts and, where a picture was read, the reader's own 96 px WebP copy, which the table refuses above 64 KB. The disk is shared with the coin pictures (`METADATA_TOTAL_BYTES`). How much those rows take on the real list was not measured. The stored readings of price and holders (`gw_points`: hourly for 8 days, then one a day, up to 400 days) were measured with 600 coins: 26 MB once the hourly days are full, 79 MB after 400 days, index included.
+- **The site's memory and CPU.** One list read every 10 minutes (Jupiter's whole verified list as one JSON answer), one small page or API read every few seconds, and one picture resized each tick at most. Not measured on the 0.5 CPU, 512 MB plan.
+- **Outbound requests.** To `api.jup.ag`, `api.github.com`, the Solana node (launches), `data.solanatracker.io` (only with its key), each coin's own website and each coin's picture address, all as a generic client (`token-index-reader/0.1`): no request carries this site's name, its address or anyone's name or email. Jupiter is used without a key, at its public limit.
 
 ### 14.3 Running it
 
 - **One reader at a time.** The reader takes a 60 second lease in `gw_meta` every tick (2.5 seconds). `bop-web` runs one instance; during a deploy the old and the new server overlap for a moment, and whichever does not hold the lease does nothing until the other stops (seen on 2026-12-23: about three minutes from the deploy to the first list).
-- **Paces.** The verified list every 30 minutes; one coin's own website at most every 2.5 seconds, read again after a day (a coin with no site of its own costs no request); GitHub read again after a day and only while the hour's budget has room; a picture read again after 30 days.
-- **A change of scoring rule** (`RULES_VERSION` in `lib/groundwork/score.ts`) needs nothing from the owner (it is 2 since the index is about pump.fun coins): the reader sees that the stored version differs, scores every row again in batches, and then records the new version.
+- **Paces.** The verified list every 10 minutes, with one stored reading of price and holders a coin an hour; one launch a minute at most, once for each coin; one KOL count every 26 minutes, about 1,700 a month, and a day's stop when the key is refused or its quota is spent; one coin's own website at most every 2.5 seconds, read again after a day (a coin with no site of its own costs no request); GitHub read again after a day and only while the hour's budget has room; a picture read again after 30 days.
+- **A change of scoring rule** (`RULES_VERSION` in `lib/groundwork/score.ts`) needs nothing from the owner (it is 3 since a creator the list names with no share counts as holding none): the reader sees that the stored version differs, scores every row again in batches, and then records the new version.
 - **A token a visitor asks for** that the index does not hold waits as a lookup (25 at most unread, 5,000 at most in all) and is read ahead of the list. An address Jupiter does not know is dropped again.
 
 - **Coming from the first version.** A database that ran the builder index holds about 1,500 rows of its longer list with no launchpad. They leave the list, the counts and the search the moment this version is deployed, and stay stored; the first tick after the deploy reads Jupiter's list and lists the pump.fun coins. Until that tick (the new server can wait up to about 60 seconds for the old one's lease) home says "Nothing has been read yet." No migration is needed: `links`, `links_at` and `contributors` stay in `gw_tokens`, unused.
@@ -678,10 +682,14 @@ Off switches (adds to 8.2):
 |---|---|
 | The reader asking the outside anything | Remove `GROUNDWORK_READER` (or enter `false`) on `bop-web`, "Save and deploy". The stored rows stay as they are. |
 | The index showing on the site | `NEXT_PUBLIC_GROUNDWORK_ENABLED=false` on `bop-web`, "Save, rebuild, and deploy". The reader, if on, keeps reading. |
+| The KOL counts | Remove `SOLANA_TRACKER_KEY` on `bop-web`, "Save and deploy". Counts already stored stay, each with its age. For a leaked key, revoke it at Solana Tracker first. |
+| Reading launches from the chain | There is no switch of its own: it stops with `GROUNDWORK_READER`. Removing `LAUNCH_RPC_URL` only sends it back to the public node. |
 | A leaked GitHub token | Revoke it in GitHub, then remove or replace `GITHUB_TOKEN` on `bop-web`. The token can read public repositories only. |
 
 ### 14.4 Not verified for the pulse index
 
 - On Render: the reader's memory and CPU on the 512 MB plan, and how much of the 1 GB disk the index takes.
+- Solana Tracker's real answer: it was never called, since there was no key. The reader follows the documented shape only. After the key is set, look at one report's KOL count and at the log, which has one line for a failure: `groundwork: kols failed (KolsRefused HTTP_401)` or `HTTP_403` means the key is not taken (type it again), `HTTP_402` or `HTTP_429` that the quota is spent or it was asked too often; each stops the counts for a day, or until the service restarts. `kols failed (Error)` is any other failure, such as no answer in time or an answer in another shape.
+- How old a price is: it is worked out from a block number at 0.216 seconds a slot, measured on 2026-12-23, and drifts if the chain's pace changes.
 - How many coins' sites answer and link to code over a whole pass, and so the final spread of verdicts; GitHub's budget with and without a token.
-- That `register()` in `apps/web/instrumentation.ts` is called once on a `next start` server and not during `next build`: read from the Next.js 16 guide and source, not run.
+- Run on 2026-12-23 on a local production build: `next start` starts the reader, it lists the 565 coins with their prices, and it finds `data/groundwork-launches.json` from its working folder (`apps/web`). Not seen on Render.

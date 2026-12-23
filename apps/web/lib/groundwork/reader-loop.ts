@@ -5,8 +5,8 @@
 // Each tick the process asks for the lease; without it the tick does nothing. With it, the tick starts whichever of
 // these jobs is not already running, and does not wait for them, so a slow website never holds up the others:
 //
-//   market   Jupiter's verified list, whole, every 30 minutes: every pump.fun coin on it, its place in the reading order,
-//            and which coins have left it
+//   market   Jupiter's verified list, whole, every 10 minutes: every pump.fun coin on it, its place in the reading order,
+//            its prices, a point an hour for each coin's line, and which coins have left it
 //   lookup   a token a visitor asked for: Jupiter is asked for that one address, and an address it does not know is
 //            dropped. Once a day it is asked again for each token outside the list
 //   expire   once an hour, the lookups nobody asked for again in 30 days are deleted
@@ -14,16 +14,21 @@
 //   dev      GitHub, one coin at a time, within the hour's budget, and only for a coin whose own website links to code. Of
 //            GitHub's turns, at most one in three goes to a visitor's lookup while listed coins wait
 //   icon     the token's picture, one per tick at most, stored as this site's own small copy
+//   launch   what the chain says of a coin's launch, once a coin: from the file that ships with the site at once, and for a
+//            coin that is not in it from the chain, one coin a minute at most and not for an hour after the node refuses
+//   kols     only with a key: Solana Tracker's known wallets, one coin every 26 minutes, not for a day after it refuses
+//   thin     once an hour, the points older than 8 days are thinned to one a day
 //   rescore  after the list was read or the rule changed, every scored row again, a batch per tick
 //
 // Every saved fact is followed by a rescore of that token. A job that throws is caught here: the token waits, the
 // failure is logged at most once a minute as one line that names the job and the error's class, and the loop goes on.
 import {
-  DEV_STALE_MS, DEV_TRIES, EXPIRE_EVERY_MS, GITHUB_CALLS_PER_TOKEN, ICON_STALE_MS, LEASE_MS, LISTED_TURNS_PER_LOOKUP, LOOKUP_KEEP_MS, LOOKUP_STALE_MS, MARKET_RETRY_MS, NO_SITE_PER_TICK, QUIET_MS, SITE_STALE_MS,
+  DAY_MS, DEV_STALE_MS, DEV_TRIES, EXPIRE_EVERY_MS, GITHUB_CALLS_PER_TOKEN, ICON_STALE_MS, KOLS_EVERY_MS, KOLS_REFUSED_MS, LAUNCH_EVERY_MS, LAUNCH_LIMITED_MS, LAUNCH_RETRY_MS, LAUNCH_STALE_MS, LEASE_MS, LISTED_TURNS_PER_LOOKUP, LOOKUP_KEEP_MS, LOOKUP_STALE_MS, MARKET_RETRY_MS, NO_SITE_PER_TICK, POINTS_HOURLY_MS, POINTS_KEEP_MS, POINTS_THIN_EVERY_MS, QUIET_MS, SITE_STALE_MS,
   SWEEP_BATCH, SWEEP_BUDGET_MS, confirmedBy, describeError, iconUrlOf, limiter, marketDue, metaTime, rankPriorities, repoCandidates, retryDelay, shouldLog, siteUrlOf,
   staleBefore, stillWaiting, type Failure,
 } from "./reader-rules";
-import type { Dev, Grades, Market, Site, TokenRow } from "./types";
+import type { LaunchFacts } from "./launch-rules";
+import type { Dev, Grades, Kols, Market, Site, TokenRow } from "./types";
 
 /**
  * The gw_meta rows the reader keeps beside its lease. The lease row is the store's own (rows.ts META_KEYS.lease):
@@ -40,6 +45,8 @@ export const META = {
   github: "github",
   /** The RULES_VERSION every stored score was made with (the same key as rows.ts META_KEYS.rules). */
   rules: "rules_version",
+  /** Solana Tracker is not asked before this ISO time, so a restart does not spend a request out of turn. */
+  kols: "kols_next_at",
 } as const;
 
 type Queue = "site" | "dev" | "icon";
@@ -65,6 +72,15 @@ export type ReaderStore = {
   scoredAfter(cursor: string, limit: number): Promise<string[]>;
   /** Takes out the stored facts the rules of now cannot go by: a source no longer read, a page read before they were. */
   forgetRetired(): Promise<number>;
+  /** Launches read beforehand, for the rows that have none that holds. Says how many it filled. */
+  fillLaunches(entries: { mint: string; launch: LaunchFacts }[]): Promise<number>;
+  nextLaunch(failedBefore: Date, exclude: string[]): Promise<{ mint: string; firstPoolAt: string | null } | null>;
+  saveLaunch(mint: string, launch: LaunchFacts, at: Date): Promise<void>;
+  nextKols(exclude: string[]): Promise<string | null>;
+  saveKols(mint: string, kols: Kols, at: Date): Promise<void>;
+  /** The hour's point of every coin the list read at `at` named. */
+  savePoints(at: Date): Promise<void>;
+  thinPoints(hourlyAfter: Date, keepAfter: Date): Promise<number>;
 };
 
 /** The outside, as lib/groundwork/sources.ts exports it. */
@@ -77,7 +93,13 @@ export type ReaderSources = {
   readSite(rawUrl: string, mint: string, coin: Pick<Market, "name" | "symbol"> | null): Promise<Site>;
   readRepo(candidate: string): Promise<Omit<Dev, "confirmed"> | null>;
   readIcon(rawUrl: string): Promise<Buffer | null>;
-  /** Which of the two expected failures an error is, if either (sources.ts RateLimited and Pending). */
+  /** The launches that ship with the site. */
+  launches(): { mint: string; launch: LaunchFacts }[];
+  readLaunch(mint: string, firstPoolAt: string | null): Promise<LaunchFacts>;
+  /** True when a Solana Tracker key is set. Without one nothing of it is asked. */
+  kolsOn(): boolean;
+  readKols(mint: string): Promise<Kols>;
+  /** Which of the expected failures an error is, if either: "limited" is any service saying not now (reader.ts). */
   failureOf(error: unknown): Failure;
 };
 
@@ -132,6 +154,13 @@ export function createReader(deps: ReaderDeps): Reader {
     takeLease: (id, ttlMs, at) => gate(() => deps.store.takeLease(id, ttlMs, at)),
     scoredAfter: (cursor, limit) => gate(() => deps.store.scoredAfter(cursor, limit)),
     forgetRetired: () => gate(() => deps.store.forgetRetired()),
+    fillLaunches: (entries) => gate(() => deps.store.fillLaunches(entries)),
+    nextLaunch: (before, exclude) => gate(() => deps.store.nextLaunch(before, exclude)),
+    saveLaunch: (mint, launch, at) => gate(() => deps.store.saveLaunch(mint, launch, at)),
+    nextKols: (exclude) => gate(() => deps.store.nextKols(exclude)),
+    saveKols: (mint, kols, at) => gate(() => deps.store.saveKols(mint, kols, at)),
+    savePoints: (at) => gate(() => deps.store.savePoints(at)),
+    thinPoints: (hourly, keep) => gate(() => deps.store.thinPoints(hourly, keep)),
   };
 
   const state = {
@@ -140,12 +169,17 @@ export function createReader(deps: ReaderDeps): Reader {
     marketAt: undefined as number | null | undefined,
     marketNext: 0,
     expireNext: 0,
+    thinNext: 0,
+    launchesFilled: false,
+    launchNext: 0,
+    /** Undefined: not read from gw_meta yet by this holder of the lease. */
+    kolsNext: undefined as number | undefined,
     /** How many turns in a row GitHub gave to listed tokens since one went to a lookup. */
     listedTurns: LISTED_TURNS_PER_LOOKUP,
     rulesChecked: false,
     /** A rescore of every scored row that is under way. `rules`: it was started by a change of rule. */
     sweep: null as { cursor: string; rules: boolean } | null,
-    retry: { lookup: new Map<string, number>(), site: new Map<string, number>(), dev: new Map<string, number>(), icon: new Map<string, number>() },
+    retry: { lookup: new Map<string, number>(), site: new Map<string, number>(), dev: new Map<string, number>(), icon: new Map<string, number>(), launch: new Map<string, number>(), kols: new Map<string, number>() },
     /** How many times in a row GitHub did not give a coin's code, by the kind of failure. */
     devFails: new Map<string, { pending: number; other: number }>(),
     quiet: new Map<Queue, number>(),
@@ -222,6 +256,8 @@ export function createReader(deps: ReaderDeps): Reader {
     if (stored !== String(deps.rulesVersion)) {
       await store.forgetRetired();
       state.sweep = { cursor: "", rules: true };
+      // The rules read the list's facts, and new rules may read facts the last read of it did not keep: it is read now.
+      state.marketAt = null;
       wake();
     }
     state.rulesChecked = true;
@@ -239,12 +275,73 @@ export function createReader(deps: ReaderDeps): Reader {
     const at = deps.now();
     const ranked = rankPriorities(list);
     await store.upsertListed(ranked.map(({ mint, market, priority }) => ({ mint, market, priority })), new Date(at));
+    // A line without this hour's point is a smaller loss than a list that is not stamped as read.
+    try {
+      await store.savePoints(new Date(at));
+    } catch (error) {
+      note("points", error);
+    }
     if ((await store.unlistMissing(ranked.map((r) => r.mint))) === null) note("unlist", new ShortList());
     await store.setMeta(META.market, new Date(at).toISOString());
     state.marketAt = at;
+    state.launchesFilled = false; // a coin new to the list may be in the file
     // Four of the five parts are graded from the list, so every row that has a score is scored again.
     state.sweep = { cursor: "", rules: state.sweep?.rules ?? false };
     wake();
+    await fillLaunches();
+  }
+
+  async function fillLaunches() {
+    if (state.launchesFilled) return;
+    state.launchesFilled = true; // once for each read of the list, whatever becomes of it
+    await store.fillLaunches(sources.launches());
+  }
+
+  async function doLaunch() {
+    const now = deps.now();
+    // Not before the file was looked through: what it holds need not be read again.
+    if (!state.launchesFilled || now < state.launchNext) return;
+    const coin = await store.nextLaunch(staleBefore(now, LAUNCH_STALE_MS), stillWaiting(state.retry.launch, now));
+    state.launchNext = now + LAUNCH_EVERY_MS;
+    if (!coin) return;
+    try {
+      const launch = await sources.readLaunch(coin.mint, coin.firstPoolAt);
+      // A node that does not answer has said nothing of the coin: nothing is stored, and the coin waits.
+      if (launch.state === "failed" && launch.reason === "no-answer") state.retry.launch.set(coin.mint, deps.now() + LAUNCH_RETRY_MS);
+      else await store.saveLaunch(coin.mint, launch, new Date(deps.now()));
+    } catch (error) {
+      if (sources.failureOf(error) === "limited") state.launchNext = deps.now() + LAUNCH_LIMITED_MS;
+      else state.retry.launch.set(coin.mint, deps.now() + LAUNCH_RETRY_MS);
+      throw error;
+    }
+  }
+
+  async function doKols() {
+    if (!sources.kolsOn()) return;
+    const now = deps.now();
+    state.kolsNext ??= metaTime(await store.getMeta(META.kols)) ?? 0;
+    // A stamp further ahead than one turn was left by a clock that ran ahead.
+    if (now < state.kolsNext && (state.kolsNext <= now + KOLS_REFUSED_MS)) return;
+    const mint = await store.nextKols(stillWaiting(state.retry.kols, now));
+    state.kolsNext = now + KOLS_EVERY_MS;
+    if (!mint) return;
+    // Stamped before the request: one that fails, or a process that stops, has spent its turn all the same.
+    await store.setMeta(META.kols, new Date(state.kolsNext).toISOString());
+    try {
+      await store.saveKols(mint, await sources.readKols(mint), new Date(deps.now()));
+    } catch (error) {
+      // The day off is kept by this process alone, so a restart with a new key tries it at the next turn.
+      if (sources.failureOf(error) === "limited") state.kolsNext = deps.now() + KOLS_REFUSED_MS;
+      else state.retry.kols.set(mint, deps.now() + DAY_MS);
+      throw error;
+    }
+  }
+
+  async function thin() {
+    const now = deps.now();
+    if (now < state.thinNext) return;
+    state.thinNext = now + POINTS_THIN_EVERY_MS;
+    await store.thinPoints(staleBefore(now, POINTS_HOURLY_MS), staleBefore(now, POINTS_KEEP_MS));
   }
 
   async function sweepSome() {
@@ -379,6 +476,7 @@ export function createReader(deps: ReaderDeps): Reader {
       state.marketAt = undefined;
       state.rulesChecked = false;
       state.sweep = null;
+      state.kolsNext = undefined;
       return;
     }
     try {
@@ -393,8 +491,12 @@ export function createReader(deps: ReaderDeps): Reader {
     // One after the other: both may write many rows in one statement, and two such statements at once can lock each other out.
     kick("market", async () => {
       if (!state.rulesChecked) await checkRules();
+      await fillLaunches();
       await refreshMarket();
     });
+    kick("launch", doLaunch);
+    kick("kols", doKols);
+    kick("thin", thin);
     if (state.sweep) kick("rescore", sweepSome);
     kick("lookup", adoptLookup);
     kick("expire", expire);

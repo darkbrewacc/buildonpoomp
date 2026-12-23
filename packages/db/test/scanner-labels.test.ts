@@ -18,7 +18,8 @@ const file = all.find((m) => m.version === LABELS)!;
 const SIGNALS = "0008_scanner_signals";
 const PRICES = "0009_scanner_prices";
 const GROUNDWORK = "0010_groundwork";
-const upTo7 = all.filter((m) => m.version !== SIGNALS && m.version !== PRICES && m.version !== GROUNDWORK);
+const MARKET = "0011_groundwork_market";
+const upTo7 = all.filter((m) => m.version !== SIGNALS && m.version !== PRICES && m.version !== GROUNDWORK && m.version !== MARKET);
 
 /** A fresh database for one test, dropped afterwards. */
 async function withDb(fn: (c: pg.Client) => Promise<void>): Promise<void> {
@@ -46,8 +47,8 @@ const snapshot = async (c: pg.Client) => [
   (await c.query("SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1")).rows,
 ];
 
-test("0007 is followed by 0008, 0009 and 0010 and nothing else", () => {
-  assert.deepEqual(all.slice(-4).map((m) => m.version), [LABELS, SIGNALS, PRICES, GROUNDWORK], "0010_groundwork (the builder index's own two tables) is the one file after 0009");
+test("0007 is followed by 0008, 0009, 0010 and 0011 and nothing else", () => {
+  assert.deepEqual(all.slice(-5).map((m) => m.version), [LABELS, SIGNALS, PRICES, GROUNDWORK, MARKET], "0010_groundwork and 0011_groundwork_market (the index's own tables) are the files after 0009");
 });
 
 test("0007 text: additive, inserts no row, references no other table, and names nothing that was ruled out", () => {

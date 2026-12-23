@@ -1,17 +1,19 @@
-// The pulse index's storage (packages/db/migrations/0010_groundwork.sql): the background reader's writes and the
+// The pulse index's storage (packages/db/migrations/0010_groundwork.sql and
+// 0011_groundwork_market.sql): the background reader's writes and the
 // reads of its queues. Server only. Every statement goes through query() or transaction() of lib/server/db.ts with
 // parameters; no SQL is ever built from a value (the three queue statements differ by a column's name and an order, and
 // are made once below from a fixed list, never from anything a caller passes).
 //
-// NULL means not read, never zero. No market figure is written: `Market` (types.ts) has none, and `priority` is the
-// reading order only. The mapping between a row and types.ts is in rows.ts, which is pure and has the tests.
+// NULL means not read, never zero. The price and the market figures are inside `market`, and `priority` is the reading
+// order only. The mapping between a row and types.ts is in rows.ts, which is pure and has the tests.
 import "server-only";
 import { isAddress } from "../base58";
 import { query, transaction } from "../server/db";
 import {
   ICON_MAX_BYTES, LOOKUP_TOTAL_MAX, LOOKUP_WAITING_MAX, META_KEYS, STORED_TEXT_MAX, jsonParam, leaseIdOk, scoreColumns, toTokenRow, type DbTokenRow,
 } from "./rows";
-import type { Dev, Grades, Market, Site, TokenRow } from "./types";
+import type { LaunchFacts } from "./launch-rules";
+import { PRICE_OLD_MS, type Dev, type Grades, type Kols, type Market, type Site, type TokenRow } from "./types";
 
 /** The priority of a visitor's lookup until it was read: above every listed token's rank, so it is read next. */
 export const LOOKUP_PRIORITY = 1_000_000;
@@ -199,6 +201,83 @@ export async function nextFor(kind: "site" | "dev" | "icon", staleBefore: Date, 
   if (!sql) return null;
   const [row] = await query<DbTokenRow>(sql, [staleBefore, (opts.exclude ?? []).filter((m) => typeof m === "string"), opts.from ?? null]);
   return row ? toTokenRow(row) : null;
+}
+
+// ---- beside the score: the launch, the known wallets, the line ------------------------------------------------------
+/**
+ * Launches read beforehand (apps/web/data/groundwork-launches.json), given to the rows that have none, whose own read failed,
+ * or whose facts an older rule made. In one statement; a row that has facts of its own keeps them. Says how many it filled.
+ */
+export async function fillLaunches(entries: { mint: string; launch: LaunchFacts }[]): Promise<number> {
+  const given = entries.filter((e) => mintOk(e.mint));
+  if (given.length === 0) return 0;
+  const filled = await query<{ mint: string }>(
+    `UPDATE gw_tokens t SET launch = u.launch::jsonb, launch_at = u.at
+       FROM unnest($1::text[], $2::text[], $3::timestamptz[], $4::int[]) AS u(mint, launch, at, rules)
+      WHERE t.mint = u.mint AND (t.launch IS NULL OR t.launch ->> 'state' = 'failed' OR CASE WHEN jsonb_typeof(t.launch -> 'rules') = 'number' THEN (t.launch ->> 'rules')::numeric < u.rules ELSE TRUE END)
+      RETURNING t.mint`,
+    [given.map((e) => e.mint), given.map((e) => JSON.stringify(e.launch)), given.map((e) => e.launch.readAt), given.map((e) => e.launch.rules)]);
+  return filled.length;
+}
+
+/**
+ * The next pump.fun coin whose launch is to be read from the chain: the listed ones first, larger first, one never read
+ * before one whose read failed before `failedBefore`. A launch that was made out is never read again.
+ */
+export async function nextLaunch(failedBefore: Date, exclude: string[] = []): Promise<{ mint: string; firstPoolAt: string | null } | null> {
+  const [row] = await query<{ mint: string; at: string | null }>(
+    `SELECT t.mint, t.market ->> 'firstPoolAt' AS at FROM gw_tokens t
+      WHERE t.market_at IS NOT NULL AND ${HELD} AND (t.market ->> 'launchpad') = 'pump.fun' AND NOT (t.mint = ANY($2::text[]))
+        AND (t.launch_at IS NULL OR (t.launch ->> 'state' = 'failed' AND t.launch_at < $1))
+      ORDER BY (t.launch_at IS NULL) DESC, ${LISTED} DESC, t.priority DESC, t.launch_at, t.mint LIMIT 1`, [failedBefore, exclude]);
+  return row ? { mint: row.mint, firstPoolAt: row.at } : null;
+}
+
+export async function saveLaunch(mint: string, launch: LaunchFacts, at: Date): Promise<void> {
+  if (mintOk(mint)) await query("UPDATE gw_tokens SET launch = $2::jsonb, launch_at = $3 WHERE mint = $1", [mint, jsonParam(launch), at]);
+}
+
+/** The next listed coin to ask Solana Tracker about: one never asked about, larger first, then the one asked about longest ago. */
+export async function nextKols(exclude: string[] = []): Promise<string | null> {
+  const [row] = await query<{ mint: string }>(
+    `SELECT t.mint FROM gw_tokens t WHERE ${LISTED} AND NOT (t.mint = ANY($1::text[])) ORDER BY t.kols_at ASC NULLS FIRST, t.priority DESC, t.mint LIMIT 1`, [exclude]);
+  return row?.mint ?? null;
+}
+
+export async function saveKols(mint: string, kols: Kols, at: Date): Promise<void> {
+  if (mintOk(mint)) await query("UPDATE gw_tokens SET kols = $2::jsonb, kols_at = $3 WHERE mint = $1", [mint, jsonParam(kols), at]);
+}
+
+/**
+ * One point for every coin the list read at `at` named, from the rows that read just wrote, in one statement. The first
+ * read of an hour makes the hour's point; the others of that hour add nothing. A coin with neither figure gets no point.
+ * A price made more than a day before the read (PRICE_OLD_MS) is left out and the holders stay: a coin nobody trades keeps its
+ * last price in the list, and writing it down each hour would draw a line of readings that nobody's trade made.
+ */
+export async function savePoints(at: Date): Promise<void> {
+  await query(
+    `INSERT INTO gw_points (at, price_usd, holders, mint)
+     SELECT date_trunc('hour', $1::timestamptz, 'UTC'), f.price::real, f.holders::int, f.mint
+       FROM (SELECT t.mint, CASE WHEN (t.market ->> 'priceUsd')::numeric BETWEEN 1e-30 AND 1e30 AND ((t.market ->> 'priceAt') IS NULL OR (t.market ->> 'priceAt')::timestamptz >= $2) THEN (t.market ->> 'priceUsd')::numeric END AS price,
+                    CASE WHEN (t.market ->> 'holders')::numeric BETWEEN 0 AND 2147483647 THEN (t.market ->> 'holders')::numeric END AS holders
+               FROM gw_tokens t WHERE ${LISTED} AND t.market_at = $1) f
+      WHERE f.price IS NOT NULL OR f.holders IS NOT NULL
+     ON CONFLICT (mint, at) DO NOTHING`, [at, new Date(at.getTime() - PRICE_OLD_MS)]);
+}
+
+/**
+ * Thins the points: of every whole UTC day before `hourlyAfter` only the first stays, and none from before `keepAfter`.
+ * Says how many went.
+ */
+export async function thinPoints(hourlyAfter: Date, keepAfter: Date): Promise<number> {
+  const [row] = await query<{ gone: number }>(
+    `WITH gone AS (
+       DELETE FROM gw_points p USING (
+         SELECT d.mint, d.day, min(d.at) AS first FROM (SELECT mint, at, date_trunc('day', at, 'UTC') AS day FROM gw_points WHERE at < date_trunc('day', $1::timestamptz, 'UTC')) d
+          GROUP BY d.mint, d.day HAVING count(*) > 1 OR min(d.at) < $2) x
+        WHERE p.mint = x.mint AND p.at >= x.day AND p.at < x.day + interval '24 hours' AND (p.at > x.first OR p.at < $2) RETURNING 1)
+     SELECT count(*)::int AS gone FROM gone`, [hourlyAfter, keepAfter]);
+  return row.gone;
 }
 
 // ---- visitors' lookups ----------------------------------------------------------------------------------------------

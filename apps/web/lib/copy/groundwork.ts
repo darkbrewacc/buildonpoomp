@@ -7,9 +7,10 @@
 // sentence here, and the numbers the rule lines print are the constants of lib/groundwork/score.ts.
 //
 // What these lines may say. Each is a statement of what was observed in a public source, with the source named where
-// it helps. None is a judgement of anyone's intent, none is advice, and none speaks of a price: the index keeps no
-// market figure. A missing figure reads "not read", in words. This site keeps one word for its own fee split
-// ("eligible holders"), so the index says "wallets that hold it" and "the ten largest wallets" instead.
+// it helps. None is a judgement of anyone's intent and none is advice. The price and the market's figures stand beside
+// the score (the owner's decision of 2026-12-23) as plain figures: no line says what a price will do or what to do about
+// it, and none of them is in the score. A missing figure reads "not read" or "not given", in words. "Eligible holders"
+// stays the word of this site's own fee split; here a holder is any wallet that holds the coin.
 // A token's name and ticker are a stranger's words, and so is a repository's name: no sentence here is built around
 // one. A repository's name is printed only as the value of the row "Public repository", and only when the read lets
 // it through (lib/groundwork/read.ts); without it the row counts the repositories.
@@ -234,13 +235,14 @@ export const ABOUT = {
   rules: [
     `The score is the weighted mean of five parts, each from 0 to 100: ${(Object.keys(WEIGHTS) as CriterionKey[]).map((key) => `${CRITERIA_COPY[key].name} counts ${WEIGHTS[key]}`).join(", ")}.`,
     `Community: ${COMMUNITY_POINTS.x} points for an X profile or an X community, none for a single post or a search. ${COMMUNITY_POINTS.chat} for a Telegram or a Discord. Wallets that hold it: ${from(COMMUNITY_POINTS.holders)}.`,
-    `Staying power: days since it graduated, or since its first pool when that is not given: ${from(STAYING_POINTS.ageDays)}. The age on a coin in the list is counted from its first pool, which can be earlier. Wallets that traded it in the 24 hours before it was read: ${from(STAYING_POINTS.traders)}. Some of those wallets may be bots.`,
+    `Staying power: days since it graduated, or since its first pool when that is not given: ${from(STAYING_POINTS.ageDays)}. Wallets that traded it in the 24 hours before it was read: ${from(STAYING_POINTS.traders)}. Some of those wallets may be bots.`,
     `Own website: ${SITE_POINTS.https} points when it answers over HTTPS, ${SITE_POINTS.http} without. ${SITE_POINTS.textFull} for a full page of text, ${SITE_POINTS.textLittle} for a little. ${SITE_POINTS.namesMint} when it names the coin's address. ${SITE_POINTS.code} when it links to public code that could be read and is tied to the coin, and ${SITE_POINTS.commits} more when that code had a commit in the last 90 days. Code is tied to the coin when the repository gives the site as its homepage, or when its owner or name matches the site's name or the coin's X name.`,
     "A social page, a page of links, a page on a launchpad, a market or an explorer, or an article is not a coin's own website, and scores 0. So does a parked or expired domain, and a link that leads on to another site whose page does not name the coin.",
     `A site that answers but turns away automated readers scores ${TURNED_AWAY_SCORE} for its part, because its content was not checked.`,
-    `Creator's wallet: coins it has created: ${upTo(CREATOR_POINTS.coins)}, ${CREATOR_POINTS.coinsUnknown} when not given. Share of the supply it holds: ${upTo(CREATOR_POINTS.share, "%")}, ${CREATOR_POINTS.shareUnknown} when not given. A launch service's wallet can count many coins that others made.`,
+    `Creator's wallet: coins it has created: ${upTo(CREATOR_POINTS.coins)}, ${CREATOR_POINTS.coinsUnknown} when not given. Share of the supply it holds: ${upTo(CREATOR_POINTS.share, "%")}, ${CREATOR_POINTS.shareUnknown} when the list names no creator. A launch service's wallet can count many coins that others made.`,
     `Token settings: ${SETTINGS_POINTS.mintOff} points when nobody can mint more, ${SETTINGS_POINTS.freezeOff} when nobody can freeze accounts. Share of the supply in the ten largest wallets: ${upTo(SETTINGS_POINTS.top10, "%")}.`,
     `${capital(VERDICT_LABELS.active)}: a score of ${VERDICT_RULE.activeScore} or more. ${capital(VERDICT_LABELS.some)}: ${VERDICT_RULE.someScore} or more. ${capital(VERDICT_LABELS.thin)}: under ${VERDICT_RULE.someScore}. ${capital(VERDICT_LABELS.scanning)}: not every part has a score.`,
+    "Beside the score and never in it: the price and the other market figures, what the chain says of the launch, and what wallets on a KOL list bought.",
     "The list holds the coins that launched on pump.fun, as Jupiter's token list has it, and are on Jupiter's verified list. Tokens that stand for another asset are left out.",
   ],
 };

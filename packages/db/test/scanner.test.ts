@@ -21,6 +21,7 @@ const SIGNALS = "0008_scanner_signals";
 const PRICES = "0009_scanner_prices";
 /** And the last (test/groundwork.test.ts): the builder index's two tables, which touch none of these. */
 const GROUNDWORK = "0010_groundwork";
+const MARKET = "0011_groundwork_market";
 const TABLES = ["scan_coins", "scan_trades", "scan_wallets", "scan_holders", "scan_cursors", "wallet_labels"];
 const U64 = "18446744073709551615";
 
@@ -67,8 +68,8 @@ const col = (type: string, nullable = false, def: string | null = null): Col => 
 const indexDef = async (c: pg.Client, name: string) => String((await c.query("SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname = $1", [name])).rows[0]?.indexdef);
 const plan = async (c: pg.Client, sql: string, params: unknown[] = []) => (await c.query(`EXPLAIN ${sql}`, params)).rows.map((r) => r["QUERY PLAN"]).join(" ");
 
-test("0006 is followed by 0007, 0008, 0009 and 0010 and nothing else", () => {
-  assert.deepEqual(all.slice(-5).map((m) => m.version), [SCAN, AFTER, SIGNALS, PRICES, GROUNDWORK], "0010_groundwork (the builder index's own two tables) is the one file after 0009");
+test("0006 is followed by 0007, 0008, 0009, 0010 and 0011 and nothing else", () => {
+  assert.deepEqual(all.slice(-6).map((m) => m.version), [SCAN, AFTER, SIGNALS, PRICES, GROUNDWORK, MARKET], "0010_groundwork and 0011_groundwork_market (the index's own tables) are the files after 0009");
 });
 
 test("0006 text: additive, inserts no row, references no other table, and names nothing that was ruled out", () => {

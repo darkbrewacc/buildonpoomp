@@ -10,6 +10,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import zlib from "node:zlib";
 import type { AddressInfo } from "node:net";
+import { NO_FIGURES } from "../lib/groundwork/types";
 import { GUARD_LIMITS, USER_AGENT, addressRefused, guardedFetch, makeGuardedFetch, parseIpv6, pickAddress, portOf, systemResolver, urlRefused } from "../lib/groundwork/guarded-fetch";
 
 type Sources = typeof import("../lib/groundwork/sources");
@@ -429,19 +430,19 @@ const MINT_A = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
 const MINT_B = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
 const MINT_C = "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R";
 
-test("jupiterVerified: the row mapping keeps no market figure, fixes the two flags, and leaves wrapped assets out", async () => {
+test("jupiterVerified: the row mapping keeps the figures that can be right, fixes the two flags, and leaves wrapped assets out", async () => {
   const io = standIn(() => ({
     json: [
       { id: MINT_A, name: "  Sample One\u0000 ", symbol: "SMP1", icon: "https://img.sample.example/a.png", website: "https://one.sample.example", twitter: "https://x.com/sample", holderCount: 1234.9,
-        liquidity: 5, mcap: 900, usdPrice: 1.5, fdv: 7, launchpad: "pump.fun", graduatedAt: "2024-01-02T04:04:05Z", telegram: "https://t.me/sample_group", discord: "javascript:x", stats24h: { buyVolume: 3, numTraders: 219.2 }, isVerified: true, tags: ["verified", "community"], firstPool: { createdAt: "2024-01-02T03:04:05Z" },
+        liquidity: 5, mcap: 900, usdPrice: 0.00000165, priceBlockId: 484_900_000, fdv: 7, launchpad: "pump.fun", graduatedAt: "2024-01-02T04:04:05Z", telegram: "https://t.me/sample_group", discord: "javascript:x", stats1h: { priceChange: -0.4 }, stats24h: { buyVolume: 3, numTraders: 219.2, priceChange: 2.25, holderChange: -0.1, numBuys: 14, numSells: 15 }, isVerified: true, tags: ["verified", "community"], firstPool: { createdAt: "2024-01-02T03:04:05Z" },
         audit: { mintAuthorityDisabled: true, freezeAuthorityDisabled: true, topHoldersPercentage: 18.5, devMints: 3, devBalancePercentage: 0.25 } },
       // Jupiter omits the flag when an authority is still set, and names the authority instead
-      { id: MINT_B, name: "Sample Two", symbol: "SMP2", launchpad: "pump.fun", mintAuthority: "SomeAuthority", freezeAuthority: "SomeAuthority", liquidity: 40, website: "javascript:alert(1)", icon: "ipfs://bafy/x.png", audit: { topHoldersPercentage: 140 }, firstPool: { createdAt: "soon" } },
-      { id: MINT_C, name: "Sample Three", symbol: "SMP3", launchpad: "pump.fun", stats24h: { numTraders: -1 }, audit: { devMints: "many", devBalancePercentage: -5 } },
+      { id: MINT_B, name: "Sample Two", symbol: "SMP2", launchpad: "pump.fun", mintAuthority: "SomeAuthority", freezeAuthority: "SomeAuthority", liquidity: 40, usdPrice: 0, priceBlockId: 484_999_000, stats24h: { priceChange: -100.5, holderChange: "2", numBuys: -3 }, website: "javascript:alert(1)", icon: "ipfs://bafy/x.png", audit: { topHoldersPercentage: 140 }, firstPool: { createdAt: "soon" } },
+      { id: MINT_C, name: "Sample Three", symbol: "SMP3", launchpad: "pump.fun", usdPrice: 2, mcap: -1, dev: MINT_A, stats24h: { numTraders: -1 }, audit: { devMints: "many", devBalancePercentage: -5 } },
       // an address that ends in "pump" and another launchpad's name prove nothing: only the field, exactly
       { id: "9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump", name: "No launchpad", symbol: "NLP" },
       { id: "pumpCmXqMfrsAkQ5r49WcJnRayYRqmXz6ae8H7H9Dfn", name: "Other launchpad", symbol: "OLP", launchpad: "Pump.fun" },
-      { id: "So11111111111111111111111111111111111111112", name: "Wrapped", symbol: "WRP", launchpad: "pump.fun", tags: ["verified", "lst"] },
+      { id: "So11111111111111111111111111111111111111112", name: "Wrapped", symbol: "WRP", launchpad: "pump.fun", priceBlockId: 485_000_000, tags: ["verified", "lst"] },
       { id: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", name: "Stable", symbol: "STB", launchpad: "pump.fun", tags: ["stable"] },
       { id: "not-an-address", launchpad: "pump.fun", name: "Bad", symbol: "BAD" },
       { id: MINT_A, launchpad: "pump.fun", name: "Twice", symbol: "TWO" },
@@ -450,19 +451,23 @@ test("jupiterVerified: the row mapping keeps no market figure, fixes the two fla
     ],
   }));
   try {
+    const before = Date.now();
     const rows = await src.jupiterVerified();
     assert.deepEqual(rows.map((r) => [r.mint, r.size]), [[MINT_A, 900], [MINT_B, 40], [MINT_C, 0]]);
     assert.deepEqual(rows[0].market, {
       symbol: "SMP1", name: "Sample One", icon: "https://img.sample.example/a.png", website: "https://one.sample.example/", twitter: "https://x.com/sample", verified: true, holders: 1234,
       firstPoolAt: "2024-01-02T03:04:05.000Z", mintDisabled: true, freezeDisabled: true, topHoldersPct: 18.5,
       launchpad: "pump.fun", graduatedAt: "2024-01-02T04:04:05.000Z", telegram: "https://t.me/sample_group", discord: null, traders24h: 219, creatorCoins: 3, creatorPct: 0.25,
+      priceUsd: 0.00000165, priceAt: rows[0].market.priceAt, marketCapUsd: 900, change1h: -0.4, change24h: 2.25, holderChange24h: -0.1, buys24h: 14, sells24h: 15, liquidityUsd: 5,
     });
-    const bare = { launchpad: "pump.fun", graduatedAt: null, telegram: null, discord: null, traders24h: null, creatorCoins: null };
-    assert.deepEqual(rows[1].market, { symbol: "SMP2", name: "Sample Two", icon: "ipfs://bafy/x.png", website: null, twitter: null, verified: false, holders: null, firstPoolAt: null, mintDisabled: false, freezeDisabled: false, topHoldersPct: 100, ...bare, creatorPct: null });
-    assert.deepEqual(rows[2].market, { symbol: "SMP3", name: "Sample Three", icon: null, website: null, twitter: null, verified: false, holders: null, firstPoolAt: null, mintDisabled: null, freezeDisabled: null, topHoldersPct: null, ...bare, creatorPct: 0 });
-    for (const r of rows) for (const key of Object.keys(r.market)) assert.equal(/price|mcap|cap|liquidity|volume|fdv/i.test(key), false, key);
+    // 100,000 slots before the newest slot of the whole answer, a wrapped asset's here, at 216 ms a slot: 6 hours
+    const age = before - Date.parse(rows[0].market.priceAt ?? "");
+    assert.ok(Math.abs(age - 100_000 * src.SLOT_MS) < 2_000, String(age));
+    const bare = { launchpad: "pump.fun", graduatedAt: null, telegram: null, discord: null, traders24h: null, creatorCoins: null, ...NO_FIGURES };
+    assert.deepEqual(rows[1].market, { symbol: "SMP2", name: "Sample Two", icon: "ipfs://bafy/x.png", website: null, twitter: null, verified: false, holders: null, firstPoolAt: null, mintDisabled: false, freezeDisabled: false, topHoldersPct: 100, ...bare, creatorPct: null, liquidityUsd: 40 }, "a price of 0, a fall of more than all, text and a count under 0 are not figures");
+    assert.deepEqual(rows[2].market, { symbol: "SMP3", name: "Sample Three", icon: null, website: null, twitter: null, verified: false, holders: null, firstPoolAt: null, mintDisabled: null, freezeDisabled: null, topHoldersPct: null, ...bare, creatorPct: 0, priceUsd: 2 }, "a price with no slot has no age");
     assert.equal(io.calls.length, 1);
-    assert.equal(io.calls[0].url, "https://lite-api.jup.ag/tokens/v2/tag?query=verified");
+    assert.equal(io.calls[0].url, "https://api.jup.ag/tokens/v2/tag?query=verified");
     assert.deepEqual(io.calls[0].headers, { accept: "application/json", "user-agent": "token-index-reader/0.1" });
   } finally {
     io.restore();
@@ -507,7 +512,7 @@ test("the API reads: a failure names the service and the status, never the answe
     io.restore();
   }
   const real = globalThis.fetch;
-  globalThis.fetch = (async () => { throw new Error("connect failed to https://lite-api.jup.ag with header secret"); }) as typeof fetch;
+  globalThis.fetch = (async () => { throw new Error("connect failed to https://api.jup.ag with header secret"); }) as typeof fetch;
   try {
     await assert.rejects(src.jupiterOne(MINT_A), (e: Error) => e.message === "Jupiter search: no answer" && e.cause === undefined);
   } finally {
@@ -520,7 +525,7 @@ test("jupiterOne: the token with that very address, or null; an address that is 
   try {
     assert.equal((await src.jupiterOne(MINT_A))?.name, "Sample One");
     assert.equal(await src.jupiterOne(MINT_C), null);
-    assert.equal(io.calls[0].url, `https://lite-api.jup.ag/tokens/v2/search?query=${MINT_A}`);
+    assert.equal(io.calls[0].url, `https://api.jup.ag/tokens/v2/search?query=${MINT_A},So11111111111111111111111111111111111111112`, "wrapped SOL is asked for beside it: its price says which slot is now");
     const before = io.calls.length;
     assert.equal(await src.jupiterOne("../../admin?x=1"), null);
     assert.equal(await src.jupiterOne(""), null);
@@ -528,6 +533,29 @@ test("jupiterOne: the token with that very address, or null; an address that is 
   } finally {
     io.restore();
   }
+});
+
+test("creatorPct: the share as given; no share but a creator named is 0; no creator, or a share that does not read, is not known", async () => {
+  const of = async (more: Record<string, unknown>) => {
+    const io = standIn(() => ({ json: [{ id: MINT_A, name: "One", symbol: "ONE", ...more }] }));
+    try { return (await src.jupiterOne(MINT_A))?.creatorPct; } finally { io.restore(); }
+  };
+  assert.equal(await of({ dev: MINT_B, audit: { devBalancePercentage: 3.5 } }), 3.5);
+  assert.equal(await of({ dev: MINT_B, audit: { devMints: 2 } }), 0);
+  assert.equal(await of({ dev: MINT_B }), 0);
+  assert.equal(await of({ audit: { devMints: 2 } }), null);
+  assert.equal(await of({ dev: "not an address", audit: {} }), null);
+  assert.equal(await of({ dev: MINT_B, audit: { devBalancePercentage: "odd" } }), null);
+});
+
+test("jupiterOne: the price's age is counted from wrapped SOL's slot, and is not known without it", async () => {
+  const coin = { id: MINT_A, name: "One", symbol: "ONE", usdPrice: 0.5, priceBlockId: 1_000_000 };
+  const read = async (json: unknown[]) => { const io = standIn(() => ({ json })); try { return await src.jupiterOne(MINT_A); } finally { io.restore(); } };
+  const now = Date.now();
+  const at = Date.parse((await read([coin, { id: "So11111111111111111111111111111111111111112", priceBlockId: 1_500_000 }]))?.priceAt ?? "");
+  assert.ok(Math.abs(now - at - 500_000 * src.SLOT_MS) < 2_000);
+  const alone = await read([coin]);
+  assert.deepEqual([alone?.priceUsd, alone?.priceAt], [0.5, null]);
 });
 
 // ---- GitHub -------------------------------------------------------------------------------------------------------------
