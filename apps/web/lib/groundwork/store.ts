@@ -1,6 +1,6 @@
-// The builder index's storage (packages/db/migrations/0010_groundwork.sql): the background reader's writes and the
+// The pulse index's storage (packages/db/migrations/0010_groundwork.sql): the background reader's writes and the
 // reads of its queues. Server only. Every statement goes through query() or transaction() of lib/server/db.ts with
-// parameters; no SQL is ever built from a value (the four queue statements differ by a column's name and an order, and
+// parameters; no SQL is ever built from a value (the three queue statements differ by a column's name and an order, and
 // are made once below from a fixed list, never from anything a caller passes).
 //
 // NULL means not read, never zero. No market figure is written: `Market` (types.ts) has none, and `priority` is the
@@ -11,23 +11,34 @@ import { query, transaction } from "../server/db";
 import {
   ICON_MAX_BYTES, LOOKUP_TOTAL_MAX, LOOKUP_WAITING_MAX, META_KEYS, STORED_TEXT_MAX, jsonParam, leaseIdOk, scoreColumns, toTokenRow, type DbTokenRow,
 } from "./rows";
-import type { Dev, Grades, Links, Market, Site, TokenRow } from "./types";
+import type { Dev, Grades, Market, Site, TokenRow } from "./types";
 
 /** The priority of a visitor's lookup until it was read: above every listed token's rank, so it is read next. */
 export const LOOKUP_PRIORITY = 1_000_000;
 
 /** Every column of a row but the picture's bytes (only iconOf reads those). */
-const COLUMNS = `t.mint, t.symbol, t.name, t.priority, t.score, t.verdict, t.commits90, t.pushed_at, t.confirmed, t.weeks, t.contributors,
-         t.market, t.links, t.site, t.dev, t.market_at, t.links_at, t.site_at, t.dev_at, t.scored_at, t.icon IS NOT NULL AS has_icon`;
+const COLUMNS = `t.mint, t.symbol, t.name, t.priority, t.score, t.verdict, t.commits90, t.pushed_at, t.confirmed, t.weeks,
+         t.market, t.site, t.dev, t.market_at, t.site_at, t.dev_at, t.scored_at, t.icon IS NOT NULL AS has_icon`;
 
 /**
- * A token the index lists: it came from Jupiter's verified list, and no later read of the list left it out (then its
- * market fact says verified: false). The site's list, its counts and its search by name hold these rows only; any
- * other row (a visitor's lookup, a token that left the list) is found by its whole address. `t` is gw_tokens.
+ * A coin the index lists: it came from Jupiter's verified list, that list says it launched on pump.fun, and no later
+ * read of the list left it out (then its market fact says verified: false). The site's list, its counts and its search
+ * by name hold these rows only; any other row (a visitor's lookup, a coin that left the list) is found by its whole
+ * address. `t` is gw_tokens.
  */
-export const LISTED = "(t.source = 'list' AND t.market_at IS NOT NULL AND (t.market ->> 'verified') IS DISTINCT FROM 'false')";
+export const LISTED = "(t.source = 'list' AND t.market_at IS NOT NULL AND (t.market ->> 'verified') IS DISTINCT FROM 'false' AND (t.market ->> 'launchpad') = 'pump.fun')";
+/**
+ * A row the index holds: Jupiter was not asked about it yet, or was asked since the index is about pump.fun, so the
+ * answer names a launchpad or says there is none. The rows of the first list (every verified token, stored without a
+ * launchpad) are not: they are in no list, no count and no queue, a report says such an address is not in the index
+ * yet, and a visitor who asks for it has it read afresh (requestRead). Nothing deletes them.
+ */
+export const HELD = "(t.market_at IS NULL OR (jsonb_typeof(t.market) = 'object' AND jsonb_exists(t.market, 'launchpad')))";
 
 const mintOk = (mint: string) => typeof mint === "string" && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint) && isAddress(mint);
+
+/** The list now names another website for the row than the stored one: its site and its code are then read again. */
+const RENAMED = "(t.market ->> 'website') IS DISTINCT FROM (EXCLUDED.market ->> 'website')";
 
 // ---- the listed tokens ----------------------------------------------------------------------------------------------
 /**
@@ -36,6 +47,8 @@ const mintOk = (mint: string) => typeof mint === "string" && /^[1-9A-HJ-NP-Za-km
  * been read yet keeps its raised priority and stays a lookup; once read, a lookup that is on the list is a listed
  * token like any other. A row whose address is not one is left out, and of two rows for one address the last counts.
  * Being on the verified list is what `verified` means, so it is stored as true for every row given here.
+ * A row that was not a listed pump.fun coin before (one of the first list among them) starts with no score: one made by
+ * other rules never shows beside the new ones. A coin that names another website has that site and its code read again.
  */
 export async function upsertListed(rows: { mint: string; market: Market; priority: number }[], at: Date): Promise<void> {
   const byMint = new Map<string, { market: Market; priority: number }>();
@@ -48,6 +61,9 @@ export async function upsertListed(rows: { mint: string; market: Market; priorit
        FROM unnest($1::text[], $2::text[], $3::int[]) AS u(mint, market, priority)
      ON CONFLICT (mint) DO UPDATE SET
        symbol = EXCLUDED.symbol, name = EXCLUDED.name, market = EXCLUDED.market, market_at = EXCLUDED.market_at,
+       site = CASE WHEN ${RENAMED} THEN NULL ELSE t.site END, site_at = CASE WHEN ${RENAMED} THEN NULL ELSE t.site_at END,
+       dev = CASE WHEN ${RENAMED} THEN NULL ELSE t.dev END, dev_at = CASE WHEN ${RENAMED} THEN NULL ELSE t.dev_at END,
+       score = CASE WHEN (t.market ->> 'launchpad') = 'pump.fun' THEN t.score END, verdict = CASE WHEN (t.market ->> 'launchpad') = 'pump.fun' THEN t.verdict ELSE 'scanning' END,
        priority = CASE WHEN t.source = 'lookup' AND t.dev_at IS NULL THEN GREATEST(t.priority, EXCLUDED.priority) ELSE EXCLUDED.priority END,
        source = CASE WHEN t.source = 'lookup' AND t.dev_at IS NULL THEN 'lookup' ELSE 'list' END`,
     [mints, mints.map((m) => JSON.stringify(byMint.get(m)!.market)), mints.map((m) => byMint.get(m)!.priority), at, STORED_TEXT_MAX],
@@ -59,7 +75,8 @@ export async function upsertListed(rows: { mint: string; market: Market; priorit
  * market fact then says verified: false and it goes to the end of the reading order, which takes it out of the site's
  * list and counts; its row, its facts and its report stay. The next read of the list that names it puts it back.
  * An answer with fewer than half as many tokens as are stored as listed is taken for a cut answer, not for news, and
- * marks nothing: null. Otherwise, how many tokens were marked.
+ * marks nothing: null. Rows of the first list are not listed (LISTED), so they
+ * never count towards that half. Otherwise, how many tokens were marked.
  */
 export async function unlistMissing(mints: string[]): Promise<number | null> {
   const given = [...new Set(mints.filter(mintOk))];
@@ -82,25 +99,31 @@ export async function getToken(mint: string): Promise<TokenRow | null> {
 }
 
 // ---- what a source said ---------------------------------------------------------------------------------------------
+// Two parts of saveFacts: the market fact names another website than the stored one, and the site's read links to code
+// where the one before it linked to none.
+const MOVED = "$2 AND (t.market ->> 'website') IS DISTINCT FROM ($3::jsonb ->> 'website')";
+const FIRST_CODE = "$4 AND COALESCE(t.site -> 'githubLinks', '[]') = '[]' AND COALESCE($5::jsonb -> 'githubLinks', '[]') <> '[]'";
 /**
  * Stores each fact that is given (a key that is present, even with null: "read, and there is none") with its time, and
- * leaves the others as they are. A market fact also sets the row's name and ticker. Saving `dev` ends a lookup's
- * turn at the head of the queue: its priority goes back to 0, since it has now been read.
+ * leaves the others as they are. A market fact also sets the row's name and ticker, and one that names
+ * another website has the site and its code read again. A site that links to code for the first time has that code read.
+ * Saving `dev` ends a lookup's turn at the head of the queue: its priority goes back to 0, since it has now been read.
  */
-export async function saveFacts(mint: string, facts: { market?: Market | null; links?: Links | null; site?: Site | null; dev?: Dev | null }, at: Date): Promise<void> {
-  const given = { market: facts.market !== undefined, links: facts.links !== undefined, site: facts.site !== undefined, dev: facts.dev !== undefined };
-  if (!mintOk(mint) || !(given.market || given.links || given.site || given.dev)) return;
+export async function saveFacts(mint: string, facts: { market?: Market | null; site?: Site | null; dev?: Dev | null }, at: Date): Promise<void> {
+  const given = { market: facts.market !== undefined, site: facts.site !== undefined, dev: facts.dev !== undefined };
+  if (!mintOk(mint) || !(given.market || given.site || given.dev)) return;
   await query(
     `UPDATE gw_tokens t SET
-       market = CASE WHEN $2 THEN $3::jsonb ELSE t.market END, market_at = CASE WHEN $2 THEN $10 ELSE t.market_at END,
-       symbol = CASE WHEN $2 AND $3::jsonb IS NOT NULL THEN left(COALESCE($3::jsonb ->> 'symbol', ''), $11) ELSE t.symbol END,
-       name   = CASE WHEN $2 AND $3::jsonb IS NOT NULL THEN left(COALESCE($3::jsonb ->> 'name', ''), $11) ELSE t.name END,
-       links = CASE WHEN $4 THEN $5::jsonb ELSE t.links END, links_at = CASE WHEN $4 THEN $10 ELSE t.links_at END,
-       site = CASE WHEN $6 THEN $7::jsonb ELSE t.site END, site_at = CASE WHEN $6 THEN $10 ELSE t.site_at END,
-       dev = CASE WHEN $8 THEN $9::jsonb ELSE t.dev END, dev_at = CASE WHEN $8 THEN $10 ELSE t.dev_at END,
-       priority = CASE WHEN $8 AND t.source = 'lookup' THEN 0 ELSE t.priority END
+       market = CASE WHEN $2 THEN $3::jsonb ELSE t.market END, market_at = CASE WHEN $2 THEN $8 ELSE t.market_at END,
+       symbol = CASE WHEN $2 AND $3::jsonb IS NOT NULL THEN left(COALESCE($3::jsonb ->> 'symbol', ''), $9) ELSE t.symbol END,
+       name   = CASE WHEN $2 AND $3::jsonb IS NOT NULL THEN left(COALESCE($3::jsonb ->> 'name', ''), $9) ELSE t.name END,
+       site = CASE WHEN $4 THEN $5::jsonb WHEN ${MOVED} THEN NULL ELSE t.site END,
+       site_at = CASE WHEN $4 THEN $8 WHEN ${MOVED} THEN NULL ELSE t.site_at END,
+       dev = CASE WHEN $6 THEN $7::jsonb WHEN ${MOVED} THEN NULL ELSE t.dev END,
+       dev_at = CASE WHEN $6 THEN $8 WHEN ${MOVED} OR ${FIRST_CODE} THEN NULL ELSE t.dev_at END,
+       priority = CASE WHEN $6 AND t.source = 'lookup' THEN 0 ELSE t.priority END
      WHERE t.mint = $1`,
-    [mint, given.market, jsonParam(facts.market), given.links, jsonParam(facts.links), given.site, jsonParam(facts.site), given.dev, jsonParam(facts.dev), at, STORED_TEXT_MAX],
+    [mint, given.market, jsonParam(facts.market), given.site, jsonParam(facts.site), given.dev, jsonParam(facts.dev), at, STORED_TEXT_MAX],
   );
 }
 
@@ -109,9 +132,32 @@ export async function saveScore(mint: string, grades: Grades, dev: Dev | null, a
   if (!mintOk(mint)) return;
   const c = scoreColumns(grades, dev);
   await query(
-    `UPDATE gw_tokens SET score = $2, verdict = $3, commits90 = $4, pushed_at = $5, confirmed = $6, weeks = $7::int[], contributors = $8, scored_at = $9 WHERE mint = $1`,
-    [mint, c.score, c.verdict, c.commits90, c.pushedAt, c.confirmed, c.weeks, c.contributors, at],
+    `UPDATE gw_tokens SET score = $2, verdict = $3, commits90 = $4, pushed_at = $5, confirmed = $6, weeks = $7::int[], scored_at = $8 WHERE mint = $1`,
+    [mint, c.score, c.verdict, c.commits90, c.pushedAt, c.confirmed, c.weeks, at],
   );
+}
+
+const OLD_CODE = "COALESCE(t.dev ->> 'source' = 'coingecko', FALSE)";
+const OLD_PAGE = "COALESCE(t.site ->> 'ok' = 'true' AND NOT jsonb_exists(t.site, 'parked'), FALSE)";
+/**
+ * After a change of rule: takes out the code whose link came from CoinGecko, which the index no longer reads, and a page
+ * read before the reader looked for parked domains and for the coin's name, so the site is read again. `dev_at` stays: the
+ * read of the site settles the code (doSite, and FIRST_CODE above), and a lookup that was read through never counts as
+ * one that waits (requestRead). Says how many rows it changed.
+ */
+export async function forgetRetired(): Promise<number> {
+  const gone = await query<{ mint: string }>(
+    `UPDATE gw_tokens t SET
+       site = CASE WHEN ${OLD_PAGE} THEN NULL ELSE t.site END, site_at = CASE WHEN ${OLD_PAGE} THEN NULL ELSE t.site_at END,
+       dev = CASE WHEN ${OLD_CODE} THEN NULL ELSE t.dev END, commits90 = NULL, pushed_at = NULL, confirmed = NULL, weeks = NULL
+     WHERE ${OLD_PAGE} OR ${OLD_CODE} RETURNING t.mint`);
+  return gone.length;
+}
+
+/** The mints of the held rows that have a score on file, in the order of the address, after `cursor`: the rescore walks the table with it, a batch at a time. */
+export async function scoredAfter(cursor: string, limit: number): Promise<string[]> {
+  const rows = await query<{ mint: string }>(`SELECT t.mint FROM gw_tokens t WHERE t.scored_at IS NOT NULL AND ${HELD} AND t.mint > $1 ORDER BY t.mint LIMIT $2`, [cursor, limit]);
+  return rows.map((row) => row.mint);
 }
 
 /** The reader's small copy of a token's picture. Null: tried, and there is none. A picture over the table's limit is stored as none. */
@@ -129,41 +175,46 @@ export async function iconOf(mint: string): Promise<Buffer | null> {
 }
 
 // ---- the reader's queues --------------------------------------------------------------------------------------------
-// The next token of one source, in the order of the gw_tokens_*_queue_idx indexes. Links and pictures: the highest
-// priority first, then one never read, then the one read longest ago, ties by address. Sites and code: every token
-// never read comes before any re-read, so the index fills even at GitHub's 60 requests an hour, and then the same.
-// A source waits for the ones before it: links for the list's own read, the site for the links (which may name it), GitHub for both (either may name the code), and the
-// picture for the list's read and an address to fetch. `$1` is the time before which a read counts as stale, `$2`
-// the addresses to pass over, `$3` asks only for tokens that name no repository anywhere, which need no GitHub call at
-// all, and `$4` keeps to one side of the queue: 'list' for the listed tokens, 'lookup' for the visitors' lookups this
-// source was never read for (a lookup goes ahead of the others for its first read only), NULL for every token.
-const NO_REPO = `(jsonb_typeof(t.links -> 'cgRepos') IS DISTINCT FROM 'array' OR jsonb_array_length(t.links -> 'cgRepos') = 0)
-         AND (jsonb_typeof(t.site -> 'githubLinks') IS DISTINCT FROM 'array' OR jsonb_array_length(t.site -> 'githubLinks') = 0)`;
+// The next token of one source, in the order of the gw_tokens_*_queue_idx indexes. Only the listed coins and the
+// visitors' lookups wait in a queue. Pictures: the highest priority first, then one never read, then the one read longest
+// ago, ties by address. Sites and code: every token never read comes before any re-read, so the index fills first, and
+// then the same. A source waits for the ones before it: the site and the picture for the list's own read, GitHub for the
+// site, and only when that site links to code: no other token is ever in GitHub's queue. `$1` is the time before which
+// a read counts as stale, `$2` the addresses to pass over, and `$3` keeps to one side of the queue: 'list' for the listed
+// tokens, 'lookup' for the visitors' lookups this source was never read for (a lookup goes ahead of the others for its
+// first read only), NULL for every token.
 const QUEUE = {
-  links: ["links_at", "t.market_at IS NOT NULL", "t.priority DESC, t.links_at ASC NULLS FIRST, t.mint"],
-  site: ["site_at", "t.links_at IS NOT NULL", "(t.site_at IS NULL) DESC, t.priority DESC, t.site_at ASC, t.mint"],
-  dev: ["dev_at", "t.links_at IS NOT NULL AND t.site_at IS NOT NULL", "(t.dev_at IS NULL) DESC, t.priority DESC, t.dev_at ASC, t.mint"],
+  site: ["site_at", "t.market_at IS NOT NULL", "(t.site_at IS NULL) DESC, t.priority DESC, t.site_at ASC, t.mint"],
+  dev: ["dev_at", "t.site_at IS NOT NULL AND CASE WHEN jsonb_typeof(t.site -> 'githubLinks') = 'array' THEN jsonb_array_length(t.site -> 'githubLinks') > 0 ELSE FALSE END", "(t.dev_at IS NULL) DESC, t.priority DESC, t.dev_at ASC, t.mint"],
   icon: ["icon_at", "t.market_at IS NOT NULL AND COALESCE(t.market ->> 'icon', '') <> ''", "t.priority DESC, t.icon_at ASC NULLS FIRST, t.mint"],
 } as const;
 const queueSql = (kind: keyof typeof QUEUE) => `SELECT ${COLUMNS} FROM gw_tokens t
-   WHERE ${QUEUE[kind][1]} AND (t.${QUEUE[kind][0]} IS NULL OR t.${QUEUE[kind][0]} < $1) AND NOT (t.mint = ANY($2::text[])) AND (NOT $3::boolean OR (${NO_REPO}))
-     AND ($4::text IS NULL OR ($4 = 'list' AND ${LISTED}) OR ($4 = 'lookup' AND t.source = 'lookup' AND t.${QUEUE[kind][0]} IS NULL))
+   WHERE ${QUEUE[kind][1]} AND (${LISTED} OR (t.source = 'lookup' AND ${HELD})) AND (t.${QUEUE[kind][0]} IS NULL OR t.${QUEUE[kind][0]} < $1) AND NOT (t.mint = ANY($2::text[]))
+     AND ($3::text IS NULL OR ($3 = 'list' AND ${LISTED}) OR ($3 = 'lookup' AND t.source = 'lookup' AND t.${QUEUE[kind][0]} IS NULL))
    ORDER BY ${QUEUE[kind][2]} LIMIT 1`;
-const NEXT_SQL = { links: queueSql("links"), site: queueSql("site"), dev: queueSql("dev"), icon: queueSql("icon") } as const;
+const NEXT_SQL = { site: queueSql("site"), dev: queueSql("dev"), icon: queueSql("icon") } as const;
 
-export async function nextFor(kind: "links" | "site" | "dev" | "icon", staleBefore: Date, opts: { exclude?: string[]; withoutRepo?: boolean; from?: "list" | "lookup" } = {}): Promise<TokenRow | null> {
+export async function nextFor(kind: "site" | "dev" | "icon", staleBefore: Date, opts: { exclude?: string[]; from?: "list" | "lookup" } = {}): Promise<TokenRow | null> {
   const sql = Object.hasOwn(NEXT_SQL, kind) ? NEXT_SQL[kind] : null;
   if (!sql) return null;
-  const [row] = await query<DbTokenRow>(sql, [staleBefore, (opts.exclude ?? []).filter((m) => typeof m === "string"), opts.withoutRepo === true, opts.from ?? null]);
+  const [row] = await query<DbTokenRow>(sql, [staleBefore, (opts.exclude ?? []).filter((m) => typeof m === "string"), opts.from ?? null]);
   return row ? toTokenRow(row) : null;
 }
 
 // ---- visitors' lookups ----------------------------------------------------------------------------------------------
-/** The lookups Jupiter was not asked about yet, oldest first. */
-export async function pendingLookups(limit: number): Promise<string[]> {
+/**
+ * The tokens outside the list that Jupiter is to be asked about one by one: first the lookups it was not asked about
+ * yet, or not since the index is about pump.fun, oldest first; then the lookups and the coins that left the list whose
+ * answer is older than `staleBefore`, the oldest answer first, so a report never prints last month's traders. The
+ * addresses in `exclude` are passed over: ones that wait after a failure, or that Jupiter knows no more.
+ */
+export async function pendingLookups(limit: number, staleBefore: Date, exclude: string[] = []): Promise<string[]> {
   const n = Number.isSafeInteger(limit) ? Math.max(0, Math.min(LOOKUP_WAITING_MAX, limit)) : 0;
   if (n === 0) return [];
-  const rows = await query<{ mint: string }>("SELECT mint FROM gw_tokens WHERE source = 'lookup' AND market_at IS NULL ORDER BY added_at, mint LIMIT $1", [n]);
+  const rows = await query<{ mint: string }>(
+    `SELECT t.mint FROM gw_tokens t
+      WHERE ((t.source = 'lookup' AND (t.market_at IS NULL OR NOT ${HELD})) OR (${HELD} AND NOT ${LISTED} AND t.market_at < $2)) AND NOT (t.mint = ANY($3::text[]))
+      ORDER BY (t.source = 'lookup' AND (t.market_at IS NULL OR NOT ${HELD})) DESC, CASE WHEN t.source = 'lookup' AND t.market_at IS NULL THEN t.added_at ELSE t.market_at END, t.mint LIMIT $1`, [n, staleBefore, exclude]);
   return rows.map((r) => r.mint);
 }
 
@@ -186,12 +237,13 @@ const LOOKUP_LOCK = 4_207_190_012; // arbitrary, fixed; the number before it is 
  * none of them was read yet, which the 25 above rule out: with 5,000 on file the read lookup asked for longest ago
  * makes room. Asking again for a lookup the index holds keeps it for another 30 days (expireLookups).
  * The two counts and the insert are made under one advisory lock, so two requests at once cannot pass a cap together.
+ * A row of the first list (not HELD) is not held for a visitor either: it becomes a waiting lookup, under the same caps.
  * It throws on text that is not a token address: the caller checks that first, and never passes a stranger's text on.
  */
 export async function requestRead(mint: string): Promise<"queued" | "known" | "busy" | "full"> {
   if (!mintOk(mint)) throw new TypeError("requestRead: not a token address");
   return transaction(async (q) => {
-    const [held] = await q<{ read: boolean }>("UPDATE gw_tokens SET asked_at = CASE WHEN source = 'lookup' THEN now() END WHERE mint = $1 RETURNING market_at IS NOT NULL AS read", [mint]);
+    const [held] = await q<{ read: boolean }>(`UPDATE gw_tokens t SET asked_at = CASE WHEN t.source = 'lookup' THEN now() END WHERE t.mint = $1 AND (t.source = 'lookup' OR ${HELD}) RETURNING t.market_at IS NOT NULL AND ${HELD} AS read`, [mint]);
     if (held) return held.read ? "known" : "queued";
     await q("SELECT pg_advisory_xact_lock($1)", [LOOKUP_LOCK]);
     const [n] = await q<{ waiting: number; total: number }>("SELECT (count(*) FILTER (WHERE dev_at IS NULL))::int AS waiting, count(*)::int AS total FROM gw_tokens WHERE source = 'lookup'");
@@ -202,7 +254,13 @@ export async function requestRead(mint: string): Promise<"queued" | "known" | "b
         `DELETE FROM gw_tokens WHERE mint IN (SELECT mint FROM gw_tokens WHERE source = 'lookup' AND dev_at IS NOT NULL ORDER BY COALESCE(asked_at, added_at), mint LIMIT $1) RETURNING mint`, [over]);
       if (gone.length < over) return "full";
     }
-    const made = await q<{ mint: string }>("INSERT INTO gw_tokens (mint, source, priority, asked_at) VALUES ($1, 'lookup', $2, now()) ON CONFLICT (mint) DO NOTHING RETURNING mint", [mint, LOOKUP_PRIORITY]);
+    const made = await q<{ mint: string }>(
+      `INSERT INTO gw_tokens AS t (mint, source, priority, asked_at) VALUES ($1, 'lookup', $2, now())
+       ON CONFLICT (mint) DO UPDATE SET source = 'lookup', priority = EXCLUDED.priority, asked_at = EXCLUDED.asked_at, added_at = EXCLUDED.asked_at,
+         market = NULL, market_at = NULL, site = NULL, site_at = NULL, dev = NULL, dev_at = NULL, score = NULL, verdict = 'scanning', scored_at = NULL,
+         commits90 = NULL, pushed_at = NULL, confirmed = NULL, weeks = NULL
+        WHERE NOT ${HELD}
+       RETURNING t.mint`, [mint, LOOKUP_PRIORITY]);
     if (made.length > 0) return "queued";
     // Another request, or the reader's list read, made the row between the first statement and this one.
     const [now] = await q<{ read: boolean }>("SELECT market_at IS NOT NULL AS read FROM gw_tokens WHERE mint = $1", [mint]);

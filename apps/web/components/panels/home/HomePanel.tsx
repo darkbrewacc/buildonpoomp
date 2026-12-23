@@ -25,7 +25,7 @@ const TONES = ["butter", "peach", "blush", "cream"] as const;
  * title, one line from poomp, the launch button, a small poomp) over the scanner's list, and the pitch and the coin
  * board move to the how panel. Without it, home is exactly as it was.
  *
- * `index` (only while the builder index's switch is on, the owner's change of 2026-12-23): the strip speaks of the
+ * `index` (only while the pulse index's switch is on, the owner's change of 2026-12-23): the strip speaks of the
  * index and holds its search, and `index` is the sheet under it: the index's list at "/", or the coin scanner's list
  * at its own address. Launching is one tap away in the rail.
  */

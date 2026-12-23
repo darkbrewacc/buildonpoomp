@@ -57,9 +57,9 @@ test("the scanner views stay off unless NEXT_PUBLIC_SCANNER_ENABLED is exactly t
   assert.deepEqual((({ chain, launch, crank }) => [chain, launch, crank])(resolveConfig({ NEXT_PUBLIC_SCANNER_ENABLED: "true" })), [false, false, false]);
 });
 
-// The builder index (lib/groundwork/) reads the site's database and never the chain, so its switch needs no cluster
+// The pulse index (lib/groundwork/) reads the site's database and never the chain, so its switch needs no cluster
 // either. Off until the exact word says otherwise; a mainnet configuration without the approval phrase switches it off too.
-test("the builder index stays off unless NEXT_PUBLIC_GROUNDWORK_ENABLED is exactly true; mainnet without approval refuses it", () => {
+test("the pulse index stays off unless NEXT_PUBLIC_GROUNDWORK_ENABLED is exactly true; mainnet without approval refuses it", () => {
   assert.equal(resolveConfig({}).groundwork, false);
   for (const v of [undefined, "", "1", "TRUE", "yes", "false", "True", "true!"]) {
     assert.equal(resolveConfig({ NEXT_PUBLIC_GROUNDWORK_ENABLED: v }).groundwork, false, String(v));

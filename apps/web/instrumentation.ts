@@ -1,5 +1,5 @@
 // Runs once when a server instance starts (Next.js calls register() before the first request is served). Its one
-// job is to start the builder index's background reader (lib/groundwork/reader.ts), and only when all of these hold:
+// job is to start the pulse index's background reader (lib/groundwork/reader.ts), and only when all of these hold:
 // the Node.js runtime (the reader uses the database and sharp, which the Edge runtime has not), GROUNDWORK_READER is
 // exactly "true" (off by default, like every switch here), a database is configured, and this is a server and not
 // `next build` (the build sets NEXT_PHASE and must never read the outside or write a row).

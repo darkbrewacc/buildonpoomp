@@ -7,30 +7,20 @@ import c from "./index-list.module.css";
 
 // The three small pieces the index's list and a token's report share. No hooks and no state: they draw on the server.
 
-const BARS = 26;          // two weeks to a bar
-const HEIGHT = 14;        // the strip's height, in pixels
-const FULL = 60;          // this many commits in two weeks, or more, is a full bar: one scale for every row
-const LEAST = 3;          // the shortest bar that holds a commit, so it never reads as an empty fortnight (1px)
-
-/** The year's commits, oldest first, as 26 two-week sums counted back from the newest week. */
-const fortnights = (weeks: number[]): number[] =>
-  Array.from({ length: BARS }, (_, i) => {
-    const end = weeks.length - (BARS - 1 - i) * 2;
-    return Math.max(0, weeks[end - 1] ?? 0) + Math.max(0, weeks[end - 2] ?? 0);
-  });
-const barHeight = (commits: number): number => (commits > 0 ? Math.max(LEAST, Math.round(HEIGHT * Math.sqrt(Math.min(commits, FULL) / FULL))) : 1);
+const HEIGHT = 14;        // a bar's full height, in pixels
+const LEAST = 3;          // the shortest bar of a part that scored, so it never reads as a part with nothing (1px)
+const barHeight = (score: number): number => (score > 0 ? Math.max(LEAST, Math.round((HEIGHT * Math.min(score, 100)) / 100)) : 1);
 
 /**
- * The last year's commits as a strip of 26 bars, on the one scale every row shares (the square root of the commits).
- * One path of upright strokes: the bar's width and the gap are the stylesheet's (a stroke that does not scale over a
- * viewBox that does), so a narrow tile gets thinner bars and never fewer. Decorative: whatever draws it says the
- * commits in words. Null: no public code was read, and nothing is drawn.
+ * The five parts of a coin's score as five bars, in the order the report lists them, each from 0 to 100. One path of
+ * upright strokes, one unit apart: the bar's width and the gap are the stylesheet's. Decorative: whatever draws it
+ * says the five figures in words. Nothing until every part has a score.
  */
-export function Pulse({ weeks, className }: { weeks: number[] | null; className?: string }): ReactNode {
-  if (weeks === null) return null;
-  const d = fortnights(weeks).map((n, i) => `M${i + 0.5} ${HEIGHT}v-${barHeight(n)}`).join("");
+export function PartBars({ criteria, className }: { criteria: IndexTile["criteria"]; className?: string }): ReactNode {
+  if (criteria.length === 0 || criteria.some((part) => part.score === null)) return null;
+  const d = criteria.map((part, i) => `M${i + 0.5} ${HEIGHT}v-${barHeight(part.score ?? 0)}`).join("");
   return (
-    <svg className={className ? `${c.pulse} ${className}` : c.pulse} viewBox={`0 0 ${BARS} ${HEIGHT}`} preserveAspectRatio="none" aria-hidden="true" focusable="false">
+    <svg className={className ? `${c.partBars} ${className}` : c.partBars} viewBox={`0 0 ${criteria.length} ${HEIGHT}`} preserveAspectRatio="none" aria-hidden="true" focusable="false">
       <path d={d} vectorEffect="non-scaling-stroke" />
     </svg>
   );

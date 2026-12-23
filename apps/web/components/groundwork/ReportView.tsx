@@ -1,7 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
 import { CopyButton } from "@/components/coin-dialog/CopyButton";
 import { CheckIcon, CloseIcon, PlusIcon } from "@/components/ui/icons";
-import { CRITERIA_COPY, NOT_LISTED, NOT_READ, SCORE, VERDICT_LABELS, checkLine, finding } from "@/lib/copy/groundwork";
+import { CRITERIA_COPY, NOT_READ, SCORE, VERDICT_LABELS, checkLine, finding, notListed } from "@/lib/copy/groundwork";
 import { PARTS, REPORT, SOURCES } from "@/lib/copy/groundwork-screens-report";
 import { ago, int } from "@/lib/groundwork/format";
 import type { Check, Criterion, IndexReport } from "@/lib/groundwork/types";
@@ -11,7 +11,7 @@ import c from "./report.module.css";
 
 export type FullReport = Extract<IndexReport, { state: "ok" }>;
 /** What stands for each source's link, as it may be printed. Null: its host holds a word this site does not print. */
-export type SourceNames = { website: string | null; repository: string | null; coingecko: string | null };
+export type SourceNames = { website: string | null; repository: string | null };
 
 // Every link out leads to a page a stranger chose, or to one about a stranger's token.
 const OUT = { target: "_blank", rel: "noopener noreferrer nofollow ugc" } as const;
@@ -67,32 +67,51 @@ function Part({ part, now }: { part: Criterion; now: number }) {
   );
 }
 
-/** One source: what it is, the link to it, and when it was read. */
-function Source({ label, href, name, fixed, at, now }: { label: string; href?: string | null; name?: string | null; fixed?: string; at: string | null; now: number }) {
+/** One source: what it is, the link to it or its words, and when it was read. `unread`: nothing was there to read, so no time is said. */
+function Source({ label, href, name, fixed, unread, at, now }: { label: string; href?: string | null; name?: string | null; fixed?: string; unread?: boolean; at: string | null; now: number }) {
   const when = ago(at, now);
+  const said = href ? <Out href={href}>{name ?? SOURCES.unnamed}</Out> : fixed;
   return (
     <div className={c.source}>
       <dt>{label}</dt>
-      <dd className={c.sourceLink}>{href ? <Out href={href}>{name ?? SOURCES.unnamed}</Out> : fixed ?? (when ? SOURCES.none : null)}</dd>
-      <dd className={c.when}>{when ? SOURCES.read(when) : SOURCES.notRead}</dd>
+      <dd className={c.sourceLink}>{said ?? SOURCES.notRead}</dd>
+      {said === undefined || unread ? null : <dd className={c.when}>{when ? SOURCES.read(when) : SOURCES.notRead}</dd>}
+    </div>
+  );
+}
+
+/** The coin's own pages elsewhere, as Jupiter's list names them. A single post on X is called one, by the kind its check holds. */
+function Pages({ report: { sources, grades, times } }: { report: FullReport }) {
+  const kind = grades.criteria.flatMap((part) => part.checks).find((check) => check.id === "xLink")?.args.kind;
+  const links = [
+    [sources.x, SOURCES.x[String(kind)] ?? SOURCES.x.profile], [sources.telegram, SOURCES.telegram], [sources.discord, SOURCES.discord], [sources.pumpfun, SOURCES.pumpfun],
+  ].filter((link): link is [string, string] => link[0] !== null);
+  return (
+    <div className={c.source}>
+      <dt>{SOURCES.pages}</dt>
+      <dd className={c.pages}>{links.length === 0 ? <span>{times.market === null ? SOURCES.notRead : SOURCES.pagesNone}</span> : links.map(([href, name]) => <Out key={href} href={href}>{name}</Out>)}</dd>
+      {links.length === 0 ? null : <dd className={c.when}>{SOURCES.pagesFrom}</dd>}
     </div>
   );
 }
 
 /**
- * A token's report, from one stored read: the verdict and what was found, the year of commits, the five parts of the
- * score with their checks, and where each fact was read and when. No clock is read here: every length of time counts
- * to the moment of the read. Where no public code was read there is no chart, and the finding says so in words.
+ * A coin's report, from one stored read: the verdict and what was found, the year of commits when its site links to
+ * code that was read, the five parts of the score with their checks, and where each fact was read and when. No clock is read here: every length of time counts
+ * to the moment of the read.
  */
 export function ReportView({ report, names }: { report: FullReport; names: SourceNames }) {
-  const { tile, grades, sources, times } = report;
+  const { tile, grades, sources, plainSite, times } = report;
   const now = Date.parse(report.readAt);
-  const code = tile.weeks === null ? null : { pushedAt: tile.pushedAt ?? "", contributors: tile.contributors, confirmed: tile.confirmed !== false };
+  const unlisted = notListed(tile);
+  // With no link to print: its host when it has no https address, words when it has no site, and nothing while that is not read.
+  const siteWords = plainSite ? (plainSite.host ?? SOURCES.plain) : times.site === null ? undefined : SOURCES.none;
+  const codeWaits = grades.criteria.some((part) => part.checks.some((check) => check.id === "queued" && check.args.what === "code"));
   return (
     <div className={c.report} data-groundwork="report" data-state={tile.verdict}>
       <div className={c.top}>
         <p className={c.verdict} data-verdict={tile.verdict}>{VERDICT_LABELS[tile.verdict]}</p>
-        <p className={c.finding}>{finding({ verdict: tile.verdict, commits90: tile.commits90 }, code, now)}{tile.listed === false ? ` ${NOT_LISTED}` : null}</p>
+        <p className={c.finding}>{finding(tile, now)}{unlisted ? ` ${unlisted}` : null}</p>
         {tile.score === null ? null : (
           <p className={c.score}>
             <span className="sr-only">{SCORE.spoken(tile.score)}</span>
@@ -118,10 +137,11 @@ export function ReportView({ report, names }: { report: FullReport; names: Sourc
           </dl>
         </div>
         <dl className={c.sources}>
-          <Source label={SOURCES.website} href={sources.website} name={names.website} at={times.site} now={now} />
-          <Source label={SOURCES.repository} href={sources.repository} name={names.repository} at={times.dev} now={now} />
-          <Source label={SOURCES.coingecko} href={sources.coingecko} name={names.coingecko} at={times.links} now={now} />
-          <Source label={SOURCES.settings} fixed={SOURCES.jupiter} at={times.market} now={now} />
+          <Source label={SOURCES.website} href={sources.website} name={names.website} fixed={siteWords} unread={sources.website === null && plainSite === null} at={times.site} now={now} />
+          {/* Only where its site links to code: read, or waiting for GitHub's turn. Any other coin has no repository to name. */}
+          {sources.repository === null && !codeWaits ? null : <Source label={SOURCES.repository} href={sources.repository} name={names.repository} fixed={SOURCES.linked} at={times.dev} now={now} />}
+          <Source label={SOURCES.figures} fixed={SOURCES.jupiter} at={times.market} now={now} />
+          <Pages report={report} />
         </dl>
       </section>
     </div>

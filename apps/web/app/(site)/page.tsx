@@ -3,7 +3,7 @@ import { CONFIG } from "@/lib/config";
 import { META } from "@/lib/copy/groundwork-screens-home";
 import { NETWORK, statusSentence } from "@/lib/network";
 
-// While the builder index is home (its switch, the owner's change of 2026-12-23) the page says what the index is.
+// While the pulse index is home (its switch, the owner's change of 2026-12-23) the page says what the index is.
 const title = CONFIG.groundwork ? META.title : "build on poomp: launch on pump.fun, on your own terms";
 const description = CONFIG.groundwork ? `${META.description} ${statusSentence(NETWORK)}` : `Write your own fee rules on an independent launcher. Your coin lives on pump.fun; its creator fees go to a vault that buys back, burns and pays holders by rules you lock at launch. ${statusSentence(NETWORK)}`;
 

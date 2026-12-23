@@ -14,7 +14,7 @@ import s from "@/components/shell/shell.module.css";
 // /coins/[mint]). Each panel is one file owned by one builder; this file only names them.
 // `list` (the @list slot): the coin scanner's list, which home shows under a slim strip while the scanner's switch is
 // on (the owner's decision of 2026-12-09). With the switch off home is drawn exactly as before, without it.
-// With the builder index's switch on (the owner's change of 2026-12-23) the slot holds the index's list instead, and
+// With the pulse index's switch on (the owner's change of 2026-12-23) the slot holds the index's list instead, and
 // home's strip speaks of the index; the scanner's list then fills the slot at its own address.
 export default function SiteLayout({ children, list }: { children: ReactNode; list: ReactNode }) {
   return (

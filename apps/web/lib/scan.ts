@@ -356,7 +356,7 @@ export const scanCoinPath = (mint: string) => `${SCAN_PATH}/${mint}`;
 /**
  * The address of a page of the list. By the owner's decision of 2026-12-09 the list is home's own panel, so its pages
  * are addresses of home ("/", "/?show=curve", "/?after=..."), and the scanner's old list address sends its keys here.
- * With the builder index on too (2026-12-23) home is the index and the list is at /scan, still in the home panel: its
+ * With the pulse index on too (2026-12-23) home is the index and the list is at /scan, still in the home panel: its
  * pages are then "/scan", "/scan?show=curve" and so on. lib/scan-link.ts says which.
  */
 export const HOME_LIST_PATH: string = scanListPath();

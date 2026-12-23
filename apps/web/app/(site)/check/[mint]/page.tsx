@@ -27,7 +27,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   return { title: REPORT.pageTitle(shortMint(mint)), description: REPORT.description, robots };
 }
 
-// One token's report from the builder index. It exists only while NEXT_PUBLIC_GROUNDWORK_ENABLED is exactly "true":
+// One token's report from the pulse index. It exists only while NEXT_PUBLIC_GROUNDWORK_ENABLED is exactly "true":
 // with the switch off this address is the not-found page, checked before anything is read. The address is read inside
 // <Suspense>, as on /scan/[mint], so the page behind never waits for it; text that is not an address gets a dialog that says so.
 async function Token({ params }: Props) {

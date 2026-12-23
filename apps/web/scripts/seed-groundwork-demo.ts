@@ -1,4 +1,4 @@
-// FOR LOCAL CHECKS ONLY. Fills the builder index's tables (packages/db/migrations/0010_groundwork.sql) with plainly
+// FOR LOCAL CHECKS ONLY. Fills the pulse index's tables (packages/db/migrations/0010_groundwork.sql) with plainly
 // synthetic rows, so the index's list and a token's report can be looked at in a browser on this machine.
 //
 //   DATABASE_URL=postgres://bop@127.0.0.1:54329/postgres npx tsx scripts/seed-groundwork-demo.ts
@@ -7,21 +7,21 @@
 // asks no outside service anything, and nothing in it is real: the tokens are called "sample token 1" and so on, their
 // tickers are SMP and a number, and every address is made here from a counter (a hash, written in base58), so none of
 // them is anybody's token or wallet. The websites are on the reserved name "example" and the repositories under
-// made-up owners; no figure in a row came from Jupiter, CoinGecko, GitHub or any site.
+// made-up owners; no figure in a row came from Jupiter, GitHub or any site.
 // It also refuses a database whose index tables hold anything this script did not write: a token whose address is
 // not one of its own, or values in gw_meta without its own mark (a reader has run there). It empties both tables
 // before writing, so it only ever empties its own rows. Running it again writes the same tokens afresh, aged from the
 // moment it runs. It touches no other table.
 //
-// What it writes, about 240 listed tokens and a few lookups:
-//   about 30   actively built: a confirmed, original repository with steady, growing or bursty weeks of commits
-//   about 50   some activity: a repository with fewer commits, or one its site does not confirm
-//   about 60   little activity: a history that faded or stopped, a copy (fork), or no commit in 90 days
-//   about 70   no public code found: with a full site, a thin one, one that turns readers away, one that is down
-//              (each kind of failure once or more), or no site at all
-//   about 30   not read yet: only the list read, or the links too, or the site too
+// What it writes, about 240 listed coins, all launched on pump.fun as far as these rows say, and a few lookups:
+//   about 35   strong signs: many wallets, an X profile and a chat, an old coin that still trades, a site of its own that
+//              names it (a few of those link to code with a year of commits, which the report draws)
+//   about 110  some signs: fewer wallets or a younger coin, with a thin site, one that turns readers away, or none
+//   about 65   few signs: a single post for an X link, few wallets, hardly a trade, a site that is down (each kind of
+//              failure once or more) or a social page named as the website
+//   about 30   not read yet: only the list read, or the site too while its code still waits
 //   3 lookups  a visitor asked for and Jupiter was not asked about yet (no name: found only by the whole address),
-//              and 2 lookups already read, one on Jupiter's verified list and one not. No lookup is in the list or its
+//              and 2 lookups already read, one the list names no launchpad for and one not on Jupiter's verified list. No lookup is in the list or its
 //              counts: each is found by its whole address, and the script prints the addresses
 // The score, the verdict and the 90 day count of every row are worked out by the real rules, grade() of
 // lib/groundwork/score.ts, from the row's own facts, and written through the store's own mapping
@@ -42,7 +42,7 @@ import sharp from "sharp";
 import { META_KEYS, jsonParam, leaseValue, scoreColumns } from "../lib/groundwork/rows";
 import { META } from "../lib/groundwork/reader-loop";
 import { RULES_VERSION, grade } from "../lib/groundwork/score";
-import type { Dev, Links, Market, Site, SiteError, Verdict } from "../lib/groundwork/types";
+import { PUMP_FUN, type Dev, type Market, type Site, type SiteError, type Verdict } from "../lib/groundwork/types";
 
 const refuse = (why: string): never => {
   console.error(`seed-groundwork-demo: refused. ${why}`);
@@ -91,6 +91,7 @@ function dice(label: string): () => number {
   };
 }
 const between = (roll: () => number, low: number, high: number) => low + Math.floor(roll() * (high - low + 1));
+const inRange = (roll: () => number, [low, high]: [number, number]) => between(roll, low, high);
 const pick = <T>(roll: () => number, list: readonly T[]): T => list[Math.floor(roll() * list.length)];
 
 const WEEK_S = 604_800;
@@ -101,7 +102,6 @@ const SHAPES = {
   growing: (i: number, size: number, roll: () => number) => Math.round(size * (0.15 + (i / 51) * 1.4) * (0.8 + roll() * 0.4)),
   bursty: (i: number, size: number, roll: () => number) => (roll() < 0.3 ? Math.round(size * (1.5 + roll() * 3)) : roll() < 0.5 ? 1 : 0),
   sawtooth: (i: number, size: number, roll: () => number) => Math.round(size * ((i % 6) / 5) * (0.8 + roll() * 0.4)),
-  fading: (i: number, size: number, roll: () => number) => Math.max(0, Math.round(size * (1.6 - (i / 51) * 1.7) * (0.7 + roll() * 0.6))),
   stopped: (i: number, size: number, roll: () => number) => (i < 30 ? Math.round(size * (0.6 + roll() * 0.8)) : 0),
   sparse: (i: number, size: number, roll: () => number) => (roll() < 0.18 ? between(roll, 1, Math.max(1, size)) : 0),
   late: (i: number, size: number, roll: () => number) => (i < 40 ? 0 : Math.round(size * (0.6 + roll() * 0.8))),
@@ -109,10 +109,10 @@ const SHAPES = {
 type Shape = keyof typeof SHAPES;
 
 // ---- the facts of one token -----------------------------------------------------------------------------------------
-type Kind = "active" | "some" | "thin" | "nocode" | "scanning";
+type Kind = "active" | "some" | "thin" | "scanning";
 type Made = {
-  mint: string; source: "list" | "lookup"; priority: number; market: Market | null; links: Links | null; site: Site | null; dev: Dev | null;
-  marketAt: Date | null; linksAt: Date | null; siteAt: Date | null; devAt: Date | null; picture: "made" | "none" | "untried";
+  mint: string; source: "list" | "lookup"; priority: number; market: Market | null; site: Site | null; dev: Dev | null;
+  marketAt: Date | null; siteAt: Date | null; devAt: Date | null; picture: "made" | "none" | "untried";
 };
 const LICENCES = ["MIT", "Apache-2.0", "GPL-3.0", "BSD-3-Clause"];
 const SITE_ERRORS: SiteError[] = ["timeout", "unreachable", "refused", "tls", "blocked", "too-large", "not-html", "http"];
@@ -125,61 +125,58 @@ function makeToken(n: number, kind: Kind, now: number, name: string, symbol: str
   const repoUrl = `https://github.com/${owner}/sample-repo`;
   const weekStart = Math.floor(now / 1000 / WEEK_S) * WEEK_S;
   const ago = (ms: number) => new Date(now - ms);
-  const settings = (good: boolean): Pick<Market, "mintDisabled" | "freezeDisabled" | "topHoldersPct"> => good
-    ? { mintDisabled: true, freezeDisabled: roll() < 0.9, topHoldersPct: Math.round((6 + roll() * 30) * 10) / 10 }
-    : { mintDisabled: pick(roll, [true, true, false, null]), freezeDisabled: pick(roll, [true, false, null]), topHoldersPct: pick(roll, [null, Math.round((15 + roll() * 70) * 10) / 10]) };
+  const born = inRange(roll, kind === "active" ? [200, 700] : kind === "thin" ? [3, 160] : [40, 500]);
+  const graduated = ago(born * DAY_MS);
+  const handle = `sample_${n}_not`;
   const market: Market = {
-    symbol, name, icon: `https://pictures.example/sample-${n}.png`, website: roll() < 0.9 ? `https://${domain}` : null, twitter: roll() < 0.6 ? `https://x.com/sample_${n}_not_real` : null,
-    verified: true, holders: between(roll, 40, 90_000), firstPoolAt: ago(between(roll, 20, 900) * DAY_MS).toISOString(), ...settings(kind === "active" || roll() < 0.6),
+    symbol, name, icon: `https://pictures.example/sample-${n}.png`, website: `https://${domain}`, twitter: `https://x.com/${handle}`, verified: true,
+    holders: inRange(roll, kind === "active" ? [3_000, 60_000] : kind === "thin" ? [90, 1_400] : [400, 9_000]),
+    firstPoolAt: new Date(graduated.getTime() - between(roll, 1, 200) * 3_600_000).toISOString(), graduatedAt: graduated.toISOString(), mintDisabled: true, freezeDisabled: true,
+    topHoldersPct: Math.round((kind === "active" ? 9 + roll() * 20 : 14 + roll() * 38) * 10) / 10, launchpad: PUMP_FUN,
+    telegram: roll() < (kind === "active" ? 0.85 : 0.35) ? `https://t.me/${handle}` : null, discord: roll() < 0.1 ? `https://discord.gg/${handle.replaceAll("_", "-")}` : null,
+    traders24h: roll() < 0.95 ? inRange(roll, kind === "active" ? [50, 900] : kind === "thin" ? [0, 16] : [4, 120]) : null,
+    creatorCoins: pick(roll, kind === "active" ? [1, 1, 2, 3, 8] : [1, 2, 6, 41, 980, 12_400, null]), creatorPct: roll() < 0.4 ? Math.round(roll() * (kind === "active" ? 3 : 14) * 100) / 100 : null,
   };
   const fullSite = (code: boolean): Site => ({ url: `https://${domain}`, ok: true, status: 200, textLen: between(roll, 1_600, 9_000), githubLinks: code ? [repoUrl] : [], docsLink: roll() < 0.8 ? `https://docs.${domain}` : null, mentionsMint: roll() < 0.8, error: null });
   const thinSite = (code: boolean): Site => ({ url: roll() < 0.85 ? `https://${domain}` : `http://${domain}`, ok: true, status: 200, textLen: between(roll, 0, 1_200), githubLinks: code ? [repoUrl] : [], docsLink: null, mentionsMint: roll() < 0.3, error: null });
-  const awaySite = (): Site => ({ url: `https://${domain}`, ok: false, status: pick(roll, [401, 403, 429, 503]), textLen: 0, githubLinks: [], docsLink: null, mentionsMint: false, error: "http" });
+  const awaySite = (): Site => ({ url: `https://${domain}`, ok: false, status: pick(roll, [401, 403, 429]), textLen: 0, githubLinks: [], docsLink: null, mentionsMint: false, error: "http" });
   const downSite = (): Site => {
     const error = SITE_ERRORS[n % SITE_ERRORS.length];
     return { url: `https://${domain}`, ok: false, status: error === "http" ? pick(roll, [404, 500]) : null, textLen: 0, githubLinks: [], docsLink: null, mentionsMint: false, error };
   };
-  const repo = (shape: Shape, size: number, o: { confirmed: boolean; fork?: boolean; source?: Dev["source"]; team: [number, number]; stars: [number, number]; ageDays: [number, number]; releases: [number, number]; licence: boolean; repos?: number }): Dev => {
+  const repo = (shape: Shape, size: number, confirmed: boolean): Dev => {
     const weeks = Array.from({ length: 52 }, (_, i): [number, number] => [weekStart - (51 - i) * WEEK_S, SHAPES[shape](i, size, roll)]);
     // the newest push is in the newest week that has a commit, or long ago when the year has none
     const newest = weeks.findLast((w) => w[1] > 0);
     const pushed = newest ? Math.min(now - between(roll, 1, 140) * 3_600_000, (newest[0] + WEEK_S) * 1000 - between(roll, 1, 100) * 3_600_000) : now - between(roll, 380, 900) * DAY_MS;
-    const count = o.repos ?? 1;
     return {
-      repo: `${owner}/sample-repo`, url: repoUrl, source: o.source ?? "coingecko", fork: o.fork === true, license: o.licence ? pick(roll, LICENCES) : null,
-      createdAt: ago(between(roll, o.ageDays[0], o.ageDays[1]) * DAY_MS).toISOString(), pushedAt: new Date(pushed).toISOString(), stars: between(roll, o.stars[0], o.stars[1]), weeks,
-      contributors: roll() < 0.95 ? between(roll, o.team[0], o.team[1]) : null, releases12m: roll() < 0.95 ? between(roll, o.releases[0], o.releases[1]) : null,
-      repos: Array.from({ length: count }, (_, i) => (i === 0 ? `${owner}/sample-repo` : `${owner}/sample-repo-${i + 1}`)), homepage: o.confirmed ? `https://${domain}` : null, confirmed: o.confirmed,
+      repo: `${owner}/sample-repo`, url: repoUrl, source: "website", fork: false, license: pick(roll, LICENCES), createdAt: ago(born * DAY_MS).toISOString(), pushedAt: new Date(pushed).toISOString(),
+      stars: between(roll, 0, 90), weeks, repos: [`${owner}/sample-repo`], homepage: confirmed ? `https://${domain}` : null, confirmed,
     };
   };
-  const links = (code: boolean): Links => ({ cgId: roll() < 0.85 ? `sample-token-${n}` : null, cgRepos: code ? [repoUrl] : [], cgHomepage: roll() < 0.7 ? `https://${domain}` : null });
 
-  const made: Made = { mint, source: "list", priority: 0, market, links: null, site: null, dev: null, marketAt: ago(between(roll, 1, 25) * 60_000), linksAt: null, siteAt: null, devAt: null, picture: "untried" };
-  const read = (l: Links, s: Site | null, d: Dev | null) => {
-    made.links = l; made.site = s; made.dev = d;
-    made.linksAt = ago(between(roll, 1, 150) * 3_600_000); made.siteAt = ago(between(roll, 1, 22) * 3_600_000); made.devAt = ago(between(roll, 1, 22) * 3_600_000);
+  const made: Made = { mint, source: "list", priority: 0, market, site: null, dev: null, marketAt: ago(between(roll, 1, 25) * 60_000), siteAt: null, devAt: null, picture: "untried" };
+  const read = (s: Site | null, d: Dev | null = null) => {
+    made.site = s; made.dev = d;
+    made.siteAt = ago(between(roll, 1, 22) * 3_600_000); made.devAt = ago(between(roll, 1, 22) * 3_600_000);
   };
   if (kind === "active") {
-    const shape = pick(roll, ["steady", "steady", "growing", "bursty", "sawtooth"] as const);
-    read(links(true), fullSite(true), repo(shape, between(roll, 4, 16), { confirmed: true, team: [6, 40], stars: [40, 2_400], ageDays: [400, 1_500], releases: [3, 12], licence: true, repos: roll() < 0.25 ? between(roll, 2, 3) : 1 }));
+    if (n % 3 === 0) read(fullSite(true), repo(pick(roll, ["steady", "growing", "bursty", "sawtooth", "stopped"] as const), between(roll, 1, 9), roll() < 0.6));
+    else read(fullSite(false));
   } else if (kind === "some") {
-    const variant = n % 3;
-    if (variant === 0) read(links(true), thinSite(false), repo(pick(roll, ["steady", "growing", "sawtooth"] as const), between(roll, 2, 6), { confirmed: false, team: [3, 14], stars: [10, 400], ageDays: [200, 1_200], releases: [1, 6], licence: true }));
-    else if (variant === 1) read(links(false), fullSite(true), repo(pick(roll, ["steady", "sparse", "late"] as const), 1, { confirmed: true, source: "website", team: [2, 8], stars: [5, 120], ageDays: [120, 900], releases: [0, 4], licence: roll() < 0.7 }));
-    else read(links(true), fullSite(false), repo(pick(roll, ["fading", "bursty", "late"] as const), between(roll, 2, 6), { confirmed: roll() < 0.3, team: [2, 12], stars: [0, 200], ageDays: [100, 1_000], releases: [0, 5], licence: true }));
+    const variant = n % 5;
+    if (variant === 3) market.website = null;
+    if (variant === 4) market.twitter = `https://x.com/i/communities/${19_000_000 + n}`;
+    if (variant === 0) read(thinSite(true), roll() < 0.5 ? repo(pick(roll, ["sparse", "late"] as const), 2, false) : null);
+    else read(variant === 1 ? thinSite(false) : variant === 2 ? awaySite() : variant === 3 ? null : fullSite(false));
   } else if (kind === "thin") {
     const variant = n % 3;
-    if (variant === 0) read(links(true), thinSite(false), repo("stopped", between(roll, 2, 9), { confirmed: roll() < 0.5, team: [1, 9], stars: [0, 300], ageDays: [400, 1_600], releases: [0, 3], licence: roll() < 0.6 }));
-    else if (variant === 1) read(links(true), pick(roll, [thinSite(false), awaySite(), null]), repo(pick(roll, ["sparse", "fading"] as const), 1, { confirmed: false, fork: true, team: [1, 3], stars: [0, 8], ageDays: [30, 500], releases: [0, 0], licence: roll() < 0.4 }));
-    else read(links(true), thinSite(roll() < 0.3), repo("stopped", 1, { confirmed: false, team: [1, 2], stars: [0, 5], ageDays: [300, 1_400], releases: [0, 1], licence: false }));
-  } else if (kind === "nocode") {
-    const variant = n % 5;
-    read(links(false), variant === 0 ? fullSite(false) : variant === 1 ? thinSite(false) : variant === 2 ? awaySite() : variant === 3 ? downSite() : null, null);
-    if (variant === 4) { market.website = null; made.links = { ...made.links!, cgHomepage: null }; }
-  } else {
-    const variant = n % 3;
-    if (variant >= 1) { made.links = links(roll() < 0.5); made.linksAt = ago(between(roll, 1, 40) * 60_000); }
-    if (variant === 2) { made.site = roll() < 0.7 ? fullSite(false) : null; made.siteAt = ago(between(roll, 1, 30) * 60_000); }
+    market.twitter = pick(roll, [null, `https://x.com/${handle}/status/${1_900_000 + n}`, `https://x.com/search?q=${symbol}`]);
+    if (variant === 1) market.website = `https://www.tiktok.com/@${handle}`;
+    if (variant === 2) market.website = null;
+    read(variant === 0 ? downSite() : null);
+  } else if (n % 2 === 0) {
+    made.site = fullSite(true); made.siteAt = ago(between(roll, 1, 30) * 60_000);
   }
   made.picture = n % 6 === 0 ? "made" : n % 4 === 1 ? "none" : "untried";
   if (made.picture !== "made" && roll() < 0.3) market.icon = null;
@@ -202,10 +199,12 @@ async function main() {
   if (!houseWord) refuse("apps/poomp/src/policy.ts no longer lists SLUR_STEMS, so the token whose name must not be printed cannot be made.");
 
   const now = Date.now();
-  const plan: [Kind, number][] = [["active", 30], ["some", 50], ["thin", 60], ["nocode", 70], ["scanning", 30]];
+  const plan: [Kind, number][] = [["active", 35], ["some", 110], ["thin", 65], ["scanning", 30]];
   const kinds = plan.flatMap(([kind, count]) => new Array<Kind>(count).fill(kind));
   // the kinds are dealt out in a fixed scattered order, so a token's number says nothing about its verdict
   const order = kinds.map((kind, i) => ({ kind, at: hash(`order ${i}`).readUInt32LE(0) })).sort((a, b) => a.at - b.at).map((k) => k.kind);
+  // two of them become the read lookups further down, so those two are read through
+  for (const i of [10, 20]) if (order[i] === "scanning") { const j = order.findIndex((kind, k) => kind !== "scanning" && k !== 10 && k !== 20); [order[i], order[j]] = [order[j], order[i]]; }
   const tokens = order.map((kind, i) => {
     const n = i + 1;
     const name = n === 7 ? `sample ${houseWord} token` : n % 41 === 0 ? `sample token with a long name that keeps going ${n}` : n % 29 === 0 ? `Sample Token Number ${n} Of The Demo` : `sample token ${n}`;
@@ -218,7 +217,8 @@ async function main() {
   // Two lookups a visitor asked for that were read since (their priority went back to 0), and three that still wait.
   tokens[10].source = "lookup"; tokens[10].priority = 0;
   tokens[20].source = "lookup"; tokens[20].priority = 0;
-  // The second of them is not on Jupiter's verified list, which its report says.
+  // The list names no launchpad for the first, and the second is not on Jupiter's verified list, which their reports say.
+  tokens[10].market!.launchpad = null;
   tokens[20].market!.verified = false;
   const waiting = [0, 1, 2].map((i) => address(`lookup ${i}`));
 
@@ -232,7 +232,7 @@ async function main() {
     const meta = await client.query("SELECT count(*)::int AS n, (count(*) FILTER (WHERE key = $1))::int AS marked FROM gw_meta", [META_KEYS.seed]);
     if (meta.rows[0].n > 0 && meta.rows[0].marked === 0) refuse("gw_meta holds values and none is this script's mark: a reader has run against this database. It only ever empties its own rows.");
 
-    const tally: Record<Verdict, number> = { active: 0, some: 0, thin: 0, nocode: 0, scanning: 0 };
+    const tally: Record<Verdict, number> = { active: 0, some: 0, thin: 0, scanning: 0 };
     let pictures = 0;
     await client.query("BEGIN");
     await client.query("DELETE FROM gw_tokens");
@@ -240,17 +240,17 @@ async function main() {
     for (const [i, t] of tokens.entries()) {
       // The real rules, on the row's own facts, as the reader runs them after every saved fact.
       const iso = (d: Date | null) => (d ? d.toISOString() : null);
-      const grades = grade({ market: t.market, site: t.site, dev: t.dev, linksAt: iso(t.linksAt), siteAt: iso(t.siteAt), devAt: iso(t.devAt) }, now);
+      const grades = grade({ market: t.market, site: t.site, dev: t.dev, siteAt: iso(t.siteAt), devAt: iso(t.devAt) }, now);
       const c = scoreColumns(grades, t.dev);
       tally[c.verdict] += 1;
       const icon = t.picture === "made" ? await pictureOf(i + 1) : null;
       if (icon) pictures += 1;
       await client.query(
-        `INSERT INTO gw_tokens (mint, symbol, name, source, priority, score, verdict, commits90, pushed_at, confirmed, weeks, contributors,
-                                market, links, site, dev, market_at, links_at, site_at, dev_at, scored_at, icon, icon_at, added_at, asked_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::int[], $12, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb, $17, $18, $19, $20, $21, $22, $23, $24, $25)`,
-        [t.mint, t.market?.symbol ?? "", t.market?.name ?? "", t.source, t.priority, c.score, c.verdict, c.commits90, c.pushedAt, c.confirmed, c.weeks, c.contributors,
-          jsonParam(t.market), jsonParam(t.links), jsonParam(t.site), jsonParam(t.dev), t.marketAt, t.linksAt, t.siteAt, t.devAt, new Date(now - 30_000), icon,
+        `INSERT INTO gw_tokens (mint, symbol, name, source, priority, score, verdict, commits90, pushed_at, confirmed, weeks,
+                                market, site, dev, market_at, site_at, dev_at, scored_at, icon, icon_at, added_at, asked_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::int[], $12::jsonb, $13::jsonb, $14::jsonb, $15, $16, $17, $18, $19, $20, $21, $22)`,
+        [t.mint, t.market?.symbol ?? "", t.market?.name ?? "", t.source, t.priority, c.score, c.verdict, c.commits90, c.pushedAt, c.confirmed, c.weeks,
+          jsonParam(t.market), jsonParam(t.site), jsonParam(t.dev), t.marketAt, t.siteAt, t.devAt, new Date(now - 30_000), icon,
           t.picture === "untried" ? null : new Date(now - (i % 20) * DAY_MS), new Date(now - (40 + (i % 9)) * DAY_MS), t.source === "lookup" ? new Date(now - 2 * DAY_MS) : null],
       );
     }
@@ -268,8 +268,8 @@ async function main() {
     ] as const) await client.query("INSERT INTO gw_meta (key, value, updated_at) VALUES ($1, $2, $3)", [key, value, at]);
     await client.query("COMMIT");
     console.log(`seed-groundwork-demo: wrote ${tokens.length} sample tokens and ${waiting.length} waiting lookups to the database on ${host}.`);
-    console.log(`  as the rules grade them: ${tally.active} actively built, ${tally.some} some activity, ${tally.thin} little activity, ${tally.nocode} no public code found, ${tally.scanning} not read yet.`);
-    console.log(`  read lookups, found by address only: ${tokens[10].mint} (on the verified list) and ${tokens[20].mint} (not on it).`);
+    console.log(`  as the rules grade them: ${tally.active} strong signs, ${tally.some} some signs, ${tally.thin} few signs, ${tally.scanning} not read yet.`);
+    console.log(`  read lookups, found by address only: ${tokens[10].mint} (the list names no launchpad) and ${tokens[20].mint} (not on the verified list).`);
     console.log(`  ${pictures} with a picture. Nothing in these rows is real.`);
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});

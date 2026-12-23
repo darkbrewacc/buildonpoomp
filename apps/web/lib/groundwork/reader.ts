@@ -1,7 +1,7 @@
-// The builder index's background reader. Server only. It runs inside the web server for as long as the server is up
+// The pulse index's background reader. Server only. It runs inside the web server for as long as the server is up
 // (instrumentation.ts starts it, and only when GROUNDWORK_READER is exactly "true" and a database is configured), and
-// works through Jupiter's verified list, CoinGecko's links, each project's own website, GitHub and the tokens'
-// pictures, each at its own pace, writing what it reads to gw_tokens (packages/db/migrations/0010_groundwork.sql).
+// works through the pump.fun coins of Jupiter's verified list, each coin's own website, GitHub where that website links to
+// code, and the coins' pictures, each at its own pace, writing what it reads to gw_tokens (packages/db/migrations/0010_groundwork.sql).
 // A page view never waits for it and never asks an outside service anything: the site prints only stored rows.
 //
 // This file is the wiring and the timer. The loop is lib/groundwork/reader-loop.ts and its rules are
@@ -18,9 +18,9 @@ import { TICK_MS } from "./reader-rules";
 import { META_KEYS } from "./rows";
 import { RULES_VERSION, grade } from "./score";
 import {
-  Pending, RateLimited, coingeckoLinks, githubBudget, githubOwner, githubReady, jupiterOne, jupiterVerified, readIcon, readRepo, readSite, siteKey,
+  Pending, RateLimited, githubBudget, githubReady, jupiterOne, jupiterVerified, readIcon, readRepo, readSite, siteKey,
 } from "./sources";
-import { dropLookup, expireLookups, getMeta, getToken, nextFor, pendingLookups, saveFacts, saveIcon, saveScore, setMeta, takeLease, unlistMissing, upsertListed } from "./store";
+import { dropLookup, expireLookups, forgetRetired, getMeta, getToken, nextFor, pendingLookups, saveFacts, saveIcon, saveScore, scoredAfter, setMeta, takeLease, unlistMissing, upsertListed } from "./store";
 
 declare global {
   // one reader per server process, kept across hot reloads in development
@@ -29,15 +29,6 @@ declare global {
 
 /** True when a GitHub token is set. The token itself is read only by sources.ts and is never logged or stored. */
 const githubToken = () => Boolean(process.env.GITHUB_TOKEN?.trim());
-
-/**
- * The mints of every row that has a score on file, in the order of the address, after `cursor`. The rescore after a
- * change of rule or a fresh read of the list walks the table with it, a batch at a time.
- */
-async function scoredAfter(cursor: string, limit: number): Promise<string[]> {
-  const rows = await query<{ mint: string }>("SELECT mint FROM gw_tokens WHERE scored_at IS NOT NULL AND mint > $1 ORDER BY mint LIMIT $2", [cursor, limit]);
-  return rows.map((row) => row.mint);
-}
 
 /** Starts the loop once in this process. Returns at once; the first tick comes a second later. */
 export function startReader(): void {
@@ -49,9 +40,9 @@ export function startReader(): void {
     log: (line) => console.error(line),
     rulesVersion: RULES_VERSION,
     githubToken,
-    store: { upsertListed, unlistMissing, getToken, saveFacts, saveScore, saveIcon, nextFor, pendingLookups, dropLookup, expireLookups, getMeta, setMeta, takeLease, scoredAfter },
+    store: { upsertListed, unlistMissing, getToken, saveFacts, saveScore, saveIcon, nextFor, pendingLookups, dropLookup, expireLookups, getMeta, setMeta, takeLease, scoredAfter, forgetRetired },
     sources: {
-      githubBudget, githubReady, siteKey, githubOwner, jupiterVerified, jupiterOne, coingeckoLinks, readSite, readRepo, readIcon,
+      githubBudget, githubReady, siteKey, jupiterVerified, jupiterOne, readSite, readRepo, readIcon,
       failureOf: (error) => (error instanceof RateLimited ? "limited" : error instanceof Pending ? "pending" : "other"),
     },
     grade,

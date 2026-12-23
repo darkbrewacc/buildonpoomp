@@ -72,6 +72,8 @@ test("a stranger's coin name: printed as plain text when it passes, never when i
     assert.equal(shownSymbol(stem.toUpperCase(), WORDS), null);
     assert.equal(hasHouseWord(`the ${stem}s`, WORDS), true);
   }
+  for (const name of ["Happy Merchant", "HAPPYMERCHANT", "Goyim"]) assert.equal(hasHouseWord(name, WORDS), true, name);
+  for (const name of ["The Merchant", "Happy Cat"]) assert.equal(hasHouseWord(name, WORDS), false, name);
   // the same disguises poomp's policy undoes: leetspeak, spacing, stretched letters (for a stem matched anywhere)
   const stem = WORDS.stems.find((s) => !WORDS.wordOnly.has(s) && s.includes("e") && s.includes("a"));
   assert.ok(stem);
@@ -868,7 +870,7 @@ test("the switch: off, both addresses are not-found pages and nothing on the sit
   // With the switch off, home and how are drawn exactly as before: the layout passes no list, the list's slot is
   // nothing (never notFound(): that would make home itself the not-found page), and both panels keep their old tree.
   const layout = readFileSync("app/(site)/layout.tsx", "utf8");
-  // the builder index is asked first (the owner's change of 2026-12-23); with its switch off the rest is the old line
+  // the pulse index is asked first (the owner's change of 2026-12-23); with its switch off the rest is the old line
   assert.match(layout, /\{CONFIG\.groundwork \? <HomePanel index=\{list\} \/> : CONFIG\.scanner \? <HomePanel list=\{list\} \/> : <HomePanel \/>\}/);
   for (const file of ["app/(site)/@list/page.tsx", "app/(site)/@list/default.tsx"]) {
     const code = readFileSync(file, "utf8").split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
@@ -889,7 +891,7 @@ test("the switch: off, both addresses are not-found pages and nothing on the sit
   assert.match(readFileSync("app/(site)/scan/page.tsx", "utf8"), /return <Suspense fallback=\{null\}><ToHome query=\{searchParams\} \/><\/Suspense>;/);
   assert.match(readFileSync("components/scan/HomeList.tsx", "utf8"), /return redirect\(listPath\(parsePage\(await query\)\)\);/);
   assert.equal(listPath({ filter: "all", dir: "first" }), "/");
-  // The list has an address of its own only while the builder index is on too (the owner's change of 2026-12-23). In
+  // The list has an address of its own only while the pulse index is on too (the owner's change of 2026-12-23). In
   // every other case /scan still sends to home, and its slot shows what any address without a list shows.
   assert.deepEqual([[false, false], [true, false], [false, true], [true, true]].map(([scanner, groundwork]) => listHrefFor({ scanner, groundwork })), [null, null, null, "/scan"]);
   assert.equal(scannerListHref(), null, "null with no switch set");
@@ -1203,7 +1205,7 @@ test("an open list stays on its rows: it is pinned to the coin it started at, an
   assert.ok(ask.indexOf("router.replace(to, { scroll: false })") > 0 && ask.indexOf("router.replace(to, { scroll: false })") < ask.indexOf("freshenScan()"));
   assert.match(ask, /if \(pin\) \{[\s\S]*?return;\n      \}\n      const now/);
   // On home (the owner's decision of 2026-12-09) the pin keeps the hash, so it never switches the panel, and nothing
-  // runs unless the address is the list's own (scanListPath: "/" here, "/scan" while the builder index has home) and
+  // runs unless the address is the list's own (scanListPath: "/" here, "/scan" while the pulse index has home) and
   // the home panel is the one shown: never another route's address.
   assert.match(ask, /const to = home \? `\$\{pin\}\$\{window\.location\.hash\}` : pin;/, "the pin keeps the hash (the owner's decision of 2026-12-09)");
   assert.match(pulse, /const here = \(\) => !home \|\| window\.location\.pathname === scanListPath\(\);/);

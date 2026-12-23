@@ -12,7 +12,7 @@ import { IndexView } from "./IndexView";
 import { Row } from "./Row";
 import c from "./index-list.module.css";
 
-// The builder index's list on home (the owner's change of 2026-12-23), on the server: the read, the rows and the
+// The pulse index's list on home (the owner's change of 2026-12-23), on the server: the read, the rows and the
 // foot's words. IndexView (in the browser) decides how many of the rows fit. The two ways in are
 // app/(site)/@list/page.tsx (home) and default.tsx (under a report on a hard load).
 
@@ -76,8 +76,7 @@ function Foot({ list }: { list: IndexList }) {
         </div>
         <ul className={c.rules}>
           {ABOUT.rules.map((rule) => <li key={rule}>{rule}</li>)}
-          <li>{INDEX.unconfirmedMeans}</li>
-          <li>{INDEX.bars} {INDEX.scale}</li>
+          <li>{INDEX.barsNamed}</li>
           <li>{SCORE.sources}</li>
           {unread ? <li>{LIST.readerNever}</li> : null}
         </ul>

@@ -1,4 +1,4 @@
-// The lookup limit of the builder index (lib/groundwork/lookup-limit.ts): 5 asks an hour for one visitor and 60 for
+// The lookup limit of the pulse index (lib/groundwork/lookup-limit.ts): 5 asks an hour for one visitor and 60 for
 // all, over a sliding window, in a map that stays small. Then that the server action asks it before the store, with the
 // site's own hashed address and never the address. No database, no network.
 import { test } from "node:test";

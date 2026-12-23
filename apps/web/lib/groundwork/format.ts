@@ -1,10 +1,19 @@
-// The builder index's figures as text: what the copy deck (lib/copy/groundwork.ts) and the views share. Pure: every
+// The pulse index's figures as text: what the copy deck (lib/copy/groundwork.ts) and the views share. Pure: every
 // function that needs the time takes `now` (milliseconds) as an argument and none reads the clock, so a server render
 // and a test print the same words. A value that does not read comes back as null and the deck says so in words
 // ("not read"): nothing here prints a dash for a missing figure.
 
 /** A whole number with thousands separators: "12,345". */
 export const int = (v: number): string => Math.round(v).toLocaleString("en-US");
+
+/** The short form of a count, for a tile: "643", "8.7K", "20K", "1.2M". Under a thousand it is the count itself. */
+export function compact(v: number): string {
+  const n = Math.round(v);
+  if (n < 1_000) return String(n);
+  // Rounded to a tenth under ten and to a whole number above, and 999,600 reads as a million, never as "1000K".
+  const [of, unit] = n >= 999_500 ? [n / 1_000_000, "M"] : [n / 1_000, "K"];
+  return `${of < 9.95 ? String(Math.round(of * 10) / 10) : int(of)}${unit}`;
+}
 
 /** A count with its noun: "1 commit", "2 commits", "1,204 commits". */
 export const plural = (n: number, one: string, many = `${one}s`): string => `${int(n)} ${Math.round(n) === 1 ? one : many}`;

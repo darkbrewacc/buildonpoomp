@@ -1,29 +1,29 @@
-// The builder index's background reader: the loop itself, with everything it touches handed in (the store, the
+// The pulse index's background reader: the loop itself, with everything it touches handed in (the store, the
 // sources, the scoring rule, the clock and the log), so test/groundwork-reader.test.ts runs every tick against
 // made-up answers with no database and no network. lib/groundwork/reader.ts hands it the real ones and owns the timer.
 //
 // Each tick the process asks for the lease; without it the tick does nothing. With it, the tick starts whichever of
 // these jobs is not already running, and does not wait for them, so a slow website never holds up the others:
 //
-//   market   Jupiter's verified list, whole, every 30 minutes: every listed token and its place in the reading order
-//            and which tokens have left it
-//   lookup   a token a visitor asked for: Jupiter is asked for that one address, and an address it does not know is dropped
+//   market   Jupiter's verified list, whole, every 30 minutes: every pump.fun coin on it, its place in the reading order,
+//            and which coins have left it
+//   lookup   a token a visitor asked for: Jupiter is asked for that one address, and an address it does not know is
+//            dropped. Once a day it is asked again for each token outside the list
 //   expire   once an hour, the lookups nobody asked for again in 30 days are deleted
-//   links    CoinGecko, one token at a time at its public pace: where the token's code and site are
-//   site     the project's own website, one token at a time
-//   dev      GitHub, one token at a time, within the hour's budget: commits, contributors, releases. Of CoinGecko's and
-//            of GitHub's turns, at most one in three goes to a visitor's lookup while listed tokens wait
+//   site     the coin's own website, one a tick. The coins that have none cost no request and are settled in the same tick
+//   dev      GitHub, one coin at a time, within the hour's budget, and only for a coin whose own website links to code. Of
+//            GitHub's turns, at most one in three goes to a visitor's lookup while listed coins wait
 //   icon     the token's picture, one per tick at most, stored as this site's own small copy
 //   rescore  after the list was read or the rule changed, every scored row again, a batch per tick
 //
 // Every saved fact is followed by a rescore of that token. A job that throws is caught here: the token waits, the
 // failure is logged at most once a minute as one line that names the job and the error's class, and the loop goes on.
 import {
-  CG_GAP_MS, DEV_STALE_MS, EXPIRE_EVERY_MS, GITHUB_CALLS_PER_TOKEN, ICON_STALE_MS, LEASE_MS, LIMITED_WAIT_MS, LINKS_STALE_MS, LISTED_TURNS_PER_LOOKUP, LOOKUP_KEEP_MS, LOOKUP_PEEK, MARKET_RETRY_MS, QUIET_MS, SITE_STALE_MS,
+  DEV_STALE_MS, DEV_TRIES, EXPIRE_EVERY_MS, GITHUB_CALLS_PER_TOKEN, ICON_STALE_MS, LEASE_MS, LISTED_TURNS_PER_LOOKUP, LOOKUP_KEEP_MS, LOOKUP_STALE_MS, MARKET_RETRY_MS, NO_SITE_PER_TICK, QUIET_MS, SITE_STALE_MS,
   SWEEP_BATCH, SWEEP_BUDGET_MS, confirmedBy, describeError, iconUrlOf, limiter, marketDue, metaTime, rankPriorities, repoCandidates, retryDelay, shouldLog, siteUrlOf,
   staleBefore, stillWaiting, type Failure,
 } from "./reader-rules";
-import type { Dev, Grades, Links, Market, Site, TokenRow } from "./types";
+import type { Dev, Grades, Market, Site, TokenRow } from "./types";
 
 /**
  * The gw_meta rows the reader keeps beside its lease. The lease row is the store's own (rows.ts META_KEYS.lease):
@@ -31,15 +31,18 @@ import type { Dev, Grades, Links, Market, Site, TokenRow } from "./types";
  * loop writes no second "seen" row.
  */
 export const META = {
-  /** When Jupiter's verified list was last read whole, as an ISO time. */
-  market: "market_at",
+  /**
+   * When Jupiter's verified list was last read whole for its pump.fun coins, as an ISO time. The first list kept its own
+   * time under "market_at": that one is not read, so the first process to run these rules reads the list at once.
+   */
+  market: "pump_market_at",
   /** GitHub's budget as the last answer gave it: `{ remaining, resetAt, token }`. `token` says only whether one is set. */
   github: "github",
   /** The RULES_VERSION every stored score was made with (the same key as rows.ts META_KEYS.rules). */
   rules: "rules_version",
 } as const;
 
-type Queue = "links" | "site" | "dev" | "icon";
+type Queue = "site" | "dev" | "icon";
 
 /** The store, as lib/groundwork/store.ts exports it, and the one read the rescore needs beside it. */
 export type ReaderStore = {
@@ -47,11 +50,11 @@ export type ReaderStore = {
   /** Marks every stored listed token that is not among `mints` as gone from the list. Null: the answer was too short to go by. */
   unlistMissing(mints: string[]): Promise<number | null>;
   getToken(mint: string): Promise<TokenRow | null>;
-  saveFacts(mint: string, facts: { market?: Market | null; links?: Links | null; site?: Site | null; dev?: Dev | null }, at: Date): Promise<void>;
+  saveFacts(mint: string, facts: { market?: Market | null; site?: Site | null; dev?: Dev | null }, at: Date): Promise<void>;
   saveScore(mint: string, grades: Grades, dev: Dev | null, at: Date): Promise<void>;
   saveIcon(mint: string, webp: Buffer | null, at: Date): Promise<void>;
-  nextFor(kind: Queue, staleBefore: Date, opts?: { exclude?: string[]; withoutRepo?: boolean; from?: "list" | "lookup" }): Promise<TokenRow | null>;
-  pendingLookups(limit: number): Promise<string[]>;
+  nextFor(kind: Queue, staleBefore: Date, opts?: { exclude?: string[]; from?: "list" | "lookup" }): Promise<TokenRow | null>;
+  pendingLookups(limit: number, staleBefore: Date, exclude: string[]): Promise<string[]>;
   dropLookup(mint: string): Promise<void>;
   /** Deletes the lookups nobody asked for since `before`. Says how many. */
   expireLookups(before: Date): Promise<number>;
@@ -60,6 +63,8 @@ export type ReaderStore = {
   takeLease(id: string, ttlMs: number, at: Date): Promise<boolean>;
   /** The mints of rows that have a score on file, in the order of the address, after `cursor`. */
   scoredAfter(cursor: string, limit: number): Promise<string[]>;
+  /** Takes out the stored facts the rules of now cannot go by: a source no longer read, a page read before they were. */
+  forgetRetired(): Promise<number>;
 };
 
 /** The outside, as lib/groundwork/sources.ts exports it. */
@@ -67,12 +72,10 @@ export type ReaderSources = {
   githubBudget: { remaining: number; resetAt: number };
   githubReady(calls: number): boolean;
   siteKey(u: string | null | undefined): string | null;
-  githubOwner(u: string): string | null;
   jupiterVerified(): Promise<{ mint: string; market: Market; size: number }[]>;
   jupiterOne(mint: string): Promise<Market | null>;
-  coingeckoLinks(mint: string): Promise<Links>;
-  readSite(rawUrl: string, mint: string): Promise<Site>;
-  readRepo(candidate: string, source: Dev["source"]): Promise<Omit<Dev, "confirmed"> | null>;
+  readSite(rawUrl: string, mint: string, coin: Pick<Market, "name" | "symbol"> | null): Promise<Site>;
+  readRepo(candidate: string): Promise<Omit<Dev, "confirmed"> | null>;
   readIcon(rawUrl: string): Promise<Buffer | null>;
   /** Which of the two expected failures an error is, if either (sources.ts RateLimited and Pending). */
   failureOf(error: unknown): Failure;
@@ -121,13 +124,14 @@ export function createReader(deps: ReaderDeps): Reader {
     saveScore: (mint, grades, dev, at) => gate(() => deps.store.saveScore(mint, grades, dev, at)),
     saveIcon: (mint, webp, at) => gate(() => deps.store.saveIcon(mint, webp, at)),
     nextFor: (kind, before, opts) => gate(() => deps.store.nextFor(kind, before, opts)),
-    pendingLookups: (limit) => gate(() => deps.store.pendingLookups(limit)),
+    pendingLookups: (limit, before, exclude) => gate(() => deps.store.pendingLookups(limit, before, exclude)),
     dropLookup: (mint) => gate(() => deps.store.dropLookup(mint)),
     expireLookups: (before) => gate(() => deps.store.expireLookups(before)),
     getMeta: (key) => gate(() => deps.store.getMeta(key)),
     setMeta: (key, value) => gate(() => deps.store.setMeta(key, value)),
     takeLease: (id, ttlMs, at) => gate(() => deps.store.takeLease(id, ttlMs, at)),
     scoredAfter: (cursor, limit) => gate(() => deps.store.scoredAfter(cursor, limit)),
+    forgetRetired: () => gate(() => deps.store.forgetRetired()),
   };
 
   const state = {
@@ -135,14 +139,15 @@ export function createReader(deps: ReaderDeps): Reader {
     /** Undefined: not read from gw_meta yet by this holder of the lease. Null: the list was never read. */
     marketAt: undefined as number | null | undefined,
     marketNext: 0,
-    cgNext: 0,
     expireNext: 0,
-    /** How many turns in a row each paced service gave to listed tokens since one went to a lookup. */
-    listedTurns: { links: LISTED_TURNS_PER_LOOKUP, dev: LISTED_TURNS_PER_LOOKUP },
+    /** How many turns in a row GitHub gave to listed tokens since one went to a lookup. */
+    listedTurns: LISTED_TURNS_PER_LOOKUP,
     rulesChecked: false,
     /** A rescore of every scored row that is under way. `rules`: it was started by a change of rule. */
     sweep: null as { cursor: string; rules: boolean } | null,
-    retry: { lookup: new Map<string, number>(), links: new Map<string, number>(), site: new Map<string, number>(), dev: new Map<string, number>(), icon: new Map<string, number>() },
+    retry: { lookup: new Map<string, number>(), site: new Map<string, number>(), dev: new Map<string, number>(), icon: new Map<string, number>() },
+    /** How many times in a row GitHub did not give a coin's code, by the kind of failure. */
+    devFails: new Map<string, { pending: number; other: number }>(),
     quiet: new Map<Queue, number>(),
     busy: new Map<string, Promise<void>>(),
     logged: new Map<string, number>(),
@@ -186,41 +191,39 @@ export function createReader(deps: ReaderDeps): Reader {
   const wake = () => state.quiet.clear();
 
   /** The next token of a queue, or null. A queue found empty is left alone for a few seconds. */
-  const next = async (kind: Queue, staleMs: number, withoutRepo = false): Promise<TokenRow | null> => {
+  const next = async (kind: Queue, staleMs: number): Promise<TokenRow | null> => {
     const now = deps.now();
     if ((state.quiet.get(kind) ?? 0) > now) return null;
     const exclude = stillWaiting(state.retry[kind], now);
-    const token = await store.nextFor(kind, staleBefore(now, staleMs), withoutRepo ? { exclude, withoutRepo: true } : { exclude });
+    const token = await store.nextFor(kind, staleBefore(now, staleMs), { exclude });
     if (!token) state.quiet.set(kind, now + QUIET_MS);
     return token;
   };
 
   /**
-   * The next token of a service with few turns to give. A lookup it was never read for goes first once two turns in a
-   * row went to listed tokens; otherwise the listed tokens go first, and a lookup is read only when none of them
-   * waits. So a stream of lookups never takes more than one turn in three from the list.
+   * The next token for GitHub, whose turns are few. A lookup it was never read for goes first once two turns in a row
+   * went to listed tokens; otherwise the listed tokens go first, and a lookup is read only when none of them waits. So a
+   * stream of lookups never takes more than one turn in three from the list.
    */
-  const nextTurn = async (kind: "links" | "dev", staleMs: number): Promise<{ token: TokenRow; listed: boolean } | null> => {
+  const nextTurn = async (): Promise<TokenRow | null> => {
     const now = deps.now();
-    if ((state.quiet.get(kind) ?? 0) > now) return null;
-    const exclude = stillWaiting(state.retry[kind], now);
-    const ask = (from: "list" | "lookup") => store.nextFor(kind, staleBefore(now, staleMs), { exclude, from });
-    if (state.listedTurns[kind] >= LISTED_TURNS_PER_LOOKUP) {
-      const asked = await ask("lookup");
-      if (asked) return { token: asked, listed: false };
-    }
-    const listed = await ask("list");
-    if (listed) return { token: listed, listed: true };
-    const other = await next(kind, staleMs);
-    return other ? { token: other, listed: false } : null;
-  };
-  const tookTurn = (kind: "links" | "dev", listed: boolean) => {
-    state.listedTurns[kind] = listed ? state.listedTurns[kind] + 1 : 0;
+    if ((state.quiet.get("dev") ?? 0) > now) return null;
+    const exclude = stillWaiting(state.retry.dev, now);
+    const ask = (from: "list" | "lookup") => store.nextFor("dev", staleBefore(now, DEV_STALE_MS), { exclude, from });
+    const asked = state.listedTurns >= LISTED_TURNS_PER_LOOKUP ? await ask("lookup") : null;
+    const listed = asked ? null : await ask("list");
+    const token = asked ?? listed ?? (await next("dev", DEV_STALE_MS));
+    if (token) state.listedTurns = listed ? state.listedTurns + 1 : 0;
+    return token;
   };
 
   async function checkRules() {
     const stored = await store.getMeta(META.rules);
-    if (stored !== String(deps.rulesVersion)) state.sweep = { cursor: "", rules: true };
+    if (stored !== String(deps.rulesVersion)) {
+      await store.forgetRetired();
+      state.sweep = { cursor: "", rules: true };
+      wake();
+    }
     state.rulesChecked = true;
   }
 
@@ -239,7 +242,7 @@ export function createReader(deps: ReaderDeps): Reader {
     if ((await store.unlistMissing(ranked.map((r) => r.mint))) === null) note("unlist", new ShortList());
     await store.setMeta(META.market, new Date(at).toISOString());
     state.marketAt = at;
-    // Token settings are graded from the list, so every row that has a score is scored again.
+    // Four of the five parts are graded from the list, so every row that has a score is scored again.
     state.sweep = { cursor: "", rules: state.sweep?.rules ?? false };
     wake();
   }
@@ -263,13 +266,14 @@ export function createReader(deps: ReaderDeps): Reader {
 
   async function adoptLookup() {
     const now = deps.now();
-    const waiting = stillWaiting(state.retry.lookup, now);
-    const mint = (await store.pendingLookups(LOOKUP_PEEK + waiting.length)).find((m) => !waiting.includes(m));
+    const [mint] = await store.pendingLookups(1, staleBefore(now, LOOKUP_STALE_MS), stillWaiting(state.retry.lookup, now));
     if (!mint) return;
     try {
       const market = await sources.jupiterOne(mint);
       if (!market) {
         await store.dropLookup(mint); // not a token Jupiter knows
+        // One it knew once stays as it was read, and is not asked for again until tomorrow.
+        state.retry.lookup.set(mint, now + LOOKUP_STALE_MS);
         return;
       }
       await store.saveFacts(mint, { market }, new Date(deps.now()));
@@ -288,68 +292,64 @@ export function createReader(deps: ReaderDeps): Reader {
     await store.expireLookups(new Date(now - LOOKUP_KEEP_MS));
   }
 
-  async function doLinks() {
-    if (deps.now() < state.cgNext) return;
-    const turn = await nextTurn("links", LINKS_STALE_MS);
-    if (!turn) return;
-    const { token } = turn;
-    tookTurn("links", turn.listed);
-    state.cgNext = deps.now() + CG_GAP_MS;
-    try {
-      const links = await sources.coingeckoLinks(token.mint);
-      await store.saveFacts(token.mint, { links }, new Date(deps.now()));
-      await rescore(token.mint);
-      wake();
-    } catch (error) {
-      // "Too many" is about the pace, not the token: everything waits. Any other failure sets this one token aside.
-      if (sources.failureOf(error) === "limited") state.cgNext = deps.now() + LIMITED_WAIT_MS;
-      else state.retry.links.set(token.mint, deps.now() + retryDelay("other"));
-      throw error;
-    }
-  }
-
   async function doSite() {
-    const token = await next("site", SITE_STALE_MS);
-    if (!token) return;
-    try {
-      const url = siteUrlOf(token.market, token.links);
-      const site = url ? await sources.readSite(url, token.mint) : null;
-      await store.saveFacts(token.mint, { site }, new Date(deps.now()));
-      await rescore(token.mint);
-      wake();
-    } catch (error) {
-      state.retry.site.set(token.mint, deps.now() + retryDelay("other"));
-      throw error;
+    for (let settled = 0; settled < NO_SITE_PER_TICK; settled += 1) {
+      const token = await next("site", SITE_STALE_MS);
+      if (!token) return;
+      const url = siteUrlOf(token.market);
+      try {
+        const site = url ? await sources.readSite(url, token.mint, token.market) : null;
+        // Where the site links to no code there is none to look for: that is settled here, with no call and no wait.
+        await store.saveFacts(token.mint, repoCandidates(site).length > 0 ? { site } : { site, dev: null }, new Date(deps.now()));
+        await rescore(token.mint);
+        wake();
+      } catch (error) {
+        state.retry.site.set(token.mint, deps.now() + retryDelay("other"));
+        throw error;
+      }
+      if (url) return;
     }
   }
 
   async function doDev() {
-    // With GitHub's budget spent, the tokens that have no repository to read are still graded: they need no call.
-    const ready = sources.githubReady(GITHUB_CALLS_PER_TOKEN);
-    const free = ready ? null : await next("dev", DEV_STALE_MS, true);
-    const turn = ready ? await nextTurn("dev", DEV_STALE_MS) : free ? { token: free, listed: false } : null;
-    if (!turn) return;
-    const { token } = turn;
-    const candidates = repoCandidates(token.links, token.site);
-    // Only a token with a repository to read takes a turn of GitHub's: the others cost it nothing.
-    if (candidates.length > 0) tookTurn("dev", turn.listed);
+    if (!sources.githubReady(GITHUB_CALLS_PER_TOKEN)) return;
+    const token = await nextTurn();
+    if (!token) return;
     try {
       let dev: Dev | null = null;
-      for (const candidate of candidates) {
-        const read = await sources.readRepo(candidate.url, candidate.source);
+      for (const url of repoCandidates(token.site, token.market)) {
+        const read = await sources.readRepo(url);
         if (!read) continue;
-        dev = { ...read, confirmed: confirmedBy(read, token, sources.siteKey, sources.githubOwner) };
+        dev = { ...read, confirmed: confirmedBy(read, token, sources.siteKey) };
         break;
       }
+      state.devFails.delete(token.mint);
       await store.saveFacts(token.mint, { dev }, new Date(deps.now()));
       await rescore(token.mint);
       wake();
     } catch (error) {
       const failure = sources.failureOf(error);
-      state.retry.dev.set(token.mint, deps.now() + retryDelay(failure));
+      const fails = state.devFails.get(token.mint) ?? { pending: 0, other: 0 };
+      if (failure !== "limited") fails[failure] += 1;
+      state.devFails.set(token.mint, fails);
+      if (fails.pending >= DEV_TRIES.pending || fails.other >= DEV_TRIES.other) await giveUpDev(token);
+      else state.retry.dev.set(token.mint, deps.now() + retryDelay(failure, fails.pending));
       // GitHub still counting a repository's commits is the expected first answer, not a failure worth a line.
       if (failure !== "pending") throw error;
     }
+  }
+
+  /**
+   * GitHub never finished answering for a coin's code. It is asked again tomorrow, and the coin is scored without code
+   * meanwhile, so one repository never holds back a whole score. Code that was read before stays, with its own time.
+   */
+  async function giveUpDev(token: TokenRow) {
+    state.devFails.delete(token.mint);
+    state.retry.dev.set(token.mint, deps.now() + DEV_STALE_MS);
+    if (token.devAt !== null) return;
+    await store.saveFacts(token.mint, { dev: null }, new Date(deps.now()));
+    await rescore(token.mint);
+    wake();
   }
 
   async function doIcon() {
@@ -390,12 +390,14 @@ export function createReader(deps: ReaderDeps): Reader {
     } catch (error) {
       note("status", error);
     }
-    if (!state.rulesChecked) kick("rules", checkRules);
-    kick("market", refreshMarket);
+    // One after the other: both may write many rows in one statement, and two such statements at once can lock each other out.
+    kick("market", async () => {
+      if (!state.rulesChecked) await checkRules();
+      await refreshMarket();
+    });
     if (state.sweep) kick("rescore", sweepSome);
     kick("lookup", adoptLookup);
     kick("expire", expire);
-    kick("links", doLinks);
     kick("site", doSite);
     kick("dev", doDev);
     kick("icon", doIcon);

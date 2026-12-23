@@ -1,4 +1,4 @@
-// The builder index's reads for the site: one page of the list and one token's report, from gw_tokens and gw_meta
+// The pulse index's reads for the site: one page of the list and one token's report, from gw_tokens and gw_meta
 // (packages/db/migrations/0010_groundwork.sql). Server only. A page view asks no outside service anything: everything
 // here is a row the background reader stored. Cached like lib/scan-read.ts ("use cache"), under the tag "groundwork".
 // A read that fails answers "down" and the page prints no figure: never a guess.
@@ -15,11 +15,12 @@ import { houseWords } from "../scan-read";
 import { databaseConfigured, transaction, type Tx } from "../server/db";
 import { shortMint } from "./format";
 import { lettersOf, reportPath, toneOf } from "./list";
-import { META_KEYS, coingeckoPage, fromInside, githubPage, httpsLink, isoOf, malformedFacts, searchWords, toTokenRow, verdictParam, type DbTokenRow } from "./rows";
-import { grade } from "./score";
-import { LISTED } from "./store";
+import { bornOf, openedOf, siteUrlOf, socialsOf, wholeHost } from "./reader-rules";
+import { META_KEYS, fromInside, githubPage, httpsLink, isoOf, malformedFacts, pumpPage, searchWords, toTokenRow, verdictParam, type DbTokenRow } from "./rows";
+import { grade, launchedOn } from "./score";
+import { HELD, LISTED } from "./store";
 import {
-  CRITERIA, INDEX_BATCH, INDEX_FILTERS, type Check, type Grades, type IndexCounts, type IndexList, type IndexPage, type IndexReport, type IndexTile, type TokenRow, type Verdict,
+  CRITERIA, INDEX_BATCH, INDEX_FILTERS, PUMP_FUN, VERDICTS, type Check, type Grades, type IndexCounts, type IndexList, type IndexPage, type IndexReport, type IndexTile, type TokenRow, type Verdict,
 } from "./types";
 
 /** The tag every read of the index carries. */
@@ -38,20 +39,22 @@ const snapshot = <T>(work: (q: Tx) => Promise<T>): Promise<T> => transaction(asy
 });
 
 type ListRow = DbTokenRow;
-const COLUMNS = `t.mint, t.symbol, t.name, t.priority, t.score, t.verdict, t.commits90, t.pushed_at, t.confirmed, t.weeks, t.contributors,
-         t.market, t.links, t.site, t.dev, t.market_at, t.links_at, t.site_at, t.dev_at, t.scored_at, t.icon IS NOT NULL AS has_icon`;
-// The list, its counts and a search by name or ticker hold the tokens on Jupiter's verified list and no other (LISTED,
-// store.ts). A visitor's lookup and a token that left the list are found by their whole address only. $1: the verdict, or NULL for all. $2: the search
+const COLUMNS = `t.mint, t.symbol, t.name, t.priority, t.score, t.verdict, t.commits90, t.pushed_at, t.confirmed, t.weeks,
+         t.market, t.site, t.dev, t.market_at, t.site_at, t.dev_at, t.scored_at, t.icon IS NOT NULL AS has_icon`;
+// The list, its counts and a search by name or ticker hold the pump.fun coins on Jupiter's verified list and no other
+// (LISTED, store.ts). A visitor's lookup and a coin that left the list are found by their whole address only, and a row
+// of the first list is not found at all until it is read again (HELD). A row still under a verdict of the first rules
+// counts as not read yet. $1: the verdict, or NULL for all. $2: the search
 // words ('' for none), matched inside the name and the ticker without case, or as the whole address.
-const MATCH = `(${LISTED} OR t.mint = $2)
-     AND ($1::text IS NULL OR t.verdict = $1)
+const MATCH = `(${LISTED} OR (t.mint = $2 AND ${HELD}))
+     AND ($1::text IS NULL OR t.verdict = $1 OR ($1 = 'scanning' AND t.verdict = 'nocode'))
      AND ($2 = '' OR position(lower($2) in lower(t.name)) > 0 OR position(lower($2) in lower(t.symbol)) > 0 OR t.mint = $2)`;
 const ORDER = "ORDER BY t.score DESC NULLS LAST, t.priority DESC, t.mint";
 const COUNTS_SQL = `SELECT t.verdict, count(*)::int AS n FROM gw_tokens t WHERE ${LISTED} GROUP BY t.verdict`;
 const TOTAL_SQL = `SELECT count(*)::int AS n FROM gw_tokens t WHERE ${MATCH}`;
 const PAGE_SQL = `SELECT ${COLUMNS} FROM gw_tokens t WHERE ${MATCH} ${ORDER} LIMIT $3 OFFSET $4`;
-const HELD_SQL = "SELECT EXISTS (SELECT 1 FROM gw_tokens t WHERE t.mint = $1) AS held";
-const ONE_SQL = `SELECT ${COLUMNS} FROM gw_tokens t WHERE t.mint = $1`;
+const HELD_SQL = `SELECT EXISTS (SELECT 1 FROM gw_tokens t WHERE t.mint = $1 AND ${HELD}) AS held`;
+const ONE_SQL = `SELECT ${COLUMNS} FROM gw_tokens t WHERE t.mint = $1 AND ${HELD}`;
 // The time of the read (inside the snapshot now() is when it began) and when a reader last took or renewed its lease.
 const STAND_SQL = "SELECT now() AS read_at, (SELECT m.updated_at FROM gw_meta m WHERE m.key = $1) AS seen_at";
 type StandRow = { read_at: Date; seen_at: Date | null };
@@ -59,8 +62,8 @@ type StandRow = { read_at: Date; seen_at: Date | null };
 const countsOf = (rows: { verdict: string; n: number }[]): IndexCounts => {
   const counts = Object.fromEntries(INDEX_FILTERS.map((f) => [f, 0])) as IndexCounts;
   for (const r of rows) {
-    if (r.verdict === "all" || !Object.hasOwn(counts, r.verdict)) continue;
-    counts[r.verdict as Verdict] = Number(r.n);
+    const verdict: Verdict = VERDICTS.find((v) => v === r.verdict) ?? "scanning";
+    counts[verdict] += Number(r.n);
     counts.all += Number(r.n);
   }
   return counts;
@@ -73,20 +76,23 @@ function noteMalformed(rows: ListRow[]): void {
 }
 
 /** One token as a row of the list may show it. The verdict and the score are the stored ones the list is ordered by; the five criteria are graded from the stored facts. */
-function tileOf(row: TokenRow, contributors: number | null, grades: Grades, words: HouseWords | null): IndexTile {
+function tileOf(row: TokenRow, grades: Grades, words: HouseWords | null): IndexTile {
   const name = shownName(row.name, words) ?? shortMint(row.mint);
   const ticker = shownSymbol(row.symbol, words);
   const scores = new Map(grades.criteria.map((c) => [c.key, c.score]));
+  const born = bornOf(row.market);
   return {
-    mint: row.mint, href: reportPath(row.mint), name, ticker, listed: row.market ? row.market.verified : null, letters: lettersOf(name, ticker), tone: toneOf(row.mint), icon: row.hasIcon,
-    verdict: row.verdict, score: row.score, commits90: row.commits90, contributors: row.weeks !== null && typeof contributors === "number" ? contributors : null, pushedAt: row.pushedAt, weeks: row.weeks, confirmed: row.confirmed,
+    mint: row.mint, href: reportPath(row.mint), name, ticker, listed: row.market ? row.market.verified && row.market.launchpad === PUMP_FUN : null, launchedOn: row.market ? launchedOn(row.market) : null,
+    letters: lettersOf(name, ticker), tone: toneOf(row.mint), icon: row.hasIcon,
+    verdict: row.verdict, score: row.score, holders: row.market?.holders ?? null, traders24h: row.market?.traders24h ?? null, openedAt: openedOf(row.market), bornAt: born?.at ?? null, born: born?.from ?? null,
+    commits90: row.commits90, pushedAt: row.pushedAt, weeks: row.weeks, confirmed: row.confirmed,
     criteria: CRITERIA.map((key) => ({ key, score: scores.get(key) ?? null })),
   };
 }
 
 /**
  * One page of the list: up to INDEX_BATCH tokens from `page.from`, highest score first, with the count of each
- * filter and of what this filter and these words match, all out of one snapshot. Only tokens on the verified list are
+ * filter and of what this filter and these words match, all out of one snapshot. Only pump.fun coins on the verified list are
  * in it, unless the words are the whole address of another token the index holds: that one row comes back alone. A `from` past the end reads the
  * last page, and the page that comes back names the row it really starts at. Words that are a whole token address
  * the index does not hold come back as `unknownMint`, so the page can offer to read it.
@@ -118,7 +124,7 @@ export async function readIndexList(page: IndexPage): Promise<IndexList> {
     noteMalformed(read.rows);
     const tiles = read.rows.map((r) => {
       const row = toTokenRow(r);
-      return tileOf(row, r.contributors, grade(row, nowMs), list);
+      return tileOf(row, grade(row, nowMs), list);
     });
     cacheLife(FRESH);
     return {
@@ -182,15 +188,19 @@ export async function readIndexReport(mint: string): Promise<IndexReport> {
     noteMalformed([read.row]);
     const row = toTokenRow(read.row);
     const grades = grade(row, read.stand.read_at.getTime());
+    const { x, telegram, discord } = socialsOf(row.market);
+    // The coin's own website only: a social page or a market page it names instead is no source of this index.
+    const own = siteUrlOf(row.market);
+    const website = own === null ? null : httpsLink(row.site?.url) ?? httpsLink(own);
     cacheLife(FRESH);
     return {
-      state: "ok", tile: tileOf(row, read.row.contributors, grades, list), grades: printable(grades, list),
+      state: "ok", tile: tileOf(row, grades, list), grades: printable(grades, list),
       sources: {
-        website: httpsLink(row.site?.url) ?? httpsLink(row.market?.website) ?? httpsLink(row.links?.cgHomepage),
-        repository: githubPage(row.dev?.url), coingecko: coingeckoPage(row.links?.cgId),
+        website, repository: githubPage(row.dev?.url), x: x?.href ?? null, telegram, discord, pumpfun: pumpPage(row.mint, row.market?.launchpad),
       },
+      plainSite: own !== null && website === null ? { host: shownHost(wholeHost(row.site?.url ?? own), list) } : null,
       repos: (Array.isArray(row.dev?.repos) ? row.dev.repos : []).map((r) => shownRepo(r, list)).filter((r): r is string => r !== null),
-      times: { market: row.marketAt, links: row.linksAt, site: row.siteAt, dev: row.devAt, scored: row.scoredAt },
+      times: { market: row.marketAt, site: row.siteAt, dev: row.devAt, scored: row.scoredAt },
       readAt: read.stand.read_at.toISOString(),
     };
   } catch (error) {

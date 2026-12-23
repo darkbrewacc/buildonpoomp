@@ -89,9 +89,9 @@ test("the milestone coins say what the vault does, never a price", () => {
 });
 
 // Home has three faces, one for each state of the switches: the pitch with these coins, the strip over the coin
-// scanner's list, and (the owner's change of 2026-12-23) the strip over the builder index. The first two are held to
+// scanner's list, and (the owner's change of 2026-12-23) the strip over the pulse index. The first two are held to
 // their text as it was before the third came.
-test("the builder index's branch comes first in home and leaves the other two as they were", () => {
+test("the pulse index's branch comes first in home and leaves the other two as they were", () => {
   const home = readFileSync("components/panels/home/HomePanel.tsx", "utf8");
   const [index, list, pitch] = ["if (index !== undefined) {", "if (list !== undefined) {", "<HomeViews"].map((mark) => home.indexOf(mark));
   assert.ok(index > 0 && list > index && pitch > list);

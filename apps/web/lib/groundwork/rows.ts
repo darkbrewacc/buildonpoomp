@@ -1,9 +1,9 @@
-// The builder index's rows, between PostgreSQL and the shapes of types.ts (packages/db/migrations/0010_groundwork.sql).
+// The pulse index's rows, between PostgreSQL and the shapes of types.ts (packages/db/migrations/0010_groundwork.sql).
 // Pure: no database, no clock and no server-only import, so the store (store.ts), the site's reads (read.ts), the
 // local demo seed (scripts/seed-groundwork-demo.ts) and the tests (test/groundwork-store.test.ts) all share one
 // mapping. The SQL itself is in store.ts and read.ts; nothing here builds a statement.
 import { isAddress } from "../base58";
-import { VERDICTS, type Dev, type Grades, type IndexFilter, type Links, type Market, type Site, type TokenRow, type Verdict } from "./types";
+import { PUMP_FUN, VERDICTS, type Dev, type Grades, type IndexFilter, type Market, type Site, type TokenRow, type Verdict } from "./types";
 
 // ---- the named values of gw_meta ------------------------------------------------------------------------------------
 /**
@@ -25,9 +25,9 @@ export const ICON_MAX_BYTES = 65_536;
 /** The columns the store and the reads select: every one but the picture's bytes, which only the picture route reads. */
 export type DbTokenRow = {
   mint: string; symbol: string; name: string; priority: number; score: number | null; verdict: string; commits90: number | null;
-  pushed_at: Date | string | null; confirmed: boolean | null; weeks: unknown; contributors: number | null;
-  market: unknown; links: unknown; site: unknown; dev: unknown;
-  market_at: Date | string | null; links_at: Date | string | null; site_at: Date | string | null; dev_at: Date | string | null; scored_at: Date | string | null;
+  pushed_at: Date | string | null; confirmed: boolean | null; weeks: unknown;
+  market: unknown; site: unknown; dev: unknown;
+  market_at: Date | string | null; site_at: Date | string | null; dev_at: Date | string | null; scored_at: Date | string | null;
   has_icon: boolean;
 };
 
@@ -52,43 +52,51 @@ const isFlag = (v: unknown): v is boolean => typeof v === "boolean";
 const isTexts = (v: unknown): v is string[] => Array.isArray(v) && v.every(isText);
 const orNull = (is: (v: unknown) => boolean) => (v: unknown): boolean => v === null || v === undefined || is(v);
 const FACTS = {
-  market: (f: Json) => isText(f.symbol) && isText(f.name) && isFlag(f.verified) && [f.icon, f.website, f.twitter, f.firstPoolAt].every(orNull(isText)) &&
-    [f.mintDisabled, f.freezeDisabled].every(orNull(isFlag)) && [f.holders, f.topHoldersPct].every(orNull(isNumber)),
-  links: (f: Json) => isTexts(f.cgRepos) && [f.cgId, f.cgHomepage].every(orNull(isText)),
-  site: (f: Json) => isText(f.url) && isFlag(f.ok) && isNumber(f.textLen) && isTexts(f.githubLinks) && isFlag(f.mentionsMint) && orNull(isNumber)(f.status) && [f.docsLink, f.error].every(orNull(isText)),
+  market: (f: Json) => isText(f.symbol) && isText(f.name) && isFlag(f.verified) && [f.icon, f.website, f.twitter, f.firstPoolAt, f.launchpad, f.graduatedAt, f.telegram, f.discord].every(orNull(isText)) &&
+    [f.mintDisabled, f.freezeDisabled].every(orNull(isFlag)) && [f.holders, f.topHoldersPct, f.traders24h, f.creatorCoins, f.creatorPct].every(orNull(isNumber)),
+  site: (f: Json) => isText(f.url) && isFlag(f.ok) && isNumber(f.textLen) && isTexts(f.githubLinks) && isFlag(f.mentionsMint) && [f.parked, f.namesCoin].every(orNull(isFlag)) && orNull(isNumber)(f.status) && [f.docsLink, f.error].every(orNull(isText)),
   dev: (f: Json) => [f.repo, f.url, f.createdAt, f.pushedAt].every(isText) && (f.source === "coingecko" || f.source === "website") && isFlag(f.fork) && isFlag(f.confirmed) && isNumber(f.stars) &&
     isTexts(f.repos) && Array.isArray(f.weeks) && f.weeks.every((w) => Array.isArray(w) && w.length === 2 && w.every(isNumber)) &&
-    [f.license, f.homepage].every(orNull(isText)) && [f.contributors, f.releases12m].every(orNull(isNumber)),
+    [f.license, f.homepage].every(orNull(isText)),
 } as const;
 export type FactName = keyof typeof FACTS;
 const FACT_NAMES = Object.keys(FACTS) as FactName[];
 const reads = (name: FactName, v: unknown): boolean => v !== null && typeof v === "object" && !Array.isArray(v) && FACTS[name](v as Json);
 /** The stored facts of a row that do not hold what types.ts says. NULL is not one of them: it says "read, and there is none". */
 export const malformedFacts = (r: Pick<DbTokenRow, FactName>): FactName[] => FACT_NAMES.filter((name) => r[name] !== null && r[name] !== undefined && !reads(name, r[name]));
+/** Code whose link came from CoinGecko, which the index no longer reads: well formed, and not used (store.ts, forgetRetired, takes it out). */
+const retiredDev = (v: unknown): boolean => v !== null && typeof v === "object" && (v as Json).source === "coingecko";
+/** The market fact with every field there: one an older reader left out is null, as types.ts has it. */
+const marketOf = (v: unknown): Market | null => (v === null || v === undefined ? null : typeof v !== "object" ? (v as Market) : { ...NO_MARKET, ...(v as Market) });
+const NO_MARKET = {
+  icon: null, website: null, twitter: null, holders: null, firstPoolAt: null, mintDisabled: null, freezeDisabled: null, topHoldersPct: null,
+  launchpad: null, graduatedAt: null, telegram: null, discord: null, traders24h: null, creatorCoins: null, creatorPct: null,
+} as const;
 /** The 52 weeks of commits, or null when the column does not hold exactly 52 whole counts. */
 export function weeksOf(v: unknown): number[] | null {
   if (!Array.isArray(v) || v.length !== 52) return null;
   const out = v.map((n) => wholeOrNull(n));
   return out.every((n): n is number => n !== null && n >= 0) ? out : null;
 }
+/** A word that is no verdict now ("nocode", of the first rules, among them) reads as not read yet. */
 const verdictOf = (v: unknown): Verdict => ((VERDICTS as readonly unknown[]).includes(v) ? (v as Verdict) : "scanning");
 
 /**
  * One row of gw_tokens as the rest of the index takes it. A column that does not read is null (not read), never a
- * guess. A JSON fact that does not hold what types.ts says is not read either: the fact and its time are null. When it
- * is one the grading reads (all but the links), so is everything that was made from the grading, and the token as a
- * whole reads as not read yet until the reader comes round to it again. One such row never stops a list, a report or
- * a rescore.
+ * guess. A JSON fact that does not hold what types.ts says is not read either: the fact and its time are null, and so is
+ * everything that was made from the grading, and the token as a whole reads as not read yet until the reader comes round
+ * to it again. One such row never stops a list, a report or a rescore. A row under a verdict of the first rules, and one
+ * whose code was found on CoinGecko, read as not read yet in the same way.
  */
 export function toTokenRow(r: DbTokenRow): TokenRow {
   const bad = malformedFacts(r);
   const row = rowOf(r);
-  if (bad.length === 0) return row;
+  if (retiredDev(r.dev) && !bad.includes("dev")) bad.push("dev");
+  if (bad.length === 0) return row.verdict === "scanning" ? { ...row, score: null } : row;
   for (const name of bad) {
     row[name] = null;
     row[`${name}At`] = null;
   }
-  if (bad.every((name) => name === "links")) return row;
   return { ...row, score: null, verdict: "scanning", commits90: null, pushedAt: null, confirmed: null, weeks: null };
 }
 function rowOf(r: DbTokenRow): TokenRow {
@@ -96,8 +104,8 @@ function rowOf(r: DbTokenRow): TokenRow {
   return {
     mint: r.mint, symbol: typeof r.symbol === "string" ? r.symbol : "", name: typeof r.name === "string" ? r.name : "", priority: wholeOrNull(r.priority) ?? 0,
     score: wholeOrNull(r.score), verdict: verdictOf(r.verdict), commits90: wholeOrNull(r.commits90), pushedAt: isoOf(r.pushed_at), confirmed: typeof r.confirmed === "boolean" ? r.confirmed : null,
-    weeks: weeksOf(r.weeks), market: fact<Market>(r.market), links: fact<Links>(r.links), site: fact<Site>(r.site), dev: fact<Dev>(r.dev),
-    marketAt: isoOf(r.market_at), linksAt: isoOf(r.links_at), siteAt: isoOf(r.site_at), devAt: isoOf(r.dev_at), scoredAt: isoOf(r.scored_at), hasIcon: r.has_icon === true,
+    weeks: weeksOf(r.weeks), market: marketOf(r.market), site: fact<Site>(r.site), dev: fact<Dev>(r.dev),
+    marketAt: isoOf(r.market_at), siteAt: isoOf(r.site_at), devAt: isoOf(r.dev_at), scoredAt: isoOf(r.scored_at), hasIcon: r.has_icon === true,
   };
 }
 
@@ -105,7 +113,7 @@ function rowOf(r: DbTokenRow): TokenRow {
 export const jsonParam = (v: object | null | undefined): string | null => (v === null || v === undefined ? null : JSON.stringify(v));
 
 // ---- the columns made from a grading --------------------------------------------------------------------------------
-export type ScoreColumns = { score: number | null; verdict: Verdict; commits90: number | null; pushedAt: Date | null; confirmed: boolean | null; weeks: number[] | null; contributors: number | null };
+export type ScoreColumns = { score: number | null; verdict: Verdict; commits90: number | null; pushedAt: Date | null; confirmed: boolean | null; weeks: number[] | null };
 
 /**
  * The 52 weekly counts of a repository's history, oldest first. GitHub answers with 52 weeks or, for a repository
@@ -121,16 +129,18 @@ export function weeklyCounts(weeks: Dev["weeks"] | null | undefined): number[] |
 /**
  * What gw_tokens keeps beside the facts so the list can be ordered, filtered and printed without opening the JSON.
  * The score, the verdict and the 90 day count are the grading's own (lib/groundwork/score.ts): nothing is worked out
- * again here. With no public code, every column about code is null (not read), never zero.
+ * again here. With no public code read, or none the grading counts (its 90 day count is then null), every column about
+ * code is null, never zero.
  */
-export function scoreColumns(grades: Grades, dev: Dev | null): ScoreColumns {
+export function scoreColumns(grades: Grades, read: Dev | null): ScoreColumns {
+  const dev = grades.commits90 === null ? null : read;
   const pushed = dev ? Date.parse(dev.pushedAt) : Number.NaN;
   const count = (n: number | null | undefined) => (typeof n === "number" && Number.isFinite(n) && n >= 0 ? Math.round(n) : null);
   return {
     score: grades.score === null || !Number.isFinite(grades.score) ? null : Math.max(0, Math.min(100, Math.round(grades.score))),
     verdict: verdictOf(grades.verdict), commits90: count(grades.commits90),
     pushedAt: Number.isFinite(pushed) ? new Date(pushed) : null, confirmed: dev ? dev.confirmed === true : null,
-    weeks: dev ? weeklyCounts(dev.weeks) : null, contributors: dev ? count(dev.contributors) : null,
+    weeks: dev ? weeklyCounts(dev.weeks) : null,
   };
 }
 
@@ -185,8 +195,8 @@ export function httpsLink(u: unknown): string | null {
     return null;
   }
 }
-/** CoinGecko's page for a coin id as its API names it (lower case letters, digits, dashes, dots, underscores). Null: no id, or not one. */
-export const coingeckoPage = (cgId: unknown): string | null => (typeof cgId === "string" && /^[a-z0-9][a-z0-9._-]{0,99}$/.test(cgId) ? `https://www.coingecko.com/en/coins/${cgId}` : null);
+/** A coin's page on pump.fun, for a coin Jupiter's list says launched there. Null for any other token. */
+export const pumpPage = (mint: string, launchpad: string | null | undefined): string | null => (launchpad === PUMP_FUN && isAddress(mint) ? `https://pump.fun/coin/${mint}` : null);
 /** A repository's page on GitHub from its address, when it is one: https, github.com, an owner and at most a name. */
 export function githubPage(u: unknown): string | null {
   const link = httpsLink(u);

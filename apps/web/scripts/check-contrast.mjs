@@ -66,10 +66,10 @@ add("deep", "mint-soft", 4.5, "quiet button, tag");
 add("deep", "cream", 4.5, "tile on a coloured field");
 add("muted-light", "green-light", 4.5, "disabled quiet button on the pill green");
 add("muted-light", "mint-soft", 4.5, "disabled quiet button, chip label");
-// The builder index: a paper sheet of mint-pale tiles, mint-soft under a fine pointer (--active), and a token's report.
-for (const f of ["mint-pale", "paper", "mint-soft"]) add("doodle-light", f, 3, "commit bars on a tile, the report and a hovered tile (non-text)");
+// The pulse index: a paper sheet of mint-pale tiles, mint-soft under a fine pointer (--active), and a token's report.
+for (const f of ["mint-pale", "paper", "mint-soft"]) add("doodle-light", f, 3, "score bars on a tile, commit bars on the report, a hovered tile (non-text)");
 for (const v of ["positive", "negative", "warning", "neutral"]) add(`pill-${v}-ink`, `pill-${v}-bg`, 4.5, `score badge, ${v} pair`);
-for (const f of ["mint-pale", "mint-soft"]) { add("deep", f, 4.5, "score badge with no fill, a tile's name and verdict"); add("muted-light", f, 4.5, "a tile's ticker and newest push"); }
+for (const f of ["mint-pale", "mint-soft"]) { add("deep", f, 4.5, "score badge with no fill, a tile's name and verdict"); add("muted-light", f, 4.5, "a tile's ticker and facts"); }
 add("muted-deep", "deep", 4.5, "the count in the current filter");
 
 let bad = 0;

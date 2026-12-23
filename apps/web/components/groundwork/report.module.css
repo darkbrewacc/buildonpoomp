@@ -7,8 +7,8 @@
 @media (min-width: 52.001em) { .report { margin-bottom: calc(var(--space-3) - var(--panel-pad)); } }
 .report p { max-width: none; }
 
-/* The verdict's fill, for its pill and for the band behind the chart's last 90 days. No code found, and not read
-   yet, have an edge and no fill. */
+/* The verdict's fill, for its pill and for the band behind the chart's last 90 days. Not read yet has an
+   edge and no fill. */
 .verdict, .year { --v-bg: transparent; --v-ink: var(--ink); }
 .verdict[data-verdict="active"], .year[data-verdict="active"] { --v-bg: var(--pill-positive-bg); --v-ink: var(--pill-positive-ink); }
 .verdict[data-verdict="some"], .year[data-verdict="some"] { --v-bg: var(--pill-neutral-bg); --v-ink: var(--pill-neutral-ink); }
@@ -23,8 +23,8 @@
 /* ---- the verdict, what was found, the score ---- */
 .top { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "verdict score" "finding score"; align-items: center; gap: var(--space-2) var(--space-5); }
 .verdict { grid-area: verdict; justify-self: start; padding: var(--space-1) var(--space-4); border: 2px solid var(--v-bg); border-radius: var(--radius-round); background: var(--v-bg); color: var(--v-ink); font-size: var(--fs-section); font-weight: 600; line-height: 1.4; }
-.verdict[data-verdict="nocode"], .verdict[data-verdict="scanning"] { border-color: var(--line); }
-.finding { grid-area: finding; font-size: var(--fs-body); line-height: 1.45; }
+.verdict[data-verdict="scanning"] { border-color: var(--line); }
+.finding { grid-area: finding; text-wrap: pretty; font-size: var(--fs-body); line-height: 1.45; }
 .score { grid-area: score; display: grid; justify-items: end; gap: var(--space-1); }
 .scoreFigure { font-family: var(--font-display); font-size: var(--step-head); font-weight: 700; line-height: 0.92; letter-spacing: var(--track-display); font-variant-numeric: tabular-nums; }
 .scoreOf { color: var(--muted); font-size: var(--step-small); line-height: 1.3; white-space: nowrap; }
@@ -46,6 +46,8 @@
 .bar[data-recent] { background: var(--ink); }
 .bar[data-zero] { justify-self: center; width: min(100%, var(--space-1)); height: var(--space-1); }
 .peak { position: absolute; left: 50%; bottom: calc(100% + var(--space-1)); transform: translateX(-50%); color: var(--ink); font-size: var(--step-small); font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
+/* The newest week at the chart's edge: its figure stays inside. */
+.bar:nth-last-child(3) .peak { left: auto; right: var(--space-1); transform: none; }
 .axis { grid-row: 2; padding-bottom: var(--space-1); font-size: var(--step-small); line-height: 1.3; white-space: nowrap; }
 .axis[data-at="start"] { grid-column: 1 / var(--recent); justify-self: start; color: var(--muted); }
 .axis[data-at="recent"] { grid-column: var(--recent) / -1; justify-self: center; color: var(--ink); font-weight: 600; }
@@ -83,12 +85,16 @@
 /* ---- the sources, the address ---- */
 .sourcesHead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--space-5); }
 .out { display: inline-flex; align-items: center; min-width: var(--target); min-height: var(--target); color: var(--ink); font-weight: 600; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 0.2em; overflow-wrap: anywhere; transition: text-decoration-color var(--t-hover) ease; }
-.sources { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: 0 var(--space-4); margin: 0; font-size: var(--step-small); line-height: 1.3; }
+.sources { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0 var(--space-4); margin: 0; font-size: var(--step-small); line-height: 1.3; }
+/* With a repository there are four: the last holds up to four links, and has the room to keep them on one line. */
+@media (min-width: 52.001em) { .sources:has(> :nth-child(4)) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 0.9fr) minmax(0, 1.8fr); } }
 .source { display: grid; grid-template-rows: auto minmax(var(--target), auto) auto; align-content: start; min-width: 0; }
 .source dt, .when, .address dt { color: var(--muted); }
 .source dd { margin: 0; min-width: 0; }
 .sourceLink { display: flex; align-items: center; font-weight: 600; overflow-wrap: anywhere; }
 .sourceLink .out { min-width: 0; }
+.pages { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); font-weight: 600; }
+.pages > :not(.out) { align-self: center; }
 .address { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-3); margin: 0; font-size: var(--step-small); }
 .address dd { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); min-width: 0; margin: 0; }
 .mint { min-width: 0; font-size: var(--step-small); font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; text-wrap: balance; }
@@ -114,7 +120,7 @@
 
 /* ---- an upright tablet and a phone ---- */
 @media (max-width: 52em) {
-  .sources { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3) var(--space-4); }
+  .sources { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3) var(--space-4); }
 }
 @media (max-width: 40em) {
   .top { grid-template-areas: "verdict score" "finding finding"; gap: var(--space-2) var(--space-3); }

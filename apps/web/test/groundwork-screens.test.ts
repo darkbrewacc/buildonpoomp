@@ -1,4 +1,4 @@
-// The builder index's screens, as far as source text and pure functions can show: which of the two lists has home for
+// The pulse index's screens, as far as source text and pure functions can show: which of the two lists has home for
 // each pair of switches, where the coin scanner's list goes when it is not home, and that every way in and out of it
 // follows the one helper (lib/scan-link.ts). What a browser draws is not checked here.
 //   npm test   (with no NEXT_PUBLIC_* in the environment)
@@ -10,9 +10,15 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { ALL as DECK_LINES, CRITERIA_COPY } from "../lib/copy/groundwork";
+import { ALL as HOME_LINES, INDEX, STRIP, oldShort, rowFacts, walletsShort } from "../lib/copy/groundwork-screens-home";
+import { ALL as REPORT_LINES } from "../lib/copy/groundwork-screens-report";
 import { WIRING } from "../lib/copy/groundwork-screens-wiring";
 import { listPath, parsePage } from "../lib/scan";
-import type { IndexTile, Verdict } from "../lib/groundwork/types";
+import { grade } from "../lib/groundwork/score";
+import { CRITERIA, type IndexReport, type IndexTile, type Market, type Site, type Verdict } from "../lib/groundwork/types";
+
+type FullReport = Extract<IndexReport, { state: "ok" }>;
 
 const read = (file: string) => readFileSync(file, "utf8");
 /** A file without its comment lines, so a rule about code is not met or broken by a sentence about it. */
@@ -41,26 +47,26 @@ function addressesWith(env: Record<string, string>): Record<string, unknown> {
   return JSON.parse(run.stdout.trim().split("\n").at(-1) as string);
 }
 const SCANNER = { NEXT_PUBLIC_SCANNER_ENABLED: "true" };
-const INDEX = { NEXT_PUBLIC_GROUNDWORK_ENABLED: "true" };
+const INDEX_ON = { NEXT_PUBLIC_GROUNDWORK_ENABLED: "true" };
 const MINT = "So11111111111111111111111111111111111111112";
 
 // ---- where the coin scanner's list lives ------------------------------------------------------------------------------
-test("the coin scanner's list: home with its switch alone, /scan with the builder index on too, and one answer everywhere", () => {
+test("the coin scanner's list: home with its switch alone, /scan with the pulse index on too, and one answer everywhere", () => {
   const alone = addressesWith(SCANNER);
   assert.deepEqual(alone, {
     href: null, path: "/", board: { href: "#top", label: "coin scanner" }, home: "/",
     first: "/", curve: "/?show=curve", older: `/?show=curve&after=900.${MINT}`, newest: "/?show=curve",
     pin: `/?show=curve&from=900.${MINT}`, coin: `/scan/${MINT}`,
   }, "the scanner's switch alone: every address as it was");
-  assert.deepEqual(addressesWith({ ...SCANNER, ...INDEX }), {
+  assert.deepEqual(addressesWith({ ...SCANNER, ...INDEX_ON }), {
     href: "/scan", path: "/scan", board: { href: "/scan", label: "coin scanner" }, home: "/scan",
     first: "/scan", curve: "/scan?show=curve", older: `/scan?show=curve&after=900.${MINT}`, newest: "/scan?show=curve",
     pin: `/scan?show=curve&from=900.${MINT}`, coin: `/scan/${MINT}`,
   }, "both switches: every page of the list is an address of /scan, and a coin's view stays where it was");
-  const index = addressesWith(INDEX);
+  const index = addressesWith(INDEX_ON);
   assert.deepEqual([index.href, index.board, index.path], [null, null, "/"], "the index alone: there is no scanner to link to");
   // a refused mainnet switches both off, so there is no list to link to either
-  const refused = addressesWith({ ...SCANNER, ...INDEX, NEXT_PUBLIC_CLUSTER: "mainnet-beta" });
+  const refused = addressesWith({ ...SCANNER, ...INDEX_ON, NEXT_PUBLIC_CLUSTER: "mainnet-beta" });
   assert.deepEqual([refused.href, refused.board], [null, null]);
 });
 
@@ -101,7 +107,7 @@ test("the 404 speaks of the index only while the index has home", () => {
 
 // ---- the pieces a row and a report share (components/groundwork/parts.tsx) ---------------------------------------------
 type Parts = {
-  Pulse: (p: { weeks: number[] | null; className?: string }) => ReactElement | null;
+  PartBars: (p: { criteria: IndexTile["criteria"]; className?: string }) => ReactElement | null;
   TokenPic: (p: { tile: Pick<IndexTile, "mint" | "letters" | "tone" | "icon">; size: "row" | "report" }) => ReactElement;
   ScoreBadge: (p: { verdict: Verdict; score: number | null }) => ReactElement | null;
 };
@@ -111,37 +117,89 @@ const parts = (): Parts => {
   require.extensions[".css"] = (module) => { module.exports = new Proxy({}, { get: (_, name) => (name === "__esModule" ? false : String(name)) }); };
   return require("../components/groundwork/parts.tsx") as Parts;
 };
-/** The height of each bar, out of the strip's one path. */
+/** The height of each bar, out of the drawing's one path. */
 const bars = (markup: string): number[] => [...(/ d="([^"]+)"/.exec(markup)?.[1] ?? "").matchAll(/v-([\d.]+)/g)].map((m) => Number(m[1]));
+const scored = (...scores: (number | null)[]): IndexTile["criteria"] => CRITERIA.map((key, i) => ({ key, score: scores[i] ?? null }));
 
-test("the pulse strip: 26 bars of two weeks each, one scale for every row, a tick for an empty fortnight, nothing without a history", () => {
-  const { Pulse } = parts();
-  const draw = (weeks: number[] | null) => renderToStaticMarkup(createElement(Pulse, { weeks }));
-  const year = (n: number) => Array.from({ length: 52 }, () => n);
-  assert.equal(draw(null), "", "no public code was read: no strip at all");
-  const markup = draw(year(1));
-  assert.match(markup, /^<svg [^>]*aria-hidden="true"/);
+test("the five bars: one for each part in the report's order, 0 to 100 on one scale, a tick for nothing, none until every part has a score", () => {
+  const { PartBars } = parts();
+  const draw = (criteria: IndexTile["criteria"]) => renderToStaticMarkup(createElement(PartBars, { criteria }));
+  const markup = draw(scored(100, 50, 0, 1, 100));
+  assert.match(markup, /^<svg [^>]*aria-hidden="true"/, "the row says the five figures in words");
   assert.equal((markup.match(/<path/g) ?? []).length, 1, "one path");
-  const tick = bars(draw(year(0)));
-  assert.equal(tick.length, 26);
-  assert.ok(tick.every((h) => h >= 1 && h <= 2), "an empty fortnight is a tick on the line");
-  // never a row's own maximum: a quiet year stays low, a busy one stops at the full height of 60 in two weeks
-  const [quiet, half, full, more] = [1, 7.5, 30, 500].map((n) => bars(draw(year(n)))[0]);
-  assert.ok(tick[0] < quiet && quiet < half && half < full, "one commit a week stands under more");
-  assert.equal(full, more, "clamped");
-  assert.equal(half, full / 2, "the square root: a quarter of the commits is half the height");
-  // two weeks to a bar, newest last
-  const last = bars(draw([...year(0).slice(0, 50), 30, 30]));
-  assert.deepEqual([last[24], last[25]], [tick[0], full]);
-  // a short history is empty at its start, and never fewer bars
-  const short = bars(draw([30, 30]));
-  assert.deepEqual([short.length, short[0], short[25]], [26, tick[0], full]);
+  const [full, half, none, least, last] = bars(markup);
+  assert.equal(bars(markup).length, 5);
+  assert.deepEqual([full, half, none, last], [14, 7, 1, 14]);
+  assert.ok(least > none && least < half, "a part that scored a little never reads as a part with nothing");
+  assert.equal(draw(scored(90, 80, null, 60, 50)), "", "a coin still being read has no bars");
+  assert.equal(draw([]), "");
+});
+
+test("a row in words: the verdict, the score, the wallets, the age and the five figures the bars draw; nothing that was not read", () => {
+  const now = Date.parse("2026-12-01T00:00:00Z");
+  const words = rowFacts({ verdict: "active", score: 78, holders: 8712, openedAt: "2025-10-01T00:00:00Z", bornAt: "2025-10-01T00:00:00Z", born: "graduated", criteria: scored(88, 76, 65, 85, 82) }, now);
+  assert.equal(words, "Strong signs. Score 78 of 100. 8,712 wallets hold it. It graduated 14 months ago. Parts of the score: community 88, staying power 76, own website 65, creator's wallet 85, token settings 82.");
+  assert.equal(rowFacts({ verdict: "scanning", score: 40, holders: null, openedAt: null, bornAt: null, born: null, criteria: scored(88) }, now), "Not read yet.");
+  // the tile prints the age from the first pool, so the words say it too when the coin graduated much later
+  assert.match(rowFacts({ verdict: "active", score: 78, holders: null, openedAt: "2024-10-25T00:00:00Z", bornAt: "2026-04-08T00:00:00Z", born: "graduated", criteria: [] }, now), /Its first pool opened 2\.1 years ago\. It graduated 8 months ago\./);
+  assert.match(code("components/groundwork/Row.tsx"), /agoShort\(tile\.openedAt, now\)/);
+  assert.deepEqual([walletsShort(1), walletsShort(8712), oldShort("14mo"), oldShort("now")], ["1 wallet", "8.7K wallets", "14mo old", "new"]);
+  for (const key of CRITERIA) assert.ok(INDEX.barsNamed.includes(CRITERIA_COPY[key].name), `About these scores names the bar of ${key}`);
+  const row = code("components/groundwork/Row.tsx");
+  assert.ok(!/weeks|pushedAt|confirmed/.test(row), "a row says nothing of code: most of these coins have none");
+});
+
+test("the index speaks of pump.fun in plain words and never as its own, and calls itself by one name", () => {
+  assert.equal(STRIP.title, "see which pump.fun coins still have a pulse");
+  assert.equal(INDEX.title, "pulse index");
+  for (const line of [...HOME_LINES, ...REPORT_LINES, ...DECK_LINES, WIRING.lost, WIRING.toIndex]) {
+    assert.doesNotMatch(line, /builder|still being built|coingecko/i, line);
+    assert.doesNotMatch(line, /\b(safe|legit|scam|rug|buy|sell)\b/i, line);
+  }
+});
+
+test("a report links a coin's own pages only from the rebuilt addresses, and shows code only where some was read", () => {
+  const view = code("components/groundwork/ReportView.tsx");
+  assert.match(view, /\{tile\.weeks === null \? null : <YearChart /);
+  assert.ok(!/market\b|twitter/.test(view.replace(/times\.market/g, "")), "no address straight from the list");
+});
+
+test("the report's sources say only what was read: not read, none, a plain host, and a repository only where a site links to one", () => {
+  parts(); // the stylesheets stand in by name from here on
+  const require = createRequire(path.resolve("test/groundwork-screens.test.ts"));
+  const { ReportView } = require("../components/groundwork/ReportView.tsx") as { ReportView: (p: { report: FullReport; names: { website: string | null; repository: string | null } }) => ReactElement };
+  const AT = "2026-12-01T00:00:00.000Z";
+  const market: Market = { symbol: "SMP", name: "sample", icon: null, website: "https://sample.example", twitter: null, verified: true, holders: 10, firstPoolAt: null, mintDisabled: true, freezeDisabled: true, topHoldersPct: 12,
+    launchpad: "pump.fun", graduatedAt: null, telegram: null, discord: null, traders24h: 4, creatorCoins: 1, creatorPct: null };
+  const site: Site = { url: "https://sample.example/", ok: true, status: 200, textLen: 4_000, githubLinks: [], docsLink: null, mentionsMint: false, parked: false, namesCoin: true, error: null };
+  /** The words of each source, by its label. */
+  const draw = (row: { market: Market | null; site: Site | null; marketAt?: string | null; siteAt?: string | null; devAt?: string | null }, more: Partial<FullReport> = {}) => {
+    const full = { marketAt: AT, siteAt: AT, devAt: AT, dev: null, ...row };
+    const grades = grade(full, Date.parse(AT));
+    const tile: IndexTile = { mint: MINT, href: "/", name: "sample", ticker: "SMP", listed: true, launchedOn: "pump", letters: "SM", tone: "mint", icon: false, verdict: grades.verdict, score: grades.score, holders: null, traders24h: null, openedAt: null, bornAt: null, born: null, commits90: null, pushedAt: null, weeks: null, confirmed: null, criteria: [] };
+    const sources = { website: null, repository: null, x: null, telegram: null, discord: null, pumpfun: null };
+    const report: FullReport = { state: "ok", tile, grades, sources, plainSite: null, repos: [], times: { market: full.marketAt, site: full.siteAt, dev: full.devAt, scored: null }, readAt: AT, ...more };
+    const html = renderToStaticMarkup(createElement(ReportView, { report, names: { website: null, repository: null } }));
+    const list = html.slice(html.lastIndexOf("<dl"));
+    return Object.fromEntries([...list.matchAll(/<dt>(.*?)<\/dt>(.*?)(?=<div|<\/dl>)/g)].map((m) => [m[1], [...m[2].matchAll(/<dd[^>]*>(.*?)<\/dd>/g)].map((d) => d[1].replace(/<[^>]*>/g, ""))]));
+  };
+  const queued = draw({ market: null, site: null, marketAt: null, siteAt: null, devAt: null });
+  assert.deepEqual(queued["its other pages"], ["not read yet"], "nothing is said of pages before the list was read");
+  assert.deepEqual([queued.website, queued.repository], [["not read yet"], undefined], "no empty line, and no repository nobody named");
+  assert.deepEqual(draw({ market, site: null })["its other pages"], ["none listed"]);
+  const social = draw({ market: { ...market, website: "https://www.tiktok.com/@sample" }, site: null });
+  assert.deepEqual(social.website, ["none of its own"], "no time for a page nobody opened");
+  assert.deepEqual(draw({ market: { ...market, website: "http://plain.example" }, site: { ...site, url: "http://plain.example/" } }, { plainSite: { host: "plain.example" } }).website, ["plain.example", "read just now"]);
+  assert.equal(draw({ market, site: null, siteAt: null, devAt: null }).repository, undefined);
+  const code = "https://github.com/sample/core";
+  assert.deepEqual(draw({ market, site: { ...site, githubLinks: [code] }, devAt: null }).repository, ["linked from its site", "not read yet"]);
+  assert.equal(draw({ market, site: { ...site, githubLinks: [code] } }).repository, undefined, "given up: the website part says none could be read");
 });
 
 test("the score badge: a number with its spoken form, no number while a token is not read; the picture has its letters under it", () => {
   const { ScoreBadge, TokenPic } = parts();
   const badge = (verdict: Verdict, score: number | null) => renderToStaticMarkup(createElement(ScoreBadge, { verdict, score }));
-  for (const verdict of ["active", "some", "thin", "nocode"] as const) {
+  for (const verdict of ["active", "some", "thin"] as const) {
     assert.match(badge(verdict, 72), new RegExp(`data-verdict="${verdict}"`));
     assert.match(badge(verdict, 72), /aria-hidden="true"[^>]*>72<.*Score 72 of 100/);
   }
@@ -150,14 +208,13 @@ test("the score badge: a number with its spoken form, no number while a token is
   const css = read("components/groundwork/index-list.module.css");
   assert.match(css, /\.badge\[data-verdict="active"\] \{ background: var\(--pill-positive-bg\); color: var\(--pill-positive-ink\); \}/);
   assert.match(css, /\.badge\[data-verdict="thin"\] \{ background: var\(--pill-warning-bg\); color: var\(--pill-warning-ink\); \}/);
-  assert.match(css, /\.badge\[data-verdict="nocode"\] \{ background: transparent;/);
   const tile = { mint: MINT, letters: "SO", tone: "mint" as const };
   const bare = renderToStaticMarkup(createElement(TokenPic, { tile: { ...tile, icon: false }, size: "row" }));
   assert.ok(/>SO</.test(bare) && !/<img/.test(bare));
 });
 
 // ---- the switch, and the rules every index screen keeps ------------------------------------------------------------------
-test("the index's screens exist only behind their switch, and a report never names a stranger's token in its metadata", () => {
+test("the index's screens exist only behind their switch, and a report never names a stranger's coin in its metadata", () => {
   const page = code("app/(site)/check/[mint]/page.tsx");
   assert.match(page, /export default function \w+\([^)]*\) \{\n  if \(!CONFIG\.groundwork\) notFound\(\);/);
   assert.match(page, /generateMetadata\([^)]*\)[^{]*\{\n  if \(!CONFIG\.groundwork\) return \{\};/);

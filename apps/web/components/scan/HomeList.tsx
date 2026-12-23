@@ -53,7 +53,7 @@ export async function HomeListBody({ query, live }: { query?: Promise<Query>; li
   const foot = (
     <>
       <p>{SCORE.disclaimer}</p>
-      {/* With the builder index on too the list is not home (lib/scan-link.ts): one link leads back to it. */}
+      {/* With the pulse index on too the list is not home (lib/scan-link.ts): one link leads back to it. */}
       {scannerListHref() ? (
         <p><Status scan={home.network} view="list" />{" "}<Link href="/" scroll={false} prefetch={false} className={c.toIndex}>{WIRING.toIndex}</Link></p>
       ) : (

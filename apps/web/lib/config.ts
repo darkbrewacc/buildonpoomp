@@ -53,7 +53,7 @@ export type SiteConfig = {
    */
   scanner: boolean;
   /**
-   * True when the builder index (code name groundwork, lib/groundwork/) exists on the site: its list of tokens, a
+   * True when the pulse index (code name groundwork, lib/groundwork/) exists on the site: its list of tokens, a
    * token's report and the route that serves a token's stored picture. Off by default: with it off none of them
    * exists and nothing on the site names them. They read the site's database only, never the chain, so this switch
    * needs no cluster and switches nothing else on. The background reader that fills the index has its own switch
@@ -75,7 +75,7 @@ export function resolveConfig(env: PublicEnv): SiteConfig {
   // A new feature is off until the exact word says so. It reads the database, not the chain, so it needs no cluster
   // and a bad RPC or program id does not refuse it. Mainnet without the approval phrase does: that switches nothing on.
   const scanner = clean(env.NEXT_PUBLIC_SCANNER_ENABLED) === "true";
-  // The builder index is the same kind of switch: its own exact word, the database only, refused with a refused mainnet.
+  // The pulse index is the same kind of switch: its own exact word, the database only, refused with a refused mainnet.
   const groundwork = clean(env.NEXT_PUBLIC_GROUNDWORK_ENABLED) === "true";
   const off = (reason: string | null, scan = scanner, index = groundwork): SiteConfig => ({ cluster: null, rpcUrl: null, programId: null, lookupTable: null, siteUrl, chain: false, launch: false, crank: false, scanner: scan, groundwork: index, reason });
 

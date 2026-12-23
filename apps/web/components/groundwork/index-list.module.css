@@ -1,4 +1,4 @@
-/* The builder index on home (the owner's change of 2026-12-23): the strip's title and search, and the paper sheet
+/* The pulse index on home (the owner's change of 2026-12-23): the strip's title and search, and the paper sheet
    with the filters, the tiles, the pager and the foot. Tokens only (app/globals.css; the sheet is data-field="paper"
    plus data-ui, so the measured pill pairs, --tile, --active and --fs-small apply). An Operate surface: nothing moves
    but a tone under a fine pointer and a pressed control. With scripts (html.js) the sheet takes the rest of the
@@ -152,9 +152,8 @@
 }
 .badge[data-verdict="active"] { background: var(--pill-positive-bg); color: var(--pill-positive-ink); }
 .badge[data-verdict="thin"] { background: var(--pill-warning-bg); color: var(--pill-warning-ink); }
-.badge[data-verdict="nocode"] { background: transparent; color: inherit; }
 
-/* Line 2: the verdict in words, one quiet fact, and the year's commits standing on the text's baseline. */
+/* Line 2: the verdict in words, two quiet facts, and the score's five parts standing on the text's baseline. */
 .line2 {
   grid-column: 2; grid-row: 2; display: flex; align-items: baseline; gap: 0.375rem; min-width: 0; min-height: 1.125rem;
   color: var(--muted); font-size: var(--fs-small); line-height: 1.25; white-space: nowrap;
@@ -164,13 +163,10 @@
 .dot { flex: none; width: 0.1875rem; height: 0.1875rem; border-radius: var(--radius-round); background: currentColor; translate: 0 -0.135em; }
 .fact { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
-/* The strip of 26 bars: --bar wide with --slot from one bar to the next. A stroke keeps its own width whatever the
-   strip's, so the four sizes stay on whole pixels: 4 and 2, 2 and 2, 2 and 1, and two thirds of 2 on a small phone. */
-.pulse { --slot: 6px; --bar: 4px; flex: none; display: block; width: calc(var(--slot) * 26); height: 14px; overflow: visible; fill: none; stroke: var(--doodle); stroke-width: var(--bar); }
-.rowPulse { margin-inline-start: auto; }
-@container (max-width: 25rem) { .rowPulse { --slot: 4px; --bar: 2px; } }
-@container (max-width: 21.5rem) { .rowPulse { --slot: 3px; --bar: 2px; } }
-@container (max-width: 20.9rem) { .rowPulse { --slot: 2px; --bar: 1.333px; } }
+/* The five parts of the score: 4px bars, 7px from one to the next. A stroke keeps its own width whatever the drawing's. */
+.partBars { flex: none; display: block; width: 35px; height: 14px; overflow: visible; fill: none; stroke: var(--doodle); stroke-width: 4px; }
+.rowBars { margin-inline-start: auto; }
+@container (max-width: 20.25rem) { .rowBars { display: none; } } /* a small phone: the words come first */
 
 /* One line instead of tiles: off, down, empty, no match, an address the index does not hold. */
 .message { grid-area: tiles; align-self: start; display: grid; justify-items: start; gap: var(--space-3); margin: 0; padding: var(--space-4); border-radius: var(--radius-inner); background: var(--tile); color: var(--tile-ink); }

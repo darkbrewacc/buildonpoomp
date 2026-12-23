@@ -4,7 +4,7 @@ import { CONFIG } from "@/lib/config";
 import { SHARE } from "@/lib/copy/groundwork-screens-home";
 import { NETWORK, statusSentence } from "@/lib/network";
 
-// The picture says what home says: the builder index while it is home, the launcher otherwise.
+// The picture says what home says: the pulse index while it is home, the launcher otherwise.
 const LINES = CONFIG.groundwork ? SHARE.lines : ["launch on", "pump.fun, on", "your own terms."];
 export const alt = CONFIG.groundwork ? SHARE.alt : "build on poomp: launch on pump.fun, on your own terms. Poomp, a two-tone brick with googly eyes, beside three soft bricks in green, peach and butter.";
 export const size = { width: 1200, height: 630 };

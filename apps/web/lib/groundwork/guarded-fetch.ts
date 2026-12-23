@@ -1,4 +1,4 @@
-// The one fetch the builder index uses for an address a stranger chose (a project's website, a token's picture). A
+// The one fetch the pulse index uses for an address a stranger chose (a project's website, a token's picture). A
 // stranger's address can point anywhere, so every hop is checked before it is asked: http or https only, no user name
 // or password in the address, port 80 or 443 only, and the host's name resolved here with EVERY address it resolves to
 // refused when it is on this machine or a private network (loopback, private, link-local, carrier-grade NAT,

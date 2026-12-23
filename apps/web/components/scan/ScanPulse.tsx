@@ -18,7 +18,7 @@ const EVERY_MS = 20_000;  // while the view is open
  *
  * `home` (the list on home, by the owner's decision of 2026-12-09): the list is home's own panel, which stays mounted
  * while another panel shows and while a coin's view is open over it. It runs only while the address is the list's own
- * ("/", or "/scan" while the builder index has home; with or without a page's query) and the home panel is the one on screen, so it never changes another
+ * ("/", or "/scan" while the pulse index has home; with or without a page's query) and the home panel is the one on screen, so it never changes another
  * route's address and never re-reads a panel nobody is looking at. It starts again each time home shows.
  *
  * `pin` (the list only, lib/scan.ts homePin): the address that holds the open page to the coins it was opened with.

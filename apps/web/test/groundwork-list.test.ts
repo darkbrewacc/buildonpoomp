@@ -1,4 +1,4 @@
-// The builder index's list logic (lib/groundwork/list.ts) and the figures it shares with the deck
+// The pulse index's list logic (lib/groundwork/list.ts) and the figures it shares with the deck
 // (lib/groundwork/format.ts): which page an address asks for, the address of a page, a token's own addresses, its two
 // letters and its tone, which rows of a read show, and how a count, a share and a length of time are printed.
 // Pure: no database, no network, and the time is a fixed number.
@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { PublicKey } from "@solana/web3.js";
 import { INDEX_PATH, PIC_TONES, QUERY_MAX, iconPath, indexPath, lettersOf, parseIndexPage, reportPath, toneOf, windowOf } from "../lib/groundwork/list";
-import { ago, agoShort, host, int, percent, plural, shortMint, span } from "../lib/groundwork/format";
+import { ago, agoShort, compact, host, int, percent, plural, shortMint, span } from "../lib/groundwork/format";
 import { INDEX_BATCH, INDEX_FILTERS, type IndexPage } from "../lib/groundwork/types";
 import { LIST } from "../lib/copy/groundwork";
 import { TONES, shortKey, toneOf as boardTone } from "../lib/scan";
@@ -23,7 +23,8 @@ test("parseIndexPage: the filter, the search words and the first row, each falli
   for (const show of ["", "ACTIVE", "active ", "everything", "__proto__", "constructor"]) assert.equal(parseIndexPage({ show }).show, "all", show);
   assert.deepEqual(parseIndexPage({ show: "thin", q: "  sample  ", from: "33" }), { show: "thin", q: "sample", from: 33 });
   // a parameter given twice reads as its first value
-  assert.deepEqual(parseIndexPage({ show: ["nocode", "active"], q: ["one", "two"], from: ["66", "0"] }), { show: "nocode", q: "one", from: 66 });
+  assert.deepEqual(parseIndexPage({ show: ["thin", "active"], q: ["one", "two"], from: ["66", "0"] }), { show: "thin", q: "one", from: 66 });
+  assert.equal(parseIndexPage({ show: "nocode" }).show, "all", "a filter of the first rules, from an old link");
   assert.deepEqual(parseIndexPage({ show: [], q: [], from: [] }), { show: "all", q: "", from: 0 });
 });
 
@@ -55,14 +56,14 @@ test("indexPath: the home address with only the parts that are not the default",
   assert.equal(indexPath({ show: "all", q: "", from: 80 }), "/?from=80");
   assert.equal(indexPath({ show: "scanning", q: "", from: 0 }), "/?show=scanning");
   assert.equal(indexPath({ show: "all", q: "sample token", from: 0 }), "/?q=sample+token");
-  assert.equal(indexPath({ show: "nocode", q: "a&b=c#d", from: 5 }), "/?show=nocode&q=a%26b%3Dc%23d&from=5");
+  assert.equal(indexPath({ show: "thin", q: "a&b=c#d", from: 5 }), "/?show=thin&q=a%26b%3Dc%23d&from=5");
   for (const from of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) assert.equal(indexPath({ show: "all", q: "", from }), "/", String(from));
 });
 
 test("indexPath and parseIndexPage are each other's inverse", () => {
   const pages: IndexPage[] = [
     { show: "all", q: "", from: 0 }, { show: "active", q: "", from: 33 }, { show: "thin", q: "sample token", from: 160 },
-    { show: "some", q: "a&b=c#d ?/+%", from: 0 }, { show: "all", q: MINT, from: 0 }, { show: "nocode", q: "söme 🧱 words", from: 7 },
+    { show: "some", q: "a&b=c#d ?/+%", from: 0 }, { show: "all", q: MINT, from: 0 }, { show: "thin", q: "söme 🧱 words", from: 7 },
   ];
   for (const page of pages) {
     const address = new URL(indexPath(page), "https://site.example");
@@ -229,4 +230,8 @@ test("host and shortMint", () => {
   assert.equal(shortMint(MINT), `${MINT.slice(0, 4)}…${MINT.slice(-4)}`);
   assert.equal(shortMint(MINT), shortKey(MINT), "as every address is shortened on this site");
   assert.equal(shortMint("short"), "short");
+});
+
+test("compact: a count for a tile, never 1000K, and a small count as it is", () => {
+  for (const [n, said] of [[0, "0"], [643, "643"], [999, "999"], [1_000, "1K"], [8_712, "8.7K"], [9_960, "10K"], [38_371, "38K"], [999_499, "999K"], [999_600, "1M"], [1_240_000, "1.2M"]] as const) assert.equal(compact(n), said, String(n));
 });

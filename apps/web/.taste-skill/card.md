@@ -447,3 +447,23 @@ Direction, stated before the code: the site is the direction. Operate surface, n
 - Focus and speech: turning a page is read out; "Search every token" and "ask the index to read it" leave focus on the list's title, and a queued token is announced.
 - Looks: poomp's line is never under 18px; a hairline above the report's foot shows where its body is cut.
 - Motion: none was added. The owner's `/review-animations` was not run.
+
+## The index is about pump.fun coins: the pulse index, 2026-12-23 (short path, entry 0)
+- Owner: "wait, i want you to focus on meme coins on  pump.fun app".
+- Direction, stated before the code: the site is the direction. The layout, the tile grid, pager, filters, search, dialog, tokens, fonts and motion (none) stay; the list, the score's five parts and the words change.
+- Changes, words: the name is "pulse index"; the title is "see which pump.fun coins still have a pulse"; poomp says "i chek for a pulse. am brick."; the verdicts are "strong signs", "some signs", "few signs", "not read yet"; title, description, share picture and 404 follow. pump.fun is named in plain words only.
+- Changes, tile: line 2 is the verdict, the wallets that hold it ("8.7K wallets") and the age ("14mo old"). The strip of commits gave way to five 4px bars, one for each part of the score in the report's order, named in "About these scores". A tile under 20.25rem (a 360 to 384px phone) drops the bars so its words are whole.
+- Changes, report: the last source lists the coin's own pages (X, Telegram, Discord, pump.fun) as text links marked "linked, not read". The year of commits and the repository stand only where the coin's site links to code. "About these scores" says each ladder points first ("50 for 10,000 or more").
+- This entry replaces, for the index, the "actively built" and "no public code found" wording of the first version. "It is not advice." still stands beside every score, and no price or market cap is kept or shown.
+- Measured on the production build with the demo seed (headless Brave): whole tiles 1440x900 33, 1280x720 24, 1024x768 18, 768x1024 22 (24 before: the longer title takes two lines there), 390x844 7, 360x740 5; no page scroll, no sideways scroll, no cut tile and no cut fact at any of them; title one line from 1024 up, two below. A report without code scrolls 0, 4, 0, 0, 178 and 300px inside its dialog at those sizes; with code 0, 136, 92, 0, 413 and 515px.
+- Keyboard: Enter opens a report, Escape closes it and focus returns to the tile. Console empty. Contrast script: all pairs hold. Taste inspector: 1 FAIL `icon-chips` and 2 WARN, the index's known set; lint 1 FAIL, the hairline above the report's foot (kept: it shows where the body is cut).
+- Not checked: real coins on these screens (every row was made up), Lighthouse, a screen reader, a real phone, Safari and Firefox, impeccable `audit`, `/review-animations` (no motion changed), the build with both switches on or with the index off.
+
+## The pulse index: fixes after its review, 2026-12-23
+- No layout, colour, size or motion changed: what changed is what the tiles and the report say.
+- Tile: the age is counted from the coin's first pool ("2.1y old"), not from the day it graduated; the spoken form says both when they differ.
+- Report, website part: a parked or expired domain, and a link that leads on to a page that does not name the coin, score 0 and say so; a site that does not name the coin loses its tick, not its points; a 503 reads as the error it is; somebody else's code is a plain link with no points and no year chart.
+- Report, community part: a link the list names but the index does not count is no longer called "none"; with both a Telegram and a Discord the check is plain text, and the two links stand under "its other pages".
+- Report, sources: "not read yet" for pages before the list was read, "none of its own" with no read time for a coin with no site, the plain host for a site without HTTPS, and a repository only where the coin's site links to one.
+- A token with no launchpad in Jupiter's list is told that the list does not say where it launched, not that it did not launch on pump.fun.
+- Checked with real coins on a production build (reader on, 1440x900 to 360x740): whole tiles 33, 24, 18, 24, 7, 5; no page or sideways scroll, no broken picture, console empty. Two coin names were added to the house word list (`apps/poomp/src/policy.ts`), so those coins show their address in place of a name.

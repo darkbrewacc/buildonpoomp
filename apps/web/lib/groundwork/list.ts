@@ -1,4 +1,4 @@
-// The builder index's list, as pure logic: which page an address asks for, the address of a page, a token's own
+// The pulse index's list, as pure logic: which page an address asks for, the address of a page, a token's own
 // addresses on this site, the two letters and the tone a token without a picture is drawn with, and which rows of a
 // read show. No database, no clock and no words: the sentences are in lib/copy/groundwork.ts (the range line
 // "1 to 33 of 212" too), and the reads are in lib/groundwork/read.ts.

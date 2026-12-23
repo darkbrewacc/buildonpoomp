@@ -1,4 +1,4 @@
-// GET /api/groundwork/icon/<mint>: a token's picture for the builder index, the 96 px still WebP the background
+// GET /api/groundwork/icon/<mint>: a token's picture for the pulse index, the 96 px still WebP the background
 // reader made on this server and stored (gw_tokens.icon). It is served from this site's own origin: the picture's
 // address on somebody else's host is never sent to a browser, and this route contacts nobody.
 // A request that is not for a token (the index off, not a mint) is a plain 404, as app/api/scan/image/[mint] answers

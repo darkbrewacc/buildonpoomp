@@ -31,7 +31,6 @@ async function sourceNames({ sources, repos }: Pick<FullReport, "sources" | "rep
   return {
     website: site !== null && words && !hasHouseWord(site, words) ? site : null,
     repository: sources.repository === null ? null : repo ? `${host(sources.repository)}/${repo}` : host(sources.repository),
-    coingecko: sources.coingecko === null ? null : host(sources.coingecko),
   };
 }
 

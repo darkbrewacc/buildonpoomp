@@ -1,9 +1,9 @@
-// The builder index's background reader: its rules, as small pure functions. When a job is due, the order tokens are
+// The pulse index's background reader: its rules, as small pure functions. When a job is due, the order tokens are
 // read in, which repository link is tried, when a repository counts as confirmed, how long a failure waits and how
 // often it may be logged. No database, no network, no clock of its own (every function takes `now`), and no imports
 // but types, so test/groundwork-reader.test.ts holds each rule without a server. The loop that applies them is
 // lib/groundwork/reader-loop.ts.
-import type { Dev, Links, Market, Site } from "./types";
+import type { Dev, Market, Site } from "./types";
 
 // ---- the paces ------------------------------------------------------------------------------------------------------
 
@@ -18,16 +18,17 @@ export const LEASE_MS = 60_000;
 export const MARKET_EVERY_MS = 30 * MIN;
 /** A failed read of the list is tried again after this long, not on the next tick. */
 export const MARKET_RETRY_MS = 2 * MIN;
-/** CoinGecko's public limit is a few calls a minute: one call, then this long before the next. */
-export const CG_GAP_MS = 13_000;
-/** After CoinGecko or GitHub says "too many", nothing is asked of it for this long. */
+/** After GitHub says "too many", the token it was asked for waits this long. */
 export const LIMITED_WAIT_MS = 2 * MIN;
-export const LINKS_STALE_MS = 7 * DAY;
 export const SITE_STALE_MS = DAY;
 export const DEV_STALE_MS = DAY;
 export const ICON_STALE_MS = 30 * DAY;
-/** GitHub is asked for a token's code only while this many calls are left in the hour's budget. */
-export const GITHUB_CALLS_PER_TOKEN = 5;
+/** What Jupiter says of a token outside the list (a lookup, one that left the list) is asked for again after this long. */
+export const LOOKUP_STALE_MS = DAY;
+/** GitHub is asked for a token's code only while this many calls are left in the hour's budget: one repository costs two. */
+export const GITHUB_CALLS_PER_TOKEN = 3;
+/** Coins with no website of their own cost no request, so up to this many are settled in one tick before one that has. */
+export const NO_SITE_PER_TICK = 25;
 /** At most this many repository links of one token are tried. */
 export const REPO_TRIES = 2;
 /** A queue that had nothing due is not asked again for this long, unless something was just saved. */
@@ -35,13 +36,13 @@ export const QUIET_MS = 10_000;
 /** A rescore of every stored row goes this many rows at a time, and stops for the tick after this long. */
 export const SWEEP_BATCH = 200;
 export const SWEEP_BUDGET_MS = 1_500;
-/** After a turn of CoinGecko or GitHub went to a visitor's lookup, this many go to listed tokens before the next one may, while listed tokens wait. */
+/** After a turn of GitHub's went to a visitor's lookup, this many go to listed tokens before the next one may, while listed tokens wait. */
 export const LISTED_TURNS_PER_LOOKUP = 2;
 /** A lookup nobody asked for again in this long is deleted. The reader looks for such rows this often. */
 export const LOOKUP_KEEP_MS = 30 * DAY;
 export const EXPIRE_EVERY_MS = 60 * MIN;
-/** How many waiting lookups are looked at each tick, so one that keeps failing does not hold up the rest. */
-export const LOOKUP_PEEK = 5;
+/** A coin's code is given up for the day after this many answers of "still counting" in a row, or this many other failures. */
+export const DEV_TRIES = { pending: 5, other: 3 } as const;
 /** A repeating failure is logged at most this often. */
 export const LOG_EVERY_MS = MIN;
 /** The same number as store.ts LOOKUP_PRIORITY: a listed token's priority always stays below a visitor's lookup. */
@@ -71,10 +72,13 @@ export function staleBefore(now: number, staleMs: number): Date {
   return new Date(now - staleMs);
 }
 
-/** How long a token waits after a failed read. `pending`: GitHub is still counting commits and says to ask again. */
+/**
+ * How long a token waits after a failed read. `pending`: GitHub is still counting commits and says to ask again; each
+ * such answer in a row (`times`, from 1) doubles the wait.
+ */
 export type Failure = "pending" | "limited" | "other";
-export function retryDelay(failure: Failure): number {
-  return failure === "pending" ? 45_000 : failure === "limited" ? LIMITED_WAIT_MS : 10 * MIN;
+export function retryDelay(failure: Failure, times = 1): number {
+  return failure === "pending" ? 45_000 * 2 ** (times - 1) : failure === "limited" ? LIMITED_WAIT_MS : 10 * MIN;
 }
 
 /** Drops the waits that are over and gives the mints still waiting, which the queue is told to pass over. */
@@ -106,9 +110,9 @@ export function rankPriorities<T extends { mint: string; size: number }>(rows: r
 
 // ---- which address is read ------------------------------------------------------------------------------------------
 
-/** The project's website: the one Jupiter's list names, else the one CoinGecko names, else none. */
-export function siteUrlOf(market: Pick<Market, "website"> | null, links: Pick<Links, "cgHomepage"> | null): string | null {
-  return market?.website || links?.cgHomepage || null;
+/** The coin's own website, when the address the list names is one. Null: it names none, or a page on somebody else's site. */
+export function siteUrlOf(market: Pick<Market, "website"> | null): string | null {
+  return market?.website && ownSite(market.website) ? market.website : null;
 }
 
 /** The picture's address as the list gives it, or none. */
@@ -116,27 +120,79 @@ export function iconUrlOf(market: Pick<Market, "icon"> | null): string | null {
   return market?.icon || null;
 }
 
-export type RepoCandidate = { url: string; source: Dev["source"] };
-
 /**
- * The repository links to try, in order: CoinGecko's first, then the ones found on the project's own site, each link
- * once (the same link from both keeps CoinGecko's place), and no more than REPO_TRIES of them.
+ * The repository links to try: the ones found on the coin's own site, each once, and no more than REPO_TRIES of them. A
+ * site often links to somebody else's code too, so the links whose name is the site's or the coin's (codeTied) come first.
  */
-export function repoCandidates(links: Pick<Links, "cgRepos"> | null, site: Pick<Site, "githubLinks"> | null): RepoCandidate[] {
-  const all: RepoCandidate[] = [
-    ...(links?.cgRepos ?? []).map((url) => ({ url, source: "coingecko" as const })),
-    ...(site?.githubLinks ?? []).map((url) => ({ url, source: "website" as const })),
-  ];
+export function repoCandidates(site: Pick<Site, "githubLinks"> & Partial<Pick<Site, "url">> | null, market: CodeMarket | null = null): string[] {
   const seen = new Set<string>();
-  const out: RepoCandidate[] = [];
-  for (const candidate of all) {
-    const key = candidate.url.trim().toLowerCase().replace(/\/+$/, "");
+  const out: string[] = [];
+  for (const url of site?.githubLinks ?? []) {
+    const key = url.trim().toLowerCase().replace(/\/+$/, "");
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    out.push(candidate);
-    if (out.length === REPO_TRIES) break;
+    out.push(url);
   }
-  return out;
+  const names = coinNames(site?.url, market);
+  const tied = (url: string) => tiedName(url.replace(/^https?:\/\/(www\.)?github\.com\//i, ""), names);
+  return [...out.filter(tied), ...out.filter((url) => !tied(url))].slice(0, REPO_TRIES);
+}
+
+type CodeMarket = Pick<Market, "website" | "twitter" | "telegram" | "discord">;
+const letters = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "");
+/** The name a host was registered under: "acme" for docs.acme.xyz, acme.co.uk and acme.vercel.app. */
+function hostName(url: string | null | undefined): string {
+  const labels = wholeHost(url)?.split(".") ?? [];
+  const at = labels.findIndex((_, i) => { const rest = labels.slice(i).join("."); return SHARED_HOSTS.has(rest) || isCountrySuffix(rest); });
+  return labels[(at < 0 ? labels.length - 1 : at) - 1] ?? "";
+}
+/** The names a coin goes by where its code could be: its site's, and its X profile's. One under three letters says too little. */
+function coinNames(siteUrl: string | null | undefined, market: CodeMarket | null): string[] {
+  const x = socialsOf(market).x;
+  return [hostName(siteUrl), wholeHost(siteUrl) ?? "", hostName(market?.website), x?.kind === "profile" ? (x.href?.split("/").at(-1) ?? "") : ""].map(letters).filter((name) => name.length >= 3);
+}
+/** `full` is owner/name, or an owner alone: one of the two is the name itself, or starts with it (acme-labs, acme-site). */
+function tiedName(full: string, names: string[]): boolean {
+  const [owner = "", repo = ""] = full.split("/").map(letters);
+  return names.some((name) => owner === name || repo === name || (name.length >= 4 && (owner.startsWith(name) || repo.startsWith(name))));
+}
+/**
+ * True when something ties the code a site links to to the coin: the repository gives the site as its homepage, or its
+ * owner or name is the site's name or the coin's X name. Any site can link to anybody's code (a launchpad's documents, an
+ * auditor's papers), so code with no tie is shown as a link and counts for nothing.
+ */
+export function codeTied(dev: Pick<Dev, "repo" | "confirmed">, site: Pick<Site, "url"> | null, market: CodeMarket | null): boolean {
+  return dev.confirmed || tiedName(dev.repo, coinNames(site?.url, market));
+}
+
+/**
+ * Sites that belong to somebody else whatever page of them is named: a social page, a page of links, a page on a
+ * launchpad, a market or an explorer, an article, a repository, a petition, a shop. A coin that names one of these (or
+ * a subdomain of one) as its website has no website of its own. The last group is what pump.fun coins really name.
+ */
+const NOT_OWN_HOSTS: ReadonlySet<string> = new Set([
+  // social pages, chats, posts and pages of links
+  "x.com", "twitter.com", "t.co", "t.me", "telegram.me", "telegram.org", "discord.gg", "discord.com", "facebook.com", "fb.com", "instagram.com", "threads.net", "threads.com", "tiktok.com", "youtube.com", "youtu.be", "twitch.tv", "kick.com",
+  "reddit.com", "linkedin.com", "pinterest.com", "snapchat.com", "bsky.app", "farcaster.xyz", "warpcast.com", "whatsapp.com", "wa.me", "vk.com", "weibo.com", "douyin.com", "bilibili.com", "rumble.com", "spotify.com", "soundcloud.com",
+  "linktr.ee", "beacons.ai", "bio.link", "lnk.bio", "medium.com", "substack.com", "mirror.xyz", "paragraph.xyz", "paragraph.com",
+  // a token's page on a launchpad, a market page or an explorer: many tokens name one as their website
+  "pump.fun", "pump.science", "bags.fm", "anoncoin.it", "letsbonk.fun", "bonk.fun", "believe.app", "moonshot.money", "moonshot.com", "moonit.com", "zora.co", "dexscreener.com", "dextools.io", "birdeye.so",
+  "geckoterminal.com", "coingecko.com", "coinmarketcap.com", "solscan.io", "solana.fm", "explorer.solana.com", "gmgn.ai", "axiom.trade", "photon-sol.tinyastro.io", "bullx.io", "kolscan.io", "opensea.io", "magiceden.io", "tensor.trade",
+  // code, files and forms
+  "github.com", "githubusercontent.com", "gitlab.com", "bitbucket.org", "codeberg.org", "npmjs.com", "google.com", "airtable.com", "imgur.com", "giphy.com", "tenor.com",
+  // articles, archives, petitions, publishers, institutions and shops
+  "wikipedia.org", "wikimedia.org", "fandom.com", "knowyourmeme.com", "investopedia.com", "archive.org", "archive.is", "archive.ph", "change.org", "gofundme.com", "unesco.org", "washingtontimes.com", "wired.com", "bitcoinmagazine.com",
+  "mangadex.org", "sci-hub.se", "gao-aqua.jp", "popmart.com", "amazon.com", "ebay.com", "etsy.com",
+]);
+/** The one exception to a subdomain of the above: a site somebody built there. */
+const BUILT_ON: ReadonlySet<string> = new Set(["sites.google.com"]);
+/** True when an address may be a coin's own website: http or https, and not a page on one of the sites above. */
+export function ownSite(url: string | null | undefined): boolean {
+  const host = wholeHost(url);
+  if (!host || !/^https?:/i.test((url as string).trim())) return false;
+  if (BUILT_ON.has(host)) return true;
+  const labels = host.split(".");
+  return !labels.some((_, i) => NOT_OWN_HOSTS.has(labels.slice(i).join(".")));
 }
 
 /**
@@ -145,9 +201,10 @@ export function repoCandidates(links: Pick<Links, "cgRepos"> | null, site: Pick<
  * subdomain of one. (acme.github.io and acme.github.io are still the same host.)
  */
 const SHARED_HOSTS: ReadonlySet<string> = new Set([
+  ...NOT_OWN_HOSTS,
   // code and documents
-  "github.com", "github.io", "githubusercontent.com", "gitlab.com", "gitlab.io", "bitbucket.org", "bitbucket.io", "codeberg.org", "codeberg.page", "sourceforge.net", "sourceforge.io", "npmjs.com",
-  "gitbook.io", "gitbook.com", "readthedocs.io", "readthedocs.org", "mintlify.app", "mintlify.dev", "notion.site", "notion.so", "google.com", "docs.google.com", "drive.google.com", "sites.google.com",
+  "github.io", "gitlab.io", "bitbucket.io", "codeberg.page", "sourceforge.net", "sourceforge.io",
+  "gitbook.io", "gitbook.com", "readthedocs.io", "readthedocs.org", "mintlify.app", "mintlify.dev", "notion.site", "notion.so", "docs.google.com", "drive.google.com", "sites.google.com",
   // sites and apps
   "vercel.app", "now.sh", "netlify.app", "netlify.com", "pages.dev", "workers.dev", "r2.dev", "trycloudflare.com", "web.app", "firebaseapp.com", "appspot.com", "run.app", "a.run.app", "herokuapp.com", "onrender.com", "render.com",
   "fly.dev", "railway.app", "up.railway.app", "deno.dev", "surge.sh", "glitch.me", "replit.app", "replit.dev", "repl.co", "lovable.app", "lovable.dev", "bolt.host", "stackblitz.io", "webcontainer.io", "codesandbox.io", "csb.app",
@@ -156,10 +213,7 @@ const SHARED_HOSTS: ReadonlySet<string> = new Set([
   "godaddysites.com", "mystrikingly.com", "strikingly.com", "myshopify.com", "webnode.page", "jimdosite.com", "jimdofree.com", "square.site", "durable.co", "dorik.io", "tilda.ws", "site123.me", "blogspot.com", "wordpress.com", "ghost.io", "tumblr.com", "neocities.org", "hashnode.dev",
   "ipfs.io", "dweb.link", "eth.limo", "eth.link", "sol.site", "on-fleek.app", "fleek.co", "4everland.app", "arweave.net", "mypinata.cloud",
   // pages under one host
-  "medium.com", "substack.com", "mirror.xyz", "paragraph.xyz", "paragraph.com", "linktr.ee", "beacons.ai", "bio.link", "lnk.bio", "x.com", "twitter.com", "t.me", "telegram.me", "telegram.org", "discord.gg", "discord.com", "facebook.com", "instagram.com", "tiktok.com", "youtube.com", "youtu.be", "reddit.com", "linkedin.com", "farcaster.xyz", "warpcast.com",
-  "gist.github.com", "app.gitbook.com", "mobile.twitter.com", "m.facebook.com", "whatsapp.com", "chat.whatsapp.com", "wa.me", "knowyourmeme.com",
-  // a token's page on a launchpad, a market page or an explorer: many tokens name one as their website
-  "pump.fun", "bags.fm", "anoncoin.it", "letsbonk.fun", "bonk.fun", "believe.app", "zora.co", "dexscreener.com", "dextools.io", "birdeye.so", "geckoterminal.com", "coingecko.com", "coinmarketcap.com", "solscan.io",
+  "gist.github.com", "app.gitbook.com", "mobile.twitter.com", "m.facebook.com", "chat.whatsapp.com",
   // name registries whose second level is open to anybody
   "eu.org", "us.com", "uk.com", "eu.com", "de.com", "co.com", "gb.net", "in.net", "js.org", "is-a.dev", "me.uk",
 ]);
@@ -191,24 +245,85 @@ export function sameSite(a: string | null | undefined, b: string | null | undefi
 }
 
 /**
- * True when the side that did not give the link vouches for it. A link found on the project's site (`source`
- * "website") is only that site's word, and any site can link to any repository, so it counts as confirmed ONLY when the
- * repository's own homepage names the site. A link from CoinGecko (or with no source given) is confirmed when either
- * the site links to that repository's owner on GitHub, or the repository's homepage names the site.
- * `siteKey` and `githubOwner` are the ones in sources.ts, passed in so this rule stays free of that module; `siteKey`
- * says only whether the homepage reads as an address, since its last two labels are too little to compare.
+ * True when the repository vouches for the link: its own homepage names the site the link was found on. A site can link
+ * to anybody's code, so its word alone confirms nothing. `siteKey` is the one in sources.ts, passed in so this rule
+ * stays free of that module; it says only whether the homepage reads as an address, since its last two labels are too
+ * little to compare.
  */
-export function confirmedBy(
-  read: Pick<Dev, "repo" | "homepage"> & Partial<Pick<Dev, "source">>,
-  token: { market: Pick<Market, "website"> | null; links: Pick<Links, "cgHomepage"> | null; site: Pick<Site, "url" | "githubLinks"> | null },
-  siteKey: (url: string | null | undefined) => string | null,
-  githubOwner: (url: string) => string | null,
-): boolean {
-  const repoNamesSite = siteKey(read.homepage) !== null && sameSite(read.homepage, token.site?.url || siteUrlOf(token.market, token.links));
-  if (read.source === "website") return repoNamesSite;
-  const owner = read.repo.split("/")[0]?.toLowerCase() ?? "";
-  const siteLinksOwner = owner !== "" && (token.site?.githubLinks ?? []).some((url) => githubOwner(url)?.toLowerCase() === owner);
-  return siteLinksOwner || repoNamesSite;
+export function confirmedBy(read: Pick<Dev, "homepage">, token: { market: Pick<Market, "website"> | null; site: Pick<Site, "url"> | null }, siteKey: (url: string | null | undefined) => string | null): boolean {
+  return siteKey(read.homepage) !== null && sameSite(read.homepage, token.site?.url || token.market?.website);
+}
+
+// ---- a coin's community links ----------------------------------------------------------------------------------------
+
+export type XKind = "profile" | "community" | "post" | "search";
+/** The first path parts of x.com that are pages of X's own, not somebody's name. */
+const X_PAGES: ReadonlySet<string> = new Set(["i", "home", "explore", "search", "hashtag", "intent", "share", "settings", "login", "signup", "messages", "notifications", "compose", "tos", "privacy", "about", "jobs", "download"]);
+/** An https address's host and its path's parts, decoded and trimmed. Null: not https, with a name or a port in it, or not readable. */
+function partsOf(raw: string | null | undefined): { host: string; parts: string[] } | null {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw.trim());
+    if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
+    return { host: url.hostname.toLowerCase().replace(/^(www|mobile)\./, ""), parts: decodeURIComponent(url.pathname).split("/").map((p) => p.trim()).filter(Boolean) };
+  } catch {
+    return null;
+  }
+}
+/** What an address on X leads to, and the same address rebuilt from its checked parts (a search has none). Null: not a page of X this index reads. */
+export function xLinkOf(raw: string | null | undefined): { kind: XKind; href: string | null } | null {
+  const at = partsOf(raw);
+  if (!at || (at.host !== "x.com" && at.host !== "twitter.com")) return null;
+  const [one = "", two = "", three = ""] = at.parts;
+  if (one.toLowerCase() === "i" && two === "communities" && /^\d{1,25}$/.test(three)) return { kind: "community", href: `https://x.com/i/communities/${three}` };
+  if (one.toLowerCase() === "search" || one.toLowerCase() === "hashtag") return { kind: "search", href: null };
+  if (!/^[A-Za-z0-9_]{1,15}$/.test(one) || X_PAGES.has(one.toLowerCase())) return null;
+  if (two === "status") return /^\d{1,25}$/.test(three) ? { kind: "post", href: `https://x.com/${one}/status/${three}` } : null;
+  return { kind: "profile", href: `https://x.com/${one}` };
+}
+/** A Telegram group or channel, or a Discord server, rebuilt from its checked parts. Null: neither. A bot and a call are not a group. */
+export function chatLinkOf(raw: string | null | undefined): { on: "telegram" | "discord"; href: string } | null {
+  const at = partsOf(raw);
+  if (!at) return null;
+  const [one = "", two = ""] = at.parts;
+  if (at.host === "t.me") {
+    if (/^\+[A-Za-z0-9_-]{8,40}$/.test(one)) return { on: "telegram", href: `https://t.me/${one}` };
+    if (one === "joinchat") return /^[A-Za-z0-9_-]{8,40}$/.test(two) ? { on: "telegram", href: `https://t.me/joinchat/${two}` } : null;
+    const name = one === "s" ? two : one;
+    return /^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(name) && !/bot$/i.test(name) && !["call", "share", "addstickers", "proxy", "login"].includes(name.toLowerCase()) ? { on: "telegram", href: `https://t.me/${name}` } : null;
+  }
+  const code = at.host === "discord.gg" ? one : at.host === "discord.com" && one === "invite" ? two : "";
+  return /^[A-Za-z0-9-]{2,64}$/.test(code) ? { on: "discord", href: `https://discord.gg/${code}` } : null;
+}
+/**
+ * A coin's community links, out of every field that may hold one: many coins name their X page or their chat as their
+ * website, or put one in the other's field. A profile or a community comes before a single post, a post before a search.
+ */
+export function socialsOf(m: Pick<Market, "twitter" | "website" | "telegram" | "discord"> | null): { x: { kind: XKind; href: string | null } | null; telegram: string | null; discord: string | null } {
+  const xs = [m?.twitter, m?.website].map(xLinkOf).filter((x) => x !== null);
+  const place = { profile: 0, community: 0, post: 1, search: 2 } as const;
+  const chats = [m?.telegram, m?.discord, m?.website].map(chatLinkOf);
+  const chat = (on: "telegram" | "discord") => chats.find((c) => c?.on === on)?.href ?? null;
+  return { x: xs.sort((a, b) => place[a.kind] - place[b.kind])[0] ?? null, telegram: chat("telegram"), discord: chat("discord") };
+}
+/** True when the list names an address for an X page, or for a chat, that is not one this index counts (xLinkOf, chatLinkOf). */
+export function uncounted(m: Pick<Market, "twitter" | "website" | "telegram" | "discord">): { x: boolean; chat: boolean } {
+  const on = (hosts: string[]) => hosts.includes(wholeHost(m.website) ?? "");
+  const { x, telegram, discord } = socialsOf(m);
+  return {
+    x: x === null && (Boolean(m.twitter) || on(["x.com", "twitter.com"])),
+    chat: telegram === null && discord === null && (Boolean(m.telegram || m.discord) || on(["t.me", "telegram.me", "discord.gg", "discord.com"])),
+  };
+}
+/** The earliest moment the list gives for a coin: its first pool as a rule, which can be long before it graduated. */
+export function openedOf(m: Pick<Market, "graduatedAt" | "firstPoolAt"> | null): string | null {
+  const times = [m?.firstPoolAt, m?.graduatedAt].filter((at): at is string => typeof at === "string" && Number.isFinite(Date.parse(at)));
+  return times.sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null;
+}
+/** When the age that is scored is counted from: when it graduated, else when its first pool opened. */
+export function bornOf(m: Pick<Market, "graduatedAt" | "firstPoolAt"> | null): { at: string; from: "graduated" | "pool" } | null {
+  if (m?.graduatedAt) return { at: m.graduatedAt, from: "graduated" };
+  return m?.firstPoolAt ? { at: m.firstPoolAt, from: "pool" } : null;
 }
 
 // ---- the log --------------------------------------------------------------------------------------------------------

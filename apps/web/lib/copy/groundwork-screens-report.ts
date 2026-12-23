@@ -1,14 +1,14 @@
-// Copy for a token's report in the builder index (/check/<mint>): the words around the facts. The facts themselves
+// Copy for a coin's report in the pulse index (/check/<mint>): the words around the facts. The facts themselves
 // (the verdict, the finding, every check, the score's rule) are worded in lib/copy/groundwork.ts, and this deck holds
 // to the same rules: each line says what was read and from where, none says what anyone meant, none is advice, and
-// none speaks of a price. A token's name is a stranger's words: no line here is built around one.
+// none speaks of a price. A coin's name is a stranger's words: no line here is built around one.
 import { int, plural } from "../groundwork/format";
 import type { Tone } from "../groundwork/types";
 
 export const REPORT = {
   /** The page's title: the site's words and the shortened address only, never the token's name. */
-  pageTitle: (address: string) => `Builder report, ${address}`,
-  description: "What a token's public code, website and token settings show about whether it is still being built. It is not advice.",
+  pageTitle: (address: string) => `Pulse report, ${address}`,
+  description: "What public sources show about whether a coin still has people behind it: its community, age, website, creator's wallet and token settings. It is not advice.",
   back: "back to the index",
   outOf: "score out of 100",
   newTab: " (opens in a new tab)",
@@ -17,7 +17,7 @@ export const REPORT = {
 /** The report's two small dialogs: nothing is held for the address, or nothing could be read. */
 export const NO_REPORT = {
   notAddressTitle: "That is not a token address",
-  notAddress: "Check the address, or look for the token by its name in the index.",
+  notAddress: "Check the address, or look for the coin by its name in the index.",
   missingTitle: "This address is not in the index yet",
   missing: "The index has no record of this address. Ask for it, and the reader looks it up in the public sources.",
   downTitle: "This report could not be read just now",
@@ -34,7 +34,7 @@ export const LOOKUP_ASK = {
 
 /** The year of commits, drawn as 52 bars, and the same facts in words. */
 export const YEAR = {
-  title: "build pulse",
+  title: "the code its site links to",
   caption: "commits a week over the last 52 weeks",
   start: "a year ago",
   recent: "last 90 days",
@@ -57,10 +57,22 @@ export const SOURCES = {
   title: "where this was read",
   website: "website",
   repository: "repository",
-  coingecko: "CoinGecko",
-  settings: "token settings",
+  /** The coin's own pages elsewhere, as Jupiter's list names them. The index links to them and does not read them. */
+  pages: "its other pages",
+  pagesNone: "none listed",
+  pagesFrom: "linked, not read",
+  x: { profile: "X profile", community: "X community", post: "X post" } as Record<string, string>,
+  telegram: "Telegram",
+  discord: "Discord",
+  pumpfun: "pump.fun page",
+  figures: "wallets, age, settings",
   jupiter: "Jupiter's token list",
-  none: "none found",
+  /** The coin names no website, or only a page on somebody else's site: nothing was read, so no time stands under it. */
+  none: "none of its own",
+  /** Its own site has no https address and its host is not printed. */
+  plain: "a site without HTTPS",
+  /** Its site links to code that GitHub was not asked about yet. */
+  linked: "linked from its site",
   /** A link whose host is not printed: the host holds a word this site does not print. */
   unnamed: "open the site",
   read: (when: string) => `read ${when}`,
@@ -77,6 +89,6 @@ export const ALL: string[] = [
   YEAR.spoken({ total: 1204, recent: 347, active: 48, weeks: 52, max: 37, before: 2 }),
   YEAR.spoken({ total: 1, recent: 1, active: 1, weeks: 52, max: 1, before: 0 }),
   PARTS.title, PARTS.caption, PARTS.weight(30), ...Object.values(PARTS.tones),
-  SOURCES.title, SOURCES.website, SOURCES.repository, SOURCES.coingecko, SOURCES.settings, SOURCES.jupiter, SOURCES.none, SOURCES.unnamed,
+  SOURCES.title, SOURCES.website, SOURCES.repository, SOURCES.pages, SOURCES.pagesNone, SOURCES.pagesFrom, ...Object.values(SOURCES.x), SOURCES.telegram, SOURCES.discord, SOURCES.pumpfun, SOURCES.figures, SOURCES.jupiter, SOURCES.none, SOURCES.plain, SOURCES.linked, SOURCES.unnamed,
   SOURCES.read("3 hours ago"), SOURCES.notRead, SOURCES.address, SOURCES.copy,
 ];

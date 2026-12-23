@@ -45,7 +45,7 @@ test("home passes the root's share picture on to its own openGraph and twitter, 
   assert.deepEqual([bare.openGraph?.images, bare.twitter?.images], [undefined, undefined]);
 });
 
-test("home's title is the launcher's until the builder index has home, and the index's page keeps the picture too", async () => {
+test("home's title is the launcher's until the pulse index has home, and the index's page keeps the picture too", async () => {
   const meta = await homeMetadata({}, parentWith({ images: PICTURE }));
   assert.equal((meta.title as { absolute: string }).absolute, "build on poomp: launch on pump.fun, on your own terms");
   assert.match(meta.description as string, /^Write your own fee rules on an independent launcher\. Your coin lives on pump\.fun; its creator fees go to a vault that buys back, burns and pays holders by rules you lock at launch\. /);

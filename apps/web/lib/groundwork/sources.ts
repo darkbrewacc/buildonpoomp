@@ -1,11 +1,11 @@
-// Everything the builder index asks of the outside: Jupiter's verified token list, CoinGecko's links for a token,
-// each project's own website, GitHub, and a token's picture. The background reader (lib/groundwork/reader.ts) calls
-// these; no page ever does.
+// Everything the pulse index asks of the outside: Jupiter's token list, each coin's own website, GitHub when that
+// website links to code, and a coin's picture. The background reader (lib/groundwork/reader.ts) calls these; no page
+// ever does.
 //
-// Two kinds of address are asked, and they are kept apart. The three API hosts are fixed in this file
-// (lite-api.jup.ag, api.coingecko.com, api.github.com) and are asked directly, each with a time limit and a size
-// cap, and an answer that came from any other host is not read. Every address a stranger chose (a website, a
-// picture) goes through lib/groundwork/guarded-fetch.ts and nothing else.
+// Two kinds of address are asked, and they are kept apart. The two API hosts are fixed in this file (lite-api.jup.ag,
+// api.github.com) and are asked directly, each with a time limit and a size cap, and an answer that came from any other
+// host is not read. Every address a stranger chose (a website, a picture) goes through lib/groundwork/guarded-fetch.ts
+// and nothing else.
 //
 // Outside services are asked as a generic client: the User-Agent is `token-index-reader/0.1`, and no header, address
 // or body carries this site's name, its address, a person's name or an email address. The optional GITHUB_TOKEN is
@@ -18,7 +18,7 @@ import "server-only";
 import { isAddress } from "../base58";
 import { cleanImage } from "../server/image";
 import { USER_AGENT, guardedFetch } from "./guarded-fetch";
-import type { Dev, Links, Market, Site } from "./types";
+import { PUMP_FUN, type Dev, type Market, type Site } from "./types";
 
 const MB = 1024 * 1024;
 const WEEK = 7 * 24 * 60 * 60;
@@ -100,20 +100,20 @@ function word(v: unknown, max: number): string {
   return out.join("").trim();
 }
 
-// ---- Jupiter: which tokens exist, and what the list says of each ---------------------------------------------------
+// ---- Jupiter: which coins are listed, and what the list says of each ---------------------------------------------------
 
 /**
- * Tokenised stocks and commodities, stablecoins and staking tokens wrap another asset. They are not projects in the
- * sense this index reads, so the list leaves them out. Any of them can still be looked up by address.
+ * Tokenised stocks and commodities, stablecoins and staking tokens wrap another asset. They are not what this index
+ * reads, so the list leaves them out wherever they launched. Any of them can still be looked up by address.
  */
 const NOT_PROJECTS = new Set(["stocks", "xstocks", "equities", "prestocks", "pre-ipo", "commodities", "ondo", "rwa", "stable", "lst"]);
 
 function toMarket(t: Record<string, unknown>): Market {
   const audit = record(t.audit);
   const flag = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);
-  const holders = num(t.holderCount);
-  const top = num(audit.topHoldersPercentage);
   const icon = word(t.icon, MAX_URL + 1);
+  const whole = (v: unknown): number | null => { const n = num(v); return n !== null && n >= 0 ? Math.floor(n) : null; };
+  const share = (v: unknown): number | null => { const n = num(v); return n !== null ? Math.min(100, Math.max(0, n)) : null; };
   return {
     symbol: word(t.symbol, 24),
     name: word(t.name, 80),
@@ -121,17 +121,25 @@ function toMarket(t: Record<string, unknown>): Market {
     website: cleanUrl(str(t.website)),
     twitter: cleanUrl(str(t.twitter)),
     verified: t.isVerified === true,
-    holders: holders !== null && holders >= 0 ? Math.floor(holders) : null,
+    holders: whole(t.holderCount),
     firstPoolAt: isoOf(record(t.firstPool).createdAt),
     // Jupiter omits the flag when an authority is still set, and then names the authority instead.
     mintDisabled: flag(audit.mintAuthorityDisabled) ?? (t.mintAuthority ? false : null),
     freezeDisabled: flag(audit.freezeAuthorityDisabled) ?? (t.freezeAuthority ? false : null),
-    topHoldersPct: top !== null ? Math.min(100, Math.max(0, top)) : null,
+    topHoldersPct: share(audit.topHoldersPercentage),
+    launchpad: word(t.launchpad, 40) || null,
+    graduatedAt: isoOf(t.graduatedAt),
+    telegram: cleanUrl(str(t.telegram)),
+    discord: cleanUrl(str(t.discord)),
+    traders24h: whole(record(t.stats24h).numTraders),
+    creatorCoins: whole(audit.devMints),
+    creatorPct: share(audit.devBalancePercentage),
   };
 }
 
 /**
- * Jupiter's verified list, without the tokens that wrap another asset. `size` is how large Jupiter says the token
+ * The coins of Jupiter's verified list that it says launched on pump.fun (the field `launchpad`, exactly; an address
+ * that ends in "pump" proves nothing), without the tokens that wrap another asset. `size` is how large Jupiter says the token
  * is, used only to put larger tokens earlier in the reading queue: it is never stored and never printed.
  */
 export async function jupiterVerified(): Promise<{ mint: string; market: Market; size: number }[]> {
@@ -143,6 +151,7 @@ export async function jupiterVerified(): Promise<{ mint: string; market: Market;
     const t = record(item);
     const mint = str(t.id) ?? "";
     if (!isAddress(mint) || seen.has(mint)) continue;
+    if (t.launchpad !== PUMP_FUN) continue;
     if (list(t.tags).some((tag) => typeof tag === "string" && NOT_PROJECTS.has(tag))) continue;
     const market = toMarket(t);
     if (market.symbol === "") continue;
@@ -159,29 +168,6 @@ export async function jupiterOne(mint: string): Promise<Market | null> {
   if (!res.ok) throw new Error(`Jupiter search: HTTP ${res.status}`);
   const found = list(res.json).map(record).find((t) => t.id === mint);
   return found ? toMarket(found) : null;
-}
-
-// ---- CoinGecko: where it says a token's code and site are -----------------------------------------------------------
-
-export async function coingeckoLinks(mint: string): Promise<Links> {
-  const none: Links = { cgId: null, cgRepos: [], cgHomepage: null };
-  if (!isAddress(mint)) return none;
-  const res = await api(
-    "CoinGecko",
-    `https://api.coingecko.com/api/v3/coins/solana/contract/${encodeURIComponent(mint)}?localization=false&tickers=false&market_data=false&community_data=false&developer_data=false&sparkline=false`,
-    {}, 20_000, 4 * MB,
-  );
-  if (res.status === 429) throw new RateLimited("CoinGecko rate limit");
-  if (res.status === 404) return none;
-  if (!res.ok) throw new Error(`CoinGecko: HTTP ${res.status}`);
-  const j = record(res.json);
-  const links = record(j.links);
-  const repos = list(record(links.repos_url).github).map((u) => cleanUrl(str(u))).filter((u): u is string => u !== null);
-  return {
-    cgId: word(j.id, 100) || null,
-    cgRepos: repos.slice(0, 5),
-    cgHomepage: cleanUrl(list(links.homepage).map(str).find(Boolean)),
-  };
 }
 
 // ---- addresses ------------------------------------------------------------------------------------------------------
@@ -210,8 +196,12 @@ export function siteKey(u: string | null | undefined): string | null {
   }
 }
 
-/** GitHub's pages that are not an owner. */
-const NOT_OWNERS = new Set(["sponsors", "features", "about", "login", "topics", "orgs"]);
+/** GitHub's pages that are not an owner, and an owner that is never a coin. */
+const NOT_OWNERS = new Set([
+  "sponsors", "features", "about", "login", "topics", "orgs", "users", "marketplace", "apps", "collections", "customer-stories", "enterprise", "explore", "join", "new", "notifications", "pricing", "search", "security", "settings", "signup", "site", "trending",
+  // pump.fun's own documents, which many of its coins' pages link to
+  "pump-fun",
+]);
 /** One part of a GitHub path. `.` and `..` would walk the API's own paths, so they are never a name. */
 const isGithubName = (s: string) => /^[A-Za-z0-9_.-]{1,100}$/.test(s) && s !== "." && s !== "..";
 
@@ -226,13 +216,14 @@ export function githubOwner(u: string): string | null {
   return parseGithub(u)?.owner.toLowerCase() ?? null;
 }
 
-// ---- the project's website ------------------------------------------------------------------------------------------
+// ---- a coin's website ------------------------------------------------------------------------------------------
 
 /** The most links read out of one page, and the longest one kept. */
 const MAX_HREFS = 5000;
+const MAX_CODE_LINKS = 5;
 
-/** Characters of text outside tags and outside script, style, noscript and svg blocks, with runs of space counted once. One pass, so a hostile page cannot make it slow. */
-function visibleLength(html: string): number {
+/** The text outside tags and outside script, style, noscript and svg blocks, with runs of space counted once. One pass, so a hostile page cannot make it slow. */
+function visibleText(html: string): string {
   const parts: string[] = [];
   const hidden = /<(script|style|noscript|svg)(?=[\s/>])/iy;
   let i = 0;
@@ -256,15 +247,51 @@ function visibleLength(html: string): number {
     if (gt < 0) break;
     i = gt + 1;
   }
-  return parts.join(" ").replace(/\s+/g, " ").length;
+  return parts.join(" ").replace(/\s+/g, " ");
+}
+
+/** Hosts that hold nothing but parked names and names for sale. */
+const PARKING_HOSTS = new Set(["sedoparking.com", "sedo.com", "parkingcrew.net", "bodis.com", "above.com", "dan.com", "afternic.com", "hugedomains.com", "undeveloped.com", "parklogic.com"]);
+const PARKING_WORDS = /\b(buy this domain|domain( name)? (is|may be) for sale|domain registration has expired|this domain( name)? (has )?expired|this domain( name)? is parked)\b/i;
+/** A page longer than this is a site, whatever it says of domains. A page that only sends a browser on is far shorter. */
+const PARKED_TEXT_MAX = 2_500;
+const STUB_MAX = 1_000;
+/**
+ * True for the page of a parked, expired or for-sale domain: a parking host, or the ww12. style of host they answer
+ * from, a stub whose script leads to /lander, or a short page that says so.
+ */
+function isParked(html: string, text: string, pageUrl: string): boolean {
+  const host = new URL(pageUrl).hostname.toLowerCase();
+  if (/^ww\d+\./.test(host) || PARKING_HOSTS.has(host.split(".").slice(-2).join("."))) return true;
+  if (html.length <= STUB_MAX && /location(\.href)?\s*=\s*["']\/lander\b/.test(html)) return true;
+  return text.length <= PARKED_TEXT_MAX && PARKING_WORDS.test(text);
+}
+
+const isWordy = (ch: string) => /[\p{L}\p{N}_]/u.test(ch);
+const tight = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+/** True when a page's words, its description or its host hold the coin's name or its ticker. One plain letter or digit says nothing. */
+function isNamed(text: string, pageUrl: string, coin: Pick<Market, "name" | "symbol">): boolean {
+  const words = text.toLowerCase();
+  const squeezed = tight(text);
+  const host = tight(new URL(pageUrl).hostname);
+  return [coin.name, coin.symbol].some((raw) => {
+    const name = raw.toLowerCase().replace(/\s+/g, " ").trim().replace(/^\$/, "");
+    if (/^[\x00-\x7f]?$/.test(name)) return false;
+    for (let at = words.indexOf(name); at >= 0; at = words.indexOf(name, at + 1)) {
+      if (!isWordy(words.charAt(at - 1)) && !isWordy(words.charAt(at + name.length))) return true;
+    }
+    const whole = tight(name);
+    return (whole.length >= 5 && squeezed.includes(whole)) || (whole.length >= 4 && host.includes(whole));
+  });
 }
 
 /**
  * What the index takes from a page's source, read once without running anything: how much text it holds, the GitHub
- * owners and repositories it links to, a link to its documents, and whether it names the token's address. Exported
+ * owners and repositories it links to, a link to its documents, whether it names the token's address, or the coin, and
+ * whether it is only a parked domain's page. Exported
  * for test/groundwork-sources.test.ts; the reader uses readSite().
  */
-export function parsePage(html: string, pageUrl: string, mint: string): Pick<Site, "textLen" | "githubLinks" | "docsLink" | "mentionsMint"> {
+export function parsePage(html: string, pageUrl: string, mint: string, coin: Pick<Market, "name" | "symbol"> | null = null): Pick<Site, "textLen" | "githubLinks" | "docsLink" | "mentionsMint" | "parked" | "namesCoin"> {
   const hrefs: string[] = [];
   for (const m of html.matchAll(/href\s*=\s*["']([^"'#]{1,2048})["']/gi)) {
     hrefs.push(m[1]);
@@ -273,7 +300,7 @@ export function parsePage(html: string, pageUrl: string, mint: string): Pick<Sit
   const github = new Set<string>();
   for (const h of hrefs) {
     const p = parseGithub(h);
-    if (!p || NOT_OWNERS.has(p.owner)) continue;
+    if (!p || NOT_OWNERS.has(p.owner.toLowerCase())) continue;
     github.add(p.repo ? `https://github.com/${p.owner}/${p.repo}` : `https://github.com/${p.owner}`);
   }
   let docsLink: string | null = null;
@@ -286,15 +313,23 @@ export function parsePage(html: string, pageUrl: string, mint: string): Pick<Sit
     }
     if (docsLink) break;
   }
-  return { textLen: visibleLength(html), githubLinks: [...github].slice(0, 5), docsLink, mentionsMint: mint !== "" && html.includes(mint) };
+  const text = visibleText(html);
+  // The page's description of itself counts as its words here: a page drawn by its scripts has little else.
+  const described: string[] = [];
+  for (const m of html.matchAll(/\bcontent\s*=\s*["']([^"']{1,1000})["']/gi)) if (described.push(m[1]) >= 200) break;
+  const said = `${text} ${described.join(" ")}`.replace(/&amp;/g, "&").replace(/&(#39|apos|rsquo);|’/g, "'");
+  return {
+    textLen: text.length, githubLinks: [...github].slice(0, MAX_CODE_LINKS), docsLink, mentionsMint: mint !== "" && html.includes(mint),
+    parked: isParked(html, said, pageUrl), namesCoin: coin !== null && isNamed(said, pageUrl, coin),
+  };
 }
 
-/** A project's own website, read once through the guarded fetch. A failure is a code, never the other side's words. */
-export async function readSite(rawUrl: string, mint: string): Promise<Site> {
+/** A coin's own website, read once through the guarded fetch. A failure is a code, never the other side's words. */
+export async function readSite(rawUrl: string, mint: string, coin: Pick<Market, "name" | "symbol"> | null = null): Promise<Site> {
   const base: Site = { url: rawUrl, ok: false, status: null, textLen: 0, githubLinks: [], docsLink: null, mentionsMint: false, error: null };
   const res = await guardedFetch(rawUrl, { want: "page" });
   if (!res.ok) return { ...base, status: res.status, error: res.error };
-  return { ...base, ok: true, url: cleanUrl(res.url) ?? rawUrl, status: res.status, ...parsePage(res.body.toString("utf8"), res.url, mint) };
+  return { ...base, ok: true, url: cleanUrl(res.url) ?? rawUrl, status: res.status, ...parsePage(res.body.toString("utf8"), res.url, mint, coin) };
 }
 
 // ---- a token's picture ----------------------------------------------------------------------------------------------
@@ -370,7 +405,7 @@ function toRepo(v: unknown): GhRepo | null {
  */
 const isGone = (status: number) => status === 404 || status === 410 || status === 451;
 
-async function repoHistory(full: string) {
+async function repoHistory(full: string): Promise<[number, number][]> {
   const act = await gh(`/repos/${full}/stats/commit_activity`);
   if (act.status === 202) throw new Pending("GitHub is computing statistics");
   // Anything else that is not an answer is not "no commits": the read is given up, and tried again another time.
@@ -381,19 +416,7 @@ async function repoHistory(full: string) {
     const total = num(record(w).total);
     if (week !== null && total !== null) weeks.push([Math.floor(week), Math.max(0, Math.floor(total))]);
   }
-  let contributors: number | null = null;
-  const c = await gh(`/repos/${full}/contributors?per_page=1&anon=true`);
-  if (c.ok) {
-    const last = /[?&]page=(\d{1,7})>; rel="last"/.exec(c.headers.get("link") ?? "");
-    contributors = last ? Number(last[1]) : list(c.json).length;
-  }
-  let releases12m: number | null = null;
-  const rel = await gh(`/repos/${full}/releases?per_page=100`);
-  if (rel.ok) {
-    const cutoff = Date.now() - 365 * 864e5;
-    releases12m = list(rel.json).map(record).filter((x) => x.draft !== true && typeof x.published_at === "string" && Date.parse(x.published_at) > cutoff).length;
-  }
-  return { weeks, contributors, releases12m };
+  return weeks;
 }
 
 /** Exactly 52 weeks, oldest first: the weeks GitHub gave, with weeks of no commits before them where it gave fewer (a repository with no commits gives none). */
@@ -406,7 +429,8 @@ function fiftyTwo(byWeek: Map<number, number>, nowSeconds: number): [number, num
 }
 
 /**
- * Reads a project's public code. A link to one repository reads that repository. A link to an organisation reads its
+ * Reads the public code a coin's website links to: when it was last pushed to and the commits of each week of the last
+ * year, two requests for one repository. A link to one repository reads that repository. A link to an organisation reads its
  * most-starred repositories among those pushed to most recently (three with a GitHub token, one without, to stay
  * inside GitHub's hourly limit) and adds their histories together.
  *
@@ -415,7 +439,7 @@ function fiftyTwo(byWeek: Map<number, number>, nowSeconds: number): [number, num
  * for), RateLimited when the hour is spent, and a plain Error when GitHub fails in any other way, so a failure of
  * GitHub's is never stored as "no public code".
  */
-export async function readRepo(candidate: string, source: Dev["source"]): Promise<Omit<Dev, "confirmed"> | null> {
+export async function readRepo(candidate: string): Promise<Omit<Dev, "confirmed"> | null> {
   const p = parseGithub(candidate);
   if (!p) return null;
   let picked: GhRepo[] = [];
@@ -436,28 +460,21 @@ export async function readRepo(candidate: string, source: Dev["source"]): Promis
 
   const main = picked[0];
   const byWeek = new Map<number, number>();
-  let contributors: number | null = null;
-  let releases12m: number | null = null;
   for (const repo of picked) {
-    const h = await repoHistory(repo.full_name);
-    for (const [ts, n] of h.weeks) byWeek.set(ts, (byWeek.get(ts) ?? 0) + n);
-    if (h.contributors !== null) contributors = Math.max(contributors ?? 0, h.contributors);
-    if (h.releases12m !== null) releases12m = (releases12m ?? 0) + h.releases12m;
+    for (const [ts, n] of await repoHistory(repo.full_name)) byWeek.set(ts, (byWeek.get(ts) ?? 0) + n);
   }
 
   return {
     repo: main.full_name,
     // Built here from the checked name, so the address is GitHub's whatever the answer said.
     url: `https://github.com/${main.full_name}`,
-    source,
+    source: "website",
     fork: main.fork,
     license: main.license,
     createdAt: picked.map((x) => x.created_at).sort()[0],
     pushedAt: picked.map((x) => x.pushed_at).sort().at(-1) as string,
     stars: Math.max(...picked.map((x) => x.stargazers_count)),
     weeks: fiftyTwo(byWeek, Math.floor(Date.now() / 1000)),
-    contributors,
-    releases12m,
     repos: picked.map((x) => x.full_name),
     homepage: cleanUrl(picked.map((x) => x.homepage).find(Boolean)),
   };

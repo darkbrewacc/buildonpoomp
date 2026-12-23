@@ -154,7 +154,7 @@
 /* ---- The foot: the disclaimer and the status always; the rules and the read on wide, tall screens, else folded. ---- */
 .foot { position: relative; display: grid; gap: 0.125rem var(--space-3); min-width: 0; padding-inline: var(--space-2); color: var(--muted); font-size: var(--fs-small); line-height: 1.35; }
 .foot p { margin: 0; max-width: none; }
-/* The way back to the builder index, when the list is not home. Its target is drawn upwards, over plain text, so it never
+/* The way back to the pulse index, when the list is not home. Its target is drawn upwards, over plain text, so it never
    covers the fold's own target under it. */
 .toIndex { position: relative; z-index: 1; display: inline-block; color: var(--ink); font-weight: 600; text-underline-offset: 0.2em; }
 .toIndex::after { content: ""; position: absolute; left: calc(var(--space-2) * -1); right: calc(var(--space-2) * -1); bottom: 0; height: var(--target); }

@@ -1,4 +1,4 @@
-// The builder index's outside reads (lib/groundwork/sources.ts and lib/groundwork/guarded-fetch.ts): which addresses
+// The pulse index's outside reads (lib/groundwork/sources.ts and lib/groundwork/guarded-fetch.ts): which addresses
 // the guard refuses, as pure functions and against a server on 127.0.0.1 started here (through the guard's one test
 // seam), what is kept of a link, the Jupiter row mapping, the page parsing and the GitHub budget from made-up
 // answers. Nothing here reaches the network: the API hosts are answered by a stand-in `fetch`.
@@ -351,8 +351,41 @@ test("parsePage: text outside tags and hidden blocks, GitHub links, a documents 
   assert.equal(page.docsLink, "https://sample.example/docs/start");
   assert.equal(page.mentionsMint, true);
   assert.equal(page.textLen, " Sample Hello world code issues org s l other docs d2 token: So11111111111111111111111111111111111111112 ".length);
-  assert.deepEqual(src.parsePage("<p>plain</p>", "https://sample.example/", MINT), { textLen: " plain ".length, githubLinks: [], docsLink: null, mentionsMint: false });
+  assert.deepEqual(src.parsePage("<p>plain</p>", "https://sample.example/", MINT), { textLen: " plain ".length, githubLinks: [], docsLink: null, mentionsMint: false, parked: false, namesCoin: false });
   assert.equal(src.parsePage("<p>x</p>", "https://sample.example/", "").mentionsMint, false);
+});
+
+test("parsePage: GitHub's own pages and pump.fun's documents are nobody's code", () => {
+  const html = ["pump-fun/pump-public-docs", "Pump-Fun", "users/someone", "marketplace/actions", "sample-org/x"].map((p) => `<a href="https://github.com/${p}">c</a>`).join("");
+  assert.deepEqual(src.parsePage(html, "https://sample.example/", MINT).githubLinks, ["https://github.com/sample-org/x"]);
+});
+
+test("parsePage: the page of a parked, expired or for-sale domain is told from a site", () => {
+  const parked = (html: string, url = "https://sample.example/") => src.parsePage(html, url, MINT).parked;
+  assert.equal(parked(`<!DOCTYPE html><html><head><script>window.onload=function(){window.location.href="/lander"}</script></head></html>`), true);
+  assert.equal(parked("<p>anything</p>", "https://ww38.sample.example/"), true);
+  assert.equal(parked("<p>anything</p>", "https://www.hugedomains.com/domain_profile.cfm?d=sample"), true);
+  assert.equal(parked(`<title>sample.example</title><meta name="description" content="Links related to sample.example. Buy this domain.">`), true);
+  assert.equal(parked("<h2>Domain registration has\n   expired.</h2>"), true);
+  // a page that speaks of domains, links to a page called lander, or has almost no words is still a site
+  assert.equal(parked(`<p>Buy this domain</p><p>${"many words of a real page ".repeat(150)}</p>`), false);
+  assert.equal(parked(`<a href="/lander">land</a>`), false);
+  assert.equal(parked("<title></title><div id=root></div>"), false);
+  assert.equal(parked("<script>const s = 'this domain is for sale'</script><p>hello</p>"), false);
+});
+
+test("parsePage: a page names a coin by its name or ticker as a whole word, in its words, its description or its host", () => {
+  const names = (html: string, name: string, symbol: string, url = "https://site.example/") => src.parsePage(html, url, MINT, { name, symbol }).namesCoin;
+  assert.equal(names("<title>The Sample  Coin</title>", "sample coin", "SMP"), true);
+  assert.equal(names("<p>get $SMP now</p>", "Another Name", "SMP"), true);
+  assert.equal(names("<p>SMPL and unSMP</p>", "Another Name", "SMP"), false);
+  assert.equal(names(`<meta content="Fart Coin official">`, "FartCoin", "FRTC"), true, "with the spaces taken out");
+  assert.equal(names("<p>x</p>", "Popfrog", "PF", "https://www.popfrogcto.example/"), true);
+  assert.equal(names("<p>Salt &amp; Pepper</p>", "salt & pepper", "SP"), true);
+  assert.equal(names("<title>Æ LABS</title>", "Æ Coin", "Æ"), true);
+  assert.equal(names("<p>a b c</p>", "", "A"), false, "one plain letter says nothing");
+  assert.equal(names(`<script>var sample = "smp"</script><div class="smp">guide to forex</div>`, "sample", "SMP"), false, "only what a reader sees");
+  assert.equal(src.parsePage("<p>smp</p>", "https://site.example/", MINT).namesCoin, false);
 });
 
 test("parsePage: a documents link is kept only as a web address, and at most five code links", () => {
@@ -400,16 +433,19 @@ test("jupiterVerified: the row mapping keeps no market figure, fixes the two fla
   const io = standIn(() => ({
     json: [
       { id: MINT_A, name: "  Sample One\u0000 ", symbol: "SMP1", icon: "https://img.sample.example/a.png", website: "https://one.sample.example", twitter: "https://x.com/sample", holderCount: 1234.9,
-        liquidity: 5, mcap: 900, usdPrice: 1.5, fdv: 7, stats24h: { buyVolume: 3 }, isVerified: true, tags: ["verified", "community"], firstPool: { createdAt: "2024-01-02T03:04:05Z" },
-        audit: { mintAuthorityDisabled: true, freezeAuthorityDisabled: true, topHoldersPercentage: 18.5 } },
+        liquidity: 5, mcap: 900, usdPrice: 1.5, fdv: 7, launchpad: "pump.fun", graduatedAt: "2024-01-02T04:04:05Z", telegram: "https://t.me/sample_group", discord: "javascript:x", stats24h: { buyVolume: 3, numTraders: 219.2 }, isVerified: true, tags: ["verified", "community"], firstPool: { createdAt: "2024-01-02T03:04:05Z" },
+        audit: { mintAuthorityDisabled: true, freezeAuthorityDisabled: true, topHoldersPercentage: 18.5, devMints: 3, devBalancePercentage: 0.25 } },
       // Jupiter omits the flag when an authority is still set, and names the authority instead
-      { id: MINT_B, name: "Sample Two", symbol: "SMP2", mintAuthority: "SomeAuthority", freezeAuthority: "SomeAuthority", liquidity: 40, website: "javascript:alert(1)", icon: "ipfs://bafy/x.png", audit: { topHoldersPercentage: 140 }, firstPool: { createdAt: "soon" } },
-      { id: MINT_C, name: "Sample Three", symbol: "SMP3" },
-      { id: "So11111111111111111111111111111111111111112", name: "Wrapped", symbol: "WRP", tags: ["verified", "lst"] },
-      { id: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", name: "Stable", symbol: "STB", tags: ["stable"] },
-      { id: "not-an-address", name: "Bad", symbol: "BAD" },
-      { id: MINT_A, name: "Twice", symbol: "TWO" },
-      { id: "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So", name: "No ticker", symbol: "  " },
+      { id: MINT_B, name: "Sample Two", symbol: "SMP2", launchpad: "pump.fun", mintAuthority: "SomeAuthority", freezeAuthority: "SomeAuthority", liquidity: 40, website: "javascript:alert(1)", icon: "ipfs://bafy/x.png", audit: { topHoldersPercentage: 140 }, firstPool: { createdAt: "soon" } },
+      { id: MINT_C, name: "Sample Three", symbol: "SMP3", launchpad: "pump.fun", stats24h: { numTraders: -1 }, audit: { devMints: "many", devBalancePercentage: -5 } },
+      // an address that ends in "pump" and another launchpad's name prove nothing: only the field, exactly
+      { id: "9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump", name: "No launchpad", symbol: "NLP" },
+      { id: "pumpCmXqMfrsAkQ5r49WcJnRayYRqmXz6ae8H7H9Dfn", name: "Other launchpad", symbol: "OLP", launchpad: "Pump.fun" },
+      { id: "So11111111111111111111111111111111111111112", name: "Wrapped", symbol: "WRP", launchpad: "pump.fun", tags: ["verified", "lst"] },
+      { id: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", name: "Stable", symbol: "STB", launchpad: "pump.fun", tags: ["stable"] },
+      { id: "not-an-address", launchpad: "pump.fun", name: "Bad", symbol: "BAD" },
+      { id: MINT_A, launchpad: "pump.fun", name: "Twice", symbol: "TWO" },
+      { id: "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So", name: "No ticker", symbol: "  ", launchpad: "pump.fun" },
       null, "words", 7,
     ],
   }));
@@ -419,9 +455,11 @@ test("jupiterVerified: the row mapping keeps no market figure, fixes the two fla
     assert.deepEqual(rows[0].market, {
       symbol: "SMP1", name: "Sample One", icon: "https://img.sample.example/a.png", website: "https://one.sample.example/", twitter: "https://x.com/sample", verified: true, holders: 1234,
       firstPoolAt: "2024-01-02T03:04:05.000Z", mintDisabled: true, freezeDisabled: true, topHoldersPct: 18.5,
+      launchpad: "pump.fun", graduatedAt: "2024-01-02T04:04:05.000Z", telegram: "https://t.me/sample_group", discord: null, traders24h: 219, creatorCoins: 3, creatorPct: 0.25,
     });
-    assert.deepEqual(rows[1].market, { symbol: "SMP2", name: "Sample Two", icon: "ipfs://bafy/x.png", website: null, twitter: null, verified: false, holders: null, firstPoolAt: null, mintDisabled: false, freezeDisabled: false, topHoldersPct: 100 });
-    assert.deepEqual(rows[2].market, { symbol: "SMP3", name: "Sample Three", icon: null, website: null, twitter: null, verified: false, holders: null, firstPoolAt: null, mintDisabled: null, freezeDisabled: null, topHoldersPct: null });
+    const bare = { launchpad: "pump.fun", graduatedAt: null, telegram: null, discord: null, traders24h: null, creatorCoins: null };
+    assert.deepEqual(rows[1].market, { symbol: "SMP2", name: "Sample Two", icon: "ipfs://bafy/x.png", website: null, twitter: null, verified: false, holders: null, firstPoolAt: null, mintDisabled: false, freezeDisabled: false, topHoldersPct: 100, ...bare, creatorPct: null });
+    assert.deepEqual(rows[2].market, { symbol: "SMP3", name: "Sample Three", icon: null, website: null, twitter: null, verified: false, holders: null, firstPoolAt: null, mintDisabled: null, freezeDisabled: null, topHoldersPct: null, ...bare, creatorPct: 0 });
     for (const r of rows) for (const key of Object.keys(r.market)) assert.equal(/price|mcap|cap|liquidity|volume|fdv/i.test(key), false, key);
     assert.equal(io.calls.length, 1);
     assert.equal(io.calls[0].url, "https://lite-api.jup.ag/tokens/v2/tag?query=verified");
@@ -433,7 +471,7 @@ test("jupiterVerified: the row mapping keeps no market figure, fixes the two fla
 
 test("jupiterVerified: the answer may be 16 MB and no more", async () => {
   const MB = 1024 * 1024;
-  const sized = (bytes: number) => `[${JSON.stringify({ id: MINT_A, name: "Sample One", symbol: "SMP1" })}${" ".repeat(bytes)}]`;
+  const sized = (bytes: number) => `[${JSON.stringify({ id: MINT_A, name: "Sample One", symbol: "SMP1", launchpad: "pump.fun" })}${" ".repeat(bytes)}]`;
   let io = standIn(() => ({ text: sized(15 * MB) }));
   try {
     assert.equal((await src.jupiterVerified()).length, 1);
@@ -453,7 +491,6 @@ test("the API reads: a failure names the service and the status, never the answe
   try {
     await assert.rejects(src.jupiterVerified(), (e: Error) => e.message === "Jupiter verified list: HTTP 500");
     await assert.rejects(src.jupiterOne(MINT_A), (e: Error) => e.message === "Jupiter search: HTTP 500");
-    await assert.rejects(src.coingeckoLinks(MINT_A), (e: Error) => e.message === "CoinGecko: HTTP 500" && !(e instanceof src.RateLimited));
   } finally {
     io.restore();
   }
@@ -493,41 +530,6 @@ test("jupiterOne: the token with that very address, or null; an address that is 
   }
 });
 
-test("coingeckoLinks: the links, nothing for an unknown token, RateLimited on 429", async () => {
-  let io = standIn(() => ({ json: { id: "sample-one", links: { homepage: ["", "https://one.sample.example"], repos_url: { github: ["https://github.com/sample-org/a", "", "javascript:x", "https://github.com/sample-org/b", "https://github.com/c/1", "https://github.com/c/2", "https://github.com/c/3", "https://github.com/c/4"] } } } }));
-  try {
-    assert.deepEqual(await src.coingeckoLinks(MINT_A), {
-      cgId: "sample-one", cgHomepage: "https://one.sample.example/",
-      cgRepos: ["https://github.com/sample-org/a", "https://github.com/sample-org/b", "https://github.com/c/1", "https://github.com/c/2", "https://github.com/c/3"],
-    });
-    assert.equal(new URL(io.calls[0].url).host, "api.coingecko.com");
-    assert.equal(new URL(io.calls[0].url).pathname, `/api/v3/coins/solana/contract/${MINT_A}`);
-    assert.equal(new URL(io.calls[0].url).searchParams.get("market_data"), "false");
-    assert.deepEqual(await src.coingeckoLinks("not/an/address"), { cgId: null, cgRepos: [], cgHomepage: null });
-    assert.equal(io.calls.length, 1);
-  } finally {
-    io.restore();
-  }
-  io = standIn(() => ({ status: 404, json: { error: "coin not found" } }));
-  try {
-    assert.deepEqual(await src.coingeckoLinks(MINT_A), { cgId: null, cgRepos: [], cgHomepage: null });
-  } finally {
-    io.restore();
-  }
-  io = standIn(() => ({ status: 429 }));
-  try {
-    await assert.rejects(src.coingeckoLinks(MINT_A), (e: Error) => e instanceof src.RateLimited);
-  } finally {
-    io.restore();
-  }
-  io = standIn(() => ({ json: "words" }));
-  try {
-    assert.deepEqual(await src.coingeckoLinks(MINT_A), { cgId: null, cgRepos: [], cgHomepage: null });
-  } finally {
-    io.restore();
-  }
-});
-
 // ---- GitHub -------------------------------------------------------------------------------------------------------------
 
 const SUNDAY = 1_700_352_000; // 2023-11-19T00:00:00Z, a Sunday
@@ -536,9 +538,7 @@ const repoJson = (full: string, more: Record<string, unknown> = {}) => ({
   full_name: full, html_url: "https://evil.example/not-github", fork: false, archived: false, homepage: "https://one.sample.example", license: { spdx_id: "MIT" },
   created_at: "2021-05-01T00:00:00Z", pushed_at: "2026-12-01T10:00:00Z", stargazers_count: 12, ...more,
 });
-const recent = new Date(Date.now() - 30 * 864e5).toISOString();
-const old = new Date(Date.now() - 500 * 864e5).toISOString();
-/** GitHub as a stand-in: one repository's four answers, with the budget counting down from `start`. */
+/** GitHub as a stand-in: one repository's two answers, with the budget counting down from `start`. */
 function github(start: number, over: (url: URL) => Reply | undefined = () => undefined) {
   let left = start;
   return standIn((url) => {
@@ -549,8 +549,6 @@ function github(start: number, over: (url: URL) => Reply | undefined = () => und
     if (special) return { ...special, headers: { ...headers, ...special.headers } };
     const p = url.pathname;
     if (p.endsWith("/stats/commit_activity")) return { json: weeksOf((i) => i), headers };
-    if (p.endsWith("/contributors")) return { json: [{}], headers: { ...headers, link: `<https://api.github.com/x?per_page=1&anon=true&page=2>; rel="next", <https://api.github.com/x?per_page=1&anon=true&page=37>; rel="last"` } };
-    if (p.endsWith("/releases")) return { json: [{ draft: false, published_at: recent }, { draft: true, published_at: recent }, { draft: false, published_at: old }, { draft: false, published_at: null }], headers };
     if (/^\/repos\/[^/]+\/[^/]+$/.test(p)) return { json: repoJson(p.slice("/repos/".length)), headers };
     return { status: 404, headers };
   });
@@ -567,30 +565,30 @@ const withToken = async (token: string | undefined, run: () => Promise<void>) =>
   }
 };
 
-test("readRepo: one repository costs four requests, and the budget follows GitHub's headers", async () => {
+test("readRepo: one repository costs two requests, and the budget follows GitHub's headers", async () => {
   await withToken(undefined, async () => {
     const io = github(60);
     try {
-      const dev = await src.readRepo("https://github.com/sample-org/sample-repo.git", "website");
+      const dev = await src.readRepo("https://github.com/sample-org/sample-repo.git");
       assert.ok(dev);
       assert.deepEqual({ ...dev, weeks: null }, {
         repo: "sample-org/sample-repo", url: "https://github.com/sample-org/sample-repo", source: "website", fork: false, license: "MIT",
-        createdAt: "2021-05-01T00:00:00.000Z", pushedAt: "2026-12-01T10:00:00.000Z", stars: 12, weeks: null, contributors: 37, releases12m: 1,
+        createdAt: "2021-05-01T00:00:00.000Z", pushedAt: "2026-12-01T10:00:00.000Z", stars: 12, weeks: null,
         repos: ["sample-org/sample-repo"], homepage: "https://one.sample.example/",
       });
       assert.equal("confirmed" in dev, false);
       assert.equal(dev.weeks.length, 52);
       assert.deepEqual(dev.weeks[0], [SUNDAY, 0]);
       assert.deepEqual(dev.weeks[51], [SUNDAY + 51 * 604_800, 51]);
-      assert.deepEqual(io.calls.map((c) => new URL(c.url).pathname), ["/repos/sample-org/sample-repo", "/repos/sample-org/sample-repo/stats/commit_activity", "/repos/sample-org/sample-repo/contributors", "/repos/sample-org/sample-repo/releases"]);
+      assert.deepEqual(io.calls.map((c) => new URL(c.url).pathname), ["/repos/sample-org/sample-repo", "/repos/sample-org/sample-repo/stats/commit_activity"]);
       for (const c of io.calls) {
         assert.equal(c.headers.authorization, undefined, "no token set, no header");
         assert.equal(c.headers["user-agent"], "token-index-reader/0.1");
       }
-      // the budget arithmetic: 60 at the start, four spent
-      assert.deepEqual(src.githubBudget, { remaining: 56, resetAt: 4_102_444_800_000 });
-      assert.equal(src.githubReady(56), true);
-      assert.equal(src.githubReady(57), false);
+      // the budget arithmetic: 60 at the start, two spent
+      assert.deepEqual(src.githubBudget, { remaining: 58, resetAt: 4_102_444_800_000 });
+      assert.equal(src.githubReady(58), true);
+      assert.equal(src.githubReady(59), false);
       src.githubBudget.remaining = 0;
       assert.equal(src.githubReady(1), false);
       assert.equal(src.githubReady(0), true);
@@ -608,7 +606,7 @@ test("readRepo: the token goes to GitHub as a Bearer header only when it is set,
   await withToken("sample_token_0123456789", async () => {
     const io = github(5000);
     try {
-      await src.readRepo("https://github.com/sample-org/sample-repo", "coingecko");
+      await src.readRepo("https://github.com/sample-org/sample-repo");
       for (const c of io.calls) assert.equal(c.headers.authorization, "Bearer sample_token_0123456789");
     } finally {
       io.restore();
@@ -617,7 +615,7 @@ test("readRepo: the token goes to GitHub as a Bearer header only when it is set,
   await withToken("bad token\r\nx-injected: 1", async () => {
     const io = github(60);
     try {
-      await src.readRepo("https://github.com/sample-org/sample-repo", "coingecko");
+      await src.readRepo("https://github.com/sample-org/sample-repo");
       for (const c of io.calls) assert.equal(c.headers.authorization, undefined);
     } finally {
       io.restore();
@@ -642,10 +640,10 @@ test("readRepo: an organisation reads one repository without a token and three w
   await withToken(undefined, async () => {
     const io = github(60, org);
     try {
-      const dev = await src.readRepo("https://github.com/sample-org", "coingecko");
+      const dev = await src.readRepo("https://github.com/sample-org");
       assert.deepEqual(dev?.repos, ["sample-org/big"]);
       assert.equal(dev?.license, null);
-      assert.equal(io.calls.length, 4);
+      assert.equal(io.calls.length, 2);
       assert.equal(new URL(io.calls[0].url).search, "?sort=pushed&per_page=20&type=owner");
     } finally {
       io.restore();
@@ -654,7 +652,7 @@ test("readRepo: an organisation reads one repository without a token and three w
   await withToken("sample_token_0123456789", async () => {
     const io = github(5000, org);
     try {
-      const dev = await src.readRepo("https://github.com/sample-org", "coingecko");
+      const dev = await src.readRepo("https://github.com/sample-org");
       assert.ok(dev);
       assert.deepEqual(dev.repos, ["sample-org/big", "sample-org/middle", "sample-org/small"]);
       assert.equal(dev.repo, "sample-org/big");
@@ -662,12 +660,10 @@ test("readRepo: an organisation reads one repository without a token and three w
       assert.equal(dev.stars, 50);
       assert.equal(dev.createdAt, "2019-01-01T00:00:00.000Z", "the oldest");
       assert.equal(dev.pushedAt, "2026-12-20T00:00:00.000Z", "the newest");
-      assert.equal(dev.contributors, 37, "the most of any one, not a sum");
-      assert.equal(dev.releases12m, 3);
       assert.equal(dev.homepage, "https://one.sample.example/");
       assert.deepEqual(dev.weeks[51], [SUNDAY + 51 * 604_800, 153]);
-      assert.equal(io.calls.length, 10);
-      assert.equal(src.githubBudget.remaining, 4990);
+      assert.equal(io.calls.length, 4);
+      assert.equal(src.githubBudget.remaining, 4996);
     } finally {
       io.restore();
     }
@@ -678,36 +674,27 @@ test("readRepo: Pending while GitHub computes, RateLimited when the hour is spen
   await withToken(undefined, async () => {
     let io = github(60, (url) => (url.pathname.endsWith("/stats/commit_activity") ? { status: 202, json: {} } : undefined));
     try {
-      await assert.rejects(src.readRepo("https://github.com/sample-org/sample-repo", "website"), (e: Error) => e instanceof src.Pending);
+      await assert.rejects(src.readRepo("https://github.com/sample-org/sample-repo"), (e: Error) => e instanceof src.Pending);
     } finally {
       io.restore();
     }
     io = github(1, (url) => (url.pathname.endsWith("/stats/commit_activity") ? { status: 403, text: "secret words" } : undefined));
     try {
-      await assert.rejects(src.readRepo("https://github.com/sample-org/sample-repo", "website"), (e: Error) => e instanceof src.RateLimited);
+      await assert.rejects(src.readRepo("https://github.com/sample-org/sample-repo"), (e: Error) => e instanceof src.RateLimited);
       assert.equal(src.githubBudget.remaining, 0);
     } finally {
       io.restore();
     }
     io = github(60, (url) => (url.pathname.endsWith("/stats/commit_activity") ? { status: 500, text: "secret words" } : undefined));
     try {
-      await assert.rejects(src.readRepo("https://github.com/sample-org/sample-repo", "website"), (e: Error) => e.message === "GitHub commit activity: HTTP 500" && !(e instanceof src.Pending) && !(e instanceof src.RateLimited));
-    } finally {
-      io.restore();
-    }
-    // a 403 with requests left is not the rate limit: the contributors list of a very large repository answers so
-    io = github(60, (url) => (url.pathname.endsWith("/contributors") ? { status: 403 } : url.pathname.endsWith("/releases") ? { status: 404 } : undefined));
-    try {
-      const dev = await src.readRepo("https://github.com/sample-org/sample-repo", "website");
-      assert.equal(dev?.contributors, null);
-      assert.equal(dev?.releases12m, null);
+      await assert.rejects(src.readRepo("https://github.com/sample-org/sample-repo"), (e: Error) => e.message === "GitHub commit activity: HTTP 500" && !(e instanceof src.Pending) && !(e instanceof src.RateLimited));
     } finally {
       io.restore();
     }
     // an empty repository: GitHub answers 204, and that is 52 weeks of no commits ending this week
     io = github(60, (url) => (url.pathname.endsWith("/stats/commit_activity") ? { status: 204 } : undefined));
     try {
-      const dev = await src.readRepo("https://github.com/sample-org/sample-repo", "website");
+      const dev = await src.readRepo("https://github.com/sample-org/sample-repo");
       assert.equal(dev?.weeks.length, 52);
       assert.equal(dev?.weeks.every(([, n]) => n === 0), true);
       const last = dev?.weeks[51][0] as number;
@@ -720,7 +707,7 @@ test("readRepo: Pending while GitHub computes, RateLimited when the hour is spen
     // fewer weeks than 52 are filled out in front
     io = github(60, (url) => (url.pathname.endsWith("/stats/commit_activity") ? { json: weeksOf(() => 2, 10) } : undefined));
     try {
-      const dev = await src.readRepo("https://github.com/sample-org/sample-repo", "website");
+      const dev = await src.readRepo("https://github.com/sample-org/sample-repo");
       assert.equal(dev?.weeks.length, 52);
       assert.deepEqual(dev?.weeks[42], [SUNDAY, 2]);
       assert.deepEqual(dev?.weeks[41], [SUNDAY - 604_800, 0]);
@@ -729,11 +716,11 @@ test("readRepo: Pending while GitHub computes, RateLimited when the hour is spen
     }
     io = github(60, () => ({ status: 404 }));
     try {
-      assert.equal(await src.readRepo("https://github.com/sample-org/gone", "website"), null);
+      assert.equal(await src.readRepo("https://github.com/sample-org/gone"), null);
       assert.deepEqual(io.calls.map((c) => new URL(c.url).pathname), ["/repos/sample-org/gone", "/users/sample-org/repos"]);
       const asked = io.calls.length;
-      assert.equal(await src.readRepo("https://gitlab.com/a/b", "website"), null);
-      assert.equal(await src.readRepo("https://github.com/../..", "website"), null);
+      assert.equal(await src.readRepo("https://gitlab.com/a/b"), null);
+      assert.equal(await src.readRepo("https://github.com/../.."), null);
       assert.equal(io.calls.length, asked, "what is not a GitHub link is never sent");
     } finally {
       io.restore();
@@ -747,7 +734,7 @@ test("readRepo: a failure of GitHub's is never read as no public code", async ()
     for (const status of [500, 502, 503, 403, 429]) {
       const io = github(60, (url) => (/^\/repos\/[^/]+\/[^/]+$/.test(url.pathname) ? { status, text: "secret words" } : undefined));
       try {
-        await assert.rejects(src.readRepo("https://github.com/sample-org/sample-repo", "coingecko"), (e: Error) => e.message === `GitHub repository: HTTP ${status}` && !(e instanceof src.RateLimited), String(status));
+        await assert.rejects(src.readRepo("https://github.com/sample-org/sample-repo"), (e: Error) => e.message === `GitHub repository: HTTP ${status}` && !(e instanceof src.RateLimited), String(status));
         assert.equal(io.calls.length, 1, "and the owner's list is not asked after it");
       } finally {
         io.restore();
@@ -757,7 +744,7 @@ test("readRepo: a failure of GitHub's is never read as no public code", async ()
     for (const status of [500, 403]) {
       const io = github(60, () => ({ status }));
       try {
-        await assert.rejects(src.readRepo("https://github.com/sample-org", "website"), (e: Error) => e.message === `GitHub repositories: HTTP ${status}`, String(status));
+        await assert.rejects(src.readRepo("https://github.com/sample-org"), (e: Error) => e.message === `GitHub repositories: HTTP ${status}`, String(status));
       } finally {
         io.restore();
       }
@@ -766,7 +753,7 @@ test("readRepo: a failure of GitHub's is never read as no public code", async ()
     for (const status of [404, 410, 451]) {
       const io = github(60, () => ({ status }));
       try {
-        assert.equal(await src.readRepo("https://github.com/sample-org/sample-repo", "website"), null, String(status));
+        assert.equal(await src.readRepo("https://github.com/sample-org/sample-repo"), null, String(status));
       } finally {
         io.restore();
       }

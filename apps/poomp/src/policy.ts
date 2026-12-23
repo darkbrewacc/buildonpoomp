@@ -97,7 +97,7 @@ const RULES: { id: string; why: string; re: RegExp }[] = [
 // Slurs. Matched on a squashed form (leetspeak undone, separators and repeated
 // letters removed), so "r3t4rd", "r e t a r d" and "retaaard" are all caught.
 // Kept short and unambiguous on purpose; the word list above covers the rest.
-const SLUR_STEMS = ["retard", "nigger", "nigga", "faggot", "fagot", "tranny", "kike", "chink", "spic", "wetback", "gook", "coon", "dyke", "paki", "raghead", "towelhead"];
+const SLUR_STEMS = ["retard", "nigger", "nigga", "faggot", "fagot", "tranny", "kike", "chink", "spic", "wetback", "gook", "coon", "dyke", "paki", "raghead", "towelhead", "goyim", "happymerchant"];
 // Stems short enough to appear inside innocent words when squashed; these are matched per word instead.
 const WORD_ONLY_SLURS = new Set(["spic", "coon", "dyke", "paki", "gook", "kike", "chink"]);
 // "-tard" coinages (libtard and friends) are the same slur wearing a hat.

@@ -29,7 +29,7 @@ type Props = Pick<IndexList, "state" | "page" | "total" | "counts" | "readAt" | 
 };
 
 /**
- * The builder index's list, in the browser. The server drew up to INDEX_BATCH rows; this shows the ones that fit the
+ * The pulse index's list, in the browser. The server drew up to INDEX_BATCH rows; this shows the ones that fit the
  * sheet in whole rows, measured before the first paint and again whenever the sheet changes size (the coin scanner's
  * method, components/scan/HomeListView.tsx), and turns the page by the number shown. Without scripts every row shows
  * and the page scrolls. Filters and pages are links with real addresses that replace the address they leave.
@@ -162,13 +162,13 @@ function messageOf({ state, page, total, unread, unknownMint }: Pick<Props, "sta
 
 type FilterProps = { counts: IndexCounts; show: IndexFilter; q: string };
 
-/** The six filters as links, each with how many tokens the index holds under it. The search words stay. */
+/** The five filters as links, each with how many coins the index holds under it. The search words stay. */
 function Filters({ counts, show, q }: FilterProps) {
   return INDEX_FILTERS.map((filter) => (
     <li key={filter}>
       <TurnLink href={indexPath({ show: filter, q, from: 0 })} current={filter === show} className={c.pill}>
         <span>{FILTER_LABELS[filter]}</span>
-        <span className={`${c.count} nums`}>{int(counts[filter])}<span className="sr-only"> {INDEX.tokens}</span></span>
+        <span className={`${c.count} nums`}>{int(counts[filter])}<span className="sr-only"> {INDEX.coins}</span></span>
       </TurnLink>
     </li>
   ));
@@ -198,7 +198,7 @@ function FilterMenu(props: FilterProps) {
       <button ref={button} type="button" className={c.menuButton} popoverTarget={id}>
         <span className="sr-only">{INDEX.filters}: </span>
         <span>{FILTER_LABELS[props.show]}</span>
-        <span className={`${c.count} nums`}>{int(props.counts[props.show])}<span className="sr-only"> {INDEX.tokens}</span></span>
+        <span className={`${c.count} nums`}>{int(props.counts[props.show])}<span className="sr-only"> {INDEX.coins}</span></span>
         <ChevronRightIcon className={c.menuIcon} />
       </button>
       <ul ref={menu} id={id} popover="auto" className={c.menu} onBeforeToggle={place} onClick={onPick}><Filters {...props} /></ul>
