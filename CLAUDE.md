@@ -4,7 +4,9 @@ Start with `docs/HANDOFF.md`: what is live, what is not, and what comes next. Th
 
 ## What this is
 
-A launch platform on top of pump.fun (Solana): coins are created and traded on pump.fun, and a vault program enforces the creator's fee rules (split, buyback and burn, holder rewards, locks). It is a parody of pump.fun with a brick mascot, poomp, and it presents itself as a people's platform. It is independent and not affiliated with pump.fun.
+Home is the pulse index: a list of pump.fun meme coins, scored by how many public signs there are that a coin still has people behind it, with a report for each at `/check/<mint>` (`apps/web/lib/groundwork`, on while `NEXT_PUBLIC_GROUNDWORK_ENABLED` is `true`; `docs/DEPLOY.md` section 14). Launching a coin is the second page.
+
+Under it is a launch platform on top of pump.fun (Solana): coins are created and traded on pump.fun, and a vault program enforces the creator's fee rules (split, buyback and burn, holder rewards, locks). It is a parody of pump.fun with a brick mascot, poomp, and it presents itself as a people's platform. It is independent and not affiliated with pump.fun.
 
 - `apps/web`: the site (Next.js 16, CSS Modules, one fixed screen of tab-switched panels: home, launch, how, questions). Read `apps/web/AGENTS.md`.
 - `apps/keeper`: cranks vaults and, with a hot rewards key, posts reward rounds.
@@ -14,7 +16,7 @@ A launch platform on top of pump.fun (Solana): coins are created and traded on p
 - `tools/logo`: brand art and memes (`tools/logo/src/meme-*.svg`, rendered by `node tools/logo/meme.mjs <names>`).
 - `apps/web/.taste-skill/card.md`: the site's direction card and a dated log of every design change. Add a short dated section for each change you make to the site.
 
-Work on branch `growth-v3`. `main` is what the live site runs.
+Start new work on a branch from `main`, which is what the live site runs. `growth-v3` is an old branch that `main` fully contains.
 
 ## The owner's standing rules
 
@@ -33,6 +35,7 @@ Words on the site (`apps/web/test/copy-rules.test.ts` enforces many of these):
 - No em dashes or en dashes in site copy. Never the word "retard" or any variant, no slurs, no disability jokes.
 - No lottery, presale, fixed-price first buy, paid promotion, points or platform token. No price talk and no buy or sell advice.
 - No claim that users or a community own, run or govern the platform. No "market cap" on home, except that the coin scanner's list on home shows each coin's market cap, by the owner's decision of 2026-12-09. Holders are always "eligible holders". A release goes "to buy and burn".
+- The pulse index shows no price and no market cap, never calls a coin safe or good, and "It is not advice." stands beside its scores.
 - poomp's voice is lowercase, short and misspelled ("am brick", "stil", "bilding"); labels, figures and facts are spelled right.
 - The logo stays a brick with a face. Memes name pump.fun in words only (never its logo, pill or capsule), carry no bottom labels, and show no prices, stats, advice, real people or allegations. A pump.fun parody is the default meme angle.
 

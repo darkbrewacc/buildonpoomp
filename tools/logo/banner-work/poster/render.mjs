@@ -1,7 +1,8 @@
 import { createRequire } from 'module';
 import path from 'path'; import { fileURLToPath } from 'url';
 const here = path.dirname(fileURLToPath(import.meta.url));
-const require = createRequire('/Users/michaelkennethbrillantes/.npm/_npx/e41f203b7505f1fb/node_modules/');
+// PW_DIR: a node_modules folder that holds playwright-core (as in ../scene/render.mjs)
+const require = createRequire(process.env.PW_DIR + '/x.js');
 const { chromium } = require('playwright-core');
 const out = process.argv[2];
 const b = await chromium.launch({ executablePath: '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser', headless: true });
